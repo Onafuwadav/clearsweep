@@ -6,7 +6,7 @@
 set -euo pipefail
 BRANCH="${1:?usage: agents/scripts/review.sh <branch, for example m01-skeleton>}"
 MAIN="$(cd "$(dirname "$0")/../.." && git rev-parse --show-toplevel)"
-REVIEW_WT="${CLEARSWEEP_REVIEW_WT:-$HOME/clearsweep-review}"
+REVIEW_WT="${CLEARSWEEP_REVIEW_WT:-$HOME/Documents/clearsweep-review}"
 N="$(printf '%s' "$BRANCH" | sed -n 's/^m\([0-9][0-9]*\)-.*/\1/p')"
 [ -n "$N" ] || { echo "Branch name must look like m01-name"; exit 1; }
 git -C "$MAIN" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null || { echo "No branch called $BRANCH"; exit 1; }
@@ -40,8 +40,9 @@ STATUS=0
 ( cd "$REVIEW_WT" && claude -p --settings "$MAIN/.claude/reviewer.json" --add-dir "$MAIN" < "$PROMPT_FILE" ) > "$PARTIAL" || STATUS=$?
 rm -f "$PROMPT_FILE"
 
-# Keep the review only if the Reviewer finished and its first line is the verdict.
-FIRST="$(grep -m1 -v '^[[:space:]]*$' "$PARTIAL" 2>/dev/null || true)"
+# Keep the review only if the Reviewer finished and wrote a verdict line. Claude Code may print
+# warnings (such as the Edit(*) notice) before the review, so look for the verdict anywhere.
+FIRST="$(grep -m1 'Verdict:' "$PARTIAL" 2>/dev/null || true)"
 case "$STATUS:$FIRST" in
   0:*Verdict:*)
     mv "$PARTIAL" "$OUT"
