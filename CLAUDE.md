@@ -9,6 +9,7 @@ plain words, in code comments and in what you write to him.
 
 ## Where things are
 
+- `docs/notes/decisions.md`: David's decisions on open questions. Read it; never edit it.
 - `docs/plan.md`: the design plan. It is the source of truth. If code and plan disagree,
   stop and tell David; do not change the plan yourself.
 - `agents/`: everything about how the work is run. `agents/tasks/NN-name.md` is one task per
@@ -40,3 +41,5 @@ plain words, in code comments and in what you write to him.
 
 - `make` builds the host-side libraries and tests; `make test` runs every host test (C and Python).
 - Keep `make test` passing after every commit.
+- The Reviewer may only run `make` targets and a few listed commands, so every tool or test it
+  needs to run gets a make target.
