@@ -91,6 +91,20 @@ static void test_misspelt_run_key(void)
     CHECK(err_has("t.conf:2: unknown key 'run.reapeat'"));
 }
 
+/* run.base_seed and run.repeat always count as asked for; any other run.* key still does not. */
+static void test_seed_keys_always_asked(void)
+{
+    CHECK(config_parse(&cfg, "t.conf",
+                       "run.base_seed = 1\nrun.repeat = 0\ncamd.fps = 30\n") == CONFIG_OK);
+    int64_t fps;
+    CHECK(config_get_int(&cfg, "camd.fps", 25, &fps) == CONFIG_OK);
+    CHECK(config_finish(&cfg, "camd") == CONFIG_OK);      /* config_seed() never called */
+    CHECK(config_parse(&cfg, "t.conf",
+                       "run.base_seed = 1\nrun.repeat = 0\nrun.label = x\n") == CONFIG_OK);
+    CHECK(config_finish(&cfg, "camd") == CONFIG_EUNKNOWN);
+    CHECK(err_has("t.conf:3: unknown key 'run.label'"));
+}
+
 static void test_other_prefix_ignored(void)
 {
     /* focusd's finish only checks focusd.* and run.*; camd.* is camd's business. */
@@ -262,6 +276,7 @@ int main(void)
     test_misspelt_key();
     test_misspelt_process();
     test_misspelt_run_key();
+    test_seed_keys_always_asked();
     test_other_prefix_ignored();
     test_syntax_errors();
     test_layout();

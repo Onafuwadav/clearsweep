@@ -43,7 +43,9 @@ Rules (`lib/config/` enforces each one, and names the file, line and key in its 
 - The value may not be empty.
 - Each process asks for each of its keys by name, with a default used when the key is absent.
   When it has asked for all of them, it calls `config_finish()`: any key under its own prefix,
-  or under `run.`, that it never asked for is an error naming that key. So a misspelt key
+  or under `run.`, that it never asked for is an error naming that key. `run.base_seed` and
+  `run.repeat` always count as asked for, since every config has them whether or not a process
+  reads the seed. So a misspelt key
   cannot pass silently either.
 - Value types: whole numbers (`int`: an optional `-`, then digits only; a leading `+` is
   refused), decimal numbers (`double`, must be finite), switches (`on` or `off`, nothing else),

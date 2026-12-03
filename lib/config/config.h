@@ -17,7 +17,8 @@
  *     if (config_finish(&cfg, "camd") != CONFIG_OK) { print config_error(&cfg); exit; }
  *
  * config_finish() is what stops a typo from passing silently: any key under "camd." or "run."
- * that no config_get_*() call asked for is an error naming that key. A misspelt process name
+ * that no config_get_*() call asked for is an error naming that key (run.base_seed and
+ * run.repeat always count as asked for). A misspelt process name
  * (for example "camdd.x") is already refused by config_load(), because the list of process
  * names is fixed below.
  *
@@ -103,7 +104,8 @@ int config_seed(struct config *c, uint64_t *seed);
 /*
  * Call once a process has asked for every key it knows. Any key under "<process>." or "run."
  * that was never asked for is CONFIG_EUNKNOWN, and the message names it (the first one in the
- * file). A process that needs the seed must call config_seed() before this.
+ * file). run.base_seed and run.repeat always count as asked for, so a process that never calls
+ * config_seed() is not refused for them; only config_seed() checks their values.
  */
 int config_finish(struct config *c, const char *process);
 
