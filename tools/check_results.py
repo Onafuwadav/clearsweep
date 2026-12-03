@@ -37,6 +37,7 @@ STAMP_FIELDS = [
 # hold "# git_commit: <40 lower-case hex characters>", so it still says which code made it.
 EXEMPT = {
     "neighbour_check.csv": "tools/neighbour_check.py (task 03, the neighbour check)",
+    "m1-metrics.csv": "tests/test_focus.c via make m1 (task 06, measurement 1)",
 }
 
 # The process names a config key may start with; the same list as lib/config/config.c.

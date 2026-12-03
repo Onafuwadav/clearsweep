@@ -281,9 +281,11 @@ class Exempt(unittest.TestCase):
 
     def test_list_is_short_and_named(self):
         self.assertIn("neighbour_check.csv", cr.EXEMPT)
+        self.assertIn("m1-metrics.csv", cr.EXEMPT)
         for name, writer in cr.EXEMPT.items():
             self.assertTrue(name.endswith(".csv"))
-            self.assertIn("tools/", writer)   # each entry names the tool that writes it
+            # each entry names the program that writes it: a host tool or a host test program
+            self.assertRegex(writer, r"(^|\s)(tools|tests)/\S+\.(py|c)\b")
 
     def test_exempt_file_passes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -326,6 +328,13 @@ class Exempt(unittest.TestCase):
         path = REPO / "results" / "neighbour_check.csv"
         if not path.exists():
             self.skipTest("results/neighbour_check.csv not in this checkout")
+        self.assertEqual(cr.check_exempt(path.read_text(encoding="utf-8")), [])
+
+    def test_repo_m1_metrics_header(self):
+        """Measurement 1's committed CSV satisfies the exempt-file rule."""
+        path = REPO / "results" / "m1-metrics.csv"
+        if not path.exists():
+            self.skipTest("results/m1-metrics.csv not in this checkout")
         self.assertEqual(cr.check_exempt(path.read_text(encoding="utf-8")), [])
 
     def test_exempt_names_in_doc(self):

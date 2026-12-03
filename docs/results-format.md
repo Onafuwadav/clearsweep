@@ -206,7 +206,8 @@ CSVs written on the host by their own analysis tool with that tool's own header,
 format here. Each entry is a path relative to the checked folder (the same name in a subfolder
 is not exempt) and names the tool that writes it. An exempt file skips checks 1 to 6; it must
 still have a `# git_commit:` line of 40 lower-case hex characters among its leading `#` lines.
-Today the list holds `neighbour_check.csv` (`tools/neighbour_check.py`, task 03). Any other
+Today the list holds `neighbour_check.csv` (`tools/neighbour_check.py`, task 03) and
+`m1-metrics.csv` (`tests/test_focus.c` through `make m1`, task 06). Any other
 CSV without a stamp still fails. A file joins the list only when its task says so or the owner
 approves it.
 
