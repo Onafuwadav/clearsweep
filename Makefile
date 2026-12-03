@@ -6,6 +6,8 @@
 #   make check-results  check every CSV under RESULTS (default: results) against
 #                       docs/results-format.md, e.g. make check-results RESULTS=some/folder
 #   make clean          remove build/
+#   make neighbour-check   host check of neighbouring blood tiles' focus; writes
+#                          results/neighbour_check.csv and .md (FRAMES= to change the input)
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -23,7 +25,7 @@ LIB_OBJ  := $(patsubst %.c,$(BUILD)/%.o,$(LIB_SRC))
 TEST_SRC := $(wildcard tests/test_*.c)
 TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
-.PHONY: all test clean check-results
+.PHONY: all test clean check-results neighbour-check
 
 all: $(LIB_OBJ) $(TEST_BIN)
 
@@ -49,6 +51,12 @@ check-results:
 
 clean:
 	rm -rf $(BUILD)
+
+# Frames written by tools/convert.py; read only.
+FRAMES ?= ~/clearsweep-data/frames
+
+neighbour-check:
+	python3 tools/neighbour_check.py --frames $(FRAMES) --out results
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
