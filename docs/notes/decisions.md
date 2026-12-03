@@ -36,8 +36,10 @@ file; only the owner changes it.
   is noted in the README. (m05)
 - **Flow C: 9 images 0.5 µm apart (the smart stack's stepping), 0.05 s settle**, scored with
   Brenner and the same parabola fit. (m05)
-- **`camd`'s and `staged`'s logs stay in memory and go to disk only when no request is being
-  answered.** (m07 review)
+- **`camd`'s and `staged`'s logs stay in memory for the whole run and go to disk only when the
+  process is stopped** (by `run_matrix` between configs). Saving at any point inside a scan would
+  put disk time inside the next sweep. A `camd` killed by an injected fault loses its frame log but
+  writes its `fault_start` row first. (m07 reviews)
 - **The `superd` ping count reaches every CSV through a read-only shared-memory counter**, written
   as a closing stamp line after any sweep; no message is added to `focusd`. (m07 review)
 
