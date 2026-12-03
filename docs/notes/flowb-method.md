@@ -53,8 +53,8 @@ lines 382–408; the frame-to-z step, lines 410–443; the peak pick, lines 445�
    first frame whose timestamp is later than the "before" time, up to but not including the first
    frame whose timestamp is later than the "after" time. If no frame is later than the "after"
    time, every frame from the start index to the end of the recording is kept (lines 438–440).
-   If no frame is later than the "before" time, the action fails with a "no images were captured
-   during the move" error (lines 430–436, 448–452).
+   If no frame is later than the "before" time, the action stops with an error saying the
+   camera produced no frames while the stage moved (lines 430–436, 448–452).
 5. **Give each kept frame a z** (line 442): straight-line interpolation between the two readings,
    (before time, before z) and (after time, after z), at the frame's timestamp. A frame
    timestamp outside the two times would be clamped to the nearer end z, but step 4 already keeps
