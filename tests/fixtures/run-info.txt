@@ -1,0 +1,8 @@
+# Test fixture for tests/test_stamp.c. Not from a real run: the commit is made up.
+git_commit = 0123456789abcdef0123456789abcdef01234567
+qemu_version = QEMU emulator version (test fixture)
+qemu_args = qemu-system-x86_64 -name test=fixture -enable-kvm
+host_cpu = test fixture CPU
+kvm = on
+vcpus = 2
+guest_ram_mb = 2048
