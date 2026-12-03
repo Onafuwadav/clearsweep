@@ -30,6 +30,15 @@ STAMP_FIELDS = [
     "qemu_args", "host_cpu", "kvm", "vcpus", "guest_ram_mb", "config_lines",
 ]
 
+# Host-analysis CSVs that are not in any format of docs/results-format.md: they are written on
+# the host by their own tool, with that tool's own header. Each is named by its path relative to
+# the folder being checked (so the same name in a subfolder is not exempt), with the tool that
+# writes it. An exempt file is not checked against a format, but its leading '#' lines must still
+# hold "# git_commit: <40 lower-case hex characters>", so it still says which code made it.
+EXEMPT = {
+    "neighbour_check.csv": "tools/neighbour_check.py (task 03, the neighbour check)",
+}
+
 # The process names a config key may start with; the same list as lib/config/config.c.
 PROCESSES = {
     "run", "staged", "camd", "focusd", "scand", "superd", "inspectd", "httpd", "csctl", "bench",
@@ -246,16 +255,35 @@ def check_text(text, formats):
     return fmt, problems
 
 
+def check_exempt(text):
+    """An exempt file's only check: a "# git_commit:" line among its leading '#' lines."""
+    for line in text.split("\n"):
+        if not line.startswith("#"):
+            break
+        if line.startswith("# git_commit: ") and COMMIT.match(line[len("# git_commit: "):]):
+            return []
+    return [(None, "exempt file has no '# git_commit: <40 hex>' line in its header")]
+
+
 def check_folder(folder, formats, every_format=False):
-    """Check every .csv under folder. Returns (number of files, [problem lines])."""
+    """Check every .csv under folder.
+
+    Returns (number of files, number of them exempt, [problem lines]).
+    """
     out = []
     seen_formats = set()
+    exempt = 0
     files = sorted(p for p in Path(folder).rglob("*.csv") if p.is_file())
     for path in files:
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as e:
             out.append(f"{path}: cannot read: {e}")
+            continue
+        if path.relative_to(folder).as_posix() in EXEMPT:
+            exempt += 1
+            for _, msg in check_exempt(text):
+                out.append(f"{path}: {msg}")
             continue
         fmt, problems = check_text(text, formats)
         if fmt is not None:
@@ -266,7 +294,7 @@ def check_folder(folder, formats, every_format=False):
         for name in formats:
             if name not in seen_formats:
                 out.append(f"{folder}: no CSV of format '{name}'")
-    return len(files), out
+    return len(files), exempt, out
 
 
 def main(argv=None):
@@ -285,10 +313,11 @@ def main(argv=None):
     except DocError as e:
         print(f"check_results: {e}", file=sys.stderr)
         return 2
-    n, problems = check_folder(args.folder, formats, args.every_format)
+    n, exempt, problems = check_folder(args.folder, formats, args.every_format)
     for p in problems:
         print(p)
-    print(f"check_results: {n} CSV files checked in {args.folder}, {len(problems)} problems")
+    print(f"check_results: {n} CSV files checked in {args.folder} ({exempt} exempt), "
+          f"{len(problems)} problems")
     return 1 if problems else 0
 
 
