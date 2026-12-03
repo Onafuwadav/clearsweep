@@ -144,7 +144,8 @@ static void test_bad_values(void)
     CHECK(config_parse(&cfg, "t.conf",
                        "camd.a = 12x\ncamd.b = 1.5\ncamd.c = 99999999999999999999\n"
                        "camd.d = inf\ncamd.e = nan\ncamd.f = 0x10\ncamd.g = 1e999\n"
-                       "camd.h = yes\ncamd.i = -7\ncamd.j = -2.5e-3\n") == CONFIG_OK);
+                       "camd.h = yes\ncamd.i = -7\ncamd.j = -2.5e-3\ncamd.k = +5\n"
+                       "camd.l = -\ncamd.m = -+5\n") == CONFIG_OK);
     int64_t i = 42;
     double d = 42;
     int b = 42;
@@ -161,6 +162,12 @@ static void test_bad_values(void)
     CHECK(config_get_bool(&cfg, "camd.h", 0, &b) == CONFIG_EVALUE);
     CHECK(err_has("'yes' is not on or off"));
     CHECK(b == 42);
+    /* A leading '+' is refused in whole numbers; so are a lone '-' and "-+". */
+    CHECK(config_get_int(&cfg, "camd.k", 0, &i) == CONFIG_EVALUE);
+    CHECK(err_has("t.conf:11: key 'camd.k': '+5' is not a whole number"));
+    CHECK(config_get_int(&cfg, "camd.l", 0, &i) == CONFIG_EVALUE);
+    CHECK(config_get_int(&cfg, "camd.m", 0, &i) == CONFIG_EVALUE);
+    CHECK(i == 42);
     CHECK(config_get_int(&cfg, "camd.i", 0, &i) == CONFIG_OK);
     CHECK(i == -7);
     CHECK(config_get_double(&cfg, "camd.j", 0, &d) == CONFIG_OK);
@@ -178,6 +185,9 @@ static void test_seed_rules(void)
     CHECK(config_seed(&cfg, &seed) == CONFIG_EVALUE);
     CHECK(config_parse(&cfg, "t.conf", "run.base_seed = 3\nrun.repeat = -1\n") == CONFIG_OK);
     CHECK(config_seed(&cfg, &seed) == CONFIG_EVALUE);
+    CHECK(config_parse(&cfg, "t.conf", "run.base_seed = +3\nrun.repeat = 1\n") == CONFIG_OK);
+    CHECK(config_seed(&cfg, &seed) == CONFIG_EVALUE);
+    CHECK(err_has("'run.base_seed': '+3'"));
     CHECK(config_parse(&cfg, "t.conf", "run.repeat = 1\n") == CONFIG_OK);
     CHECK(config_seed(&cfg, &seed) == CONFIG_EMISSING);
     CHECK(err_has("'run.base_seed' is missing"));
