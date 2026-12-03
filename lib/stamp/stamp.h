@@ -11,7 +11,13 @@
  *     FILE *f = fopen(csv_path, "w");
  *     if (stamp_write(f, STAMP_FOCUSD_FRAME, "focusd", &cfg, &ri, err, sizeof err) != STAMP_OK)
  *         ...
- *     then one fprintf per row, with the fields in the order of STAMP_COLS_FOCUSD_FRAME.
+ *     then one fprintf per row, with the fields in the order of STAMP_COLS_FOCUSD_FRAME;
+ *     then, last, the closing stamp line:
+ *     stamp_close(f, STAMP_FOCUSD_FRAME, pings, err, sizeof err);
+ *
+ * pings is superd's ping count, read from superd's read-only shared-memory counter when the
+ * file is written (after a sweep, never during one). It is a running total since superd
+ * started.
  *
  * The column lists below must equal the tables in docs/results-format.md. `make test` writes
  * one CSV per format with them and runs tools/check_results.py on the result, which reads the
@@ -21,6 +27,7 @@
 #define CLEARSWEEP_STAMP_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #include "../config/config.h"
@@ -109,5 +116,16 @@ int stamp_read_run_info(struct stamp_run_info *ri, const char *path);
  */
 int stamp_write(FILE *out, const char *format, const char *writer, struct config *cfg,
                 const struct stamp_run_info *ri, char *err, size_t err_len);
+
+/* Passed as pings to stamp_close() when no superd runs: only for STAMP_BENCH_REQUEST. */
+#define STAMP_PINGS_NONE INT64_C(-1)
+
+/*
+ * Write the closing stamp line, "# pings: <pings>", after the last row. pings must be 0 or
+ * more, or STAMP_PINGS_NONE (written "# pings: none"), which only the bench-request format
+ * may use, since the benchmark runs without superd. Checks first and writes nothing on a bad
+ * argument; flushes, and returns STAMP_EIO if the write failed.
+ */
+int stamp_close(FILE *out, const char *format, int64_t pings, char *err, size_t err_len);
 
 #endif /* CLEARSWEEP_STAMP_H */

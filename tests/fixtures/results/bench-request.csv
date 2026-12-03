@@ -22,3 +22,4 @@
 seq,t_send_ns,t_reply_ns,outcome,err
 1,2,3,4,5
 ,,,,
+# pings: none

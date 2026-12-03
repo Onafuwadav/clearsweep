@@ -22,3 +22,4 @@
 scan_pos,tile,attempt,reason,sweep_id,t_start_ns,t_end_ns,status,peak_z_um,tile_result,pings
 1,2,3,4,5,6,7,8,9,10,11
 ,,,,,,,,,,
+# pings: 3
