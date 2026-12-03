@@ -5,7 +5,9 @@
 #   make clean  remove build/
 
 CC      := gcc
-CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -g -Iinclude -Itests
+# -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
+# project header that file includes, so editing a header rebuilds whatever uses it.
+CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -g -Iinclude -Itests -MMD -MP
 LDLIBS  := -lm
 BUILD   := build
 
@@ -36,3 +38,6 @@ test: all
 
 clean:
 	rm -rf $(BUILD)
+
+# Read the header lists gcc wrote (none exist before the first build, which is fine).
+-include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
