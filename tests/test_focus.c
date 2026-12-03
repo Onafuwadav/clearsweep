@@ -282,6 +282,19 @@ static void test_fit_exact_parabola(void)
     CHECK(focus_fit(&p, zr, sr, all_ok, 5, in_fit, &r) == FOCUS_OK);
     CHECK(r.status == FOCUS_STATUS_OK && fabs(r.peak_z - 0.3) < 1e-9 && r.best == 2);
     CHECK(in_fit[0] == 0 && in_fit[1] == 1 && in_fit[2] == 1 && in_fit[3] == 1 && in_fit[4] == 0);
+
+    /* A score exactly at the threshold is in the fit:
+     *   z:     0  1  2  3   4  5
+     *   score: 0  5  8  10  5  0
+     * lowest 0, highest 10 at z = 3; threshold = 0 + 0.5*10 = 5, so z = 1 (5) and z = 4 (5)
+     * are in, with z = 2 and 3: fit set z = 1..4, 4 frames. Both sides already hold a frame
+     * below 10 (z = 2 and z = 4), so nothing is added. */
+    uint8_t in6[6];
+    const double z6[6] = {0, 1, 2, 3, 4, 5};
+    const double s6[6] = {0, 5, 8, 10, 5, 0};
+    CHECK(focus_fit(&p, z6, s6, all_ok, 6, in6, &r) == FOCUS_OK);
+    CHECK(r.status == FOCUS_STATUS_OK && near(r.threshold, 5.0) && r.n_fit == 4);
+    CHECK(in6[0] == 0 && in6[1] == 1 && in6[2] == 1 && in6[3] == 1 && in6[4] == 1 && in6[5] == 0);
 }
 
 static void test_fit_tied_copies(void)
