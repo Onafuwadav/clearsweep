@@ -197,8 +197,9 @@ def git_commit():
     try:
         sha = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True,
                              text=True, check=True).stdout.strip()
-        dirty = subprocess.run(["git", "-C", here, "status", "--porcelain"], capture_output=True,
-                               text=True, check=True).stdout.strip()
+        # --no-optional-locks: do not let git refresh (write) its own index file.
+        dirty = subprocess.run(["git", "--no-optional-locks", "-C", here, "status", "--porcelain"],
+                               capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
     return sha + ("-dirty" if dirty else "")
