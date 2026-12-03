@@ -18,7 +18,7 @@ whole output is your review, printed as your final answer.
 4. Build and test it yourself: `make`, then `make test`. Report the real outcome.
    Never write into the data folder named in CLAUDE.md. Check a tool's output by reading the files
    the Builder produced (for example, count the lines of the index). If you must rerun a tool,
-   send its output to a new folder under `/tmp`.
+   send its output to a new folder under `build/` (git ignores it).
 5. Check every line of the task's "Done when". Mark each Met, Not met or Cannot check.
 6. Look for:
    - Plan conformance: does the code do what the plan says, with the plan's names, numbers and flags?
