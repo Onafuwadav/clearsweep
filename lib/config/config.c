@@ -370,7 +370,10 @@ int config_finish(struct config *c, const char *process)
         const struct config_entry *en = &c->e[i];
         int mine = strncmp(en->key, process, plen) == 0 && en->key[plen] == '.';
         int run = strncmp(en->key, "run.", 4) == 0;
-        if ((mine || run) && !en->used)
+        /* The seed keys are every process's business, whether or not it reads the seed. */
+        int seed_key = strcmp(en->key, "run.base_seed") == 0 ||
+                       strcmp(en->key, "run.repeat") == 0;
+        if ((mine || run) && !en->used && !seed_key)
             return fail(c, CONFIG_EUNKNOWN, "%s:%d: unknown key '%s'", c->name, en->line,
                         en->key);
     }
