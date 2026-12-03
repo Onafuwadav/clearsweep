@@ -13,7 +13,7 @@ first version of `include/clearsweep.h` with the stage's commands.
   "The camera and the stage do not share a perfect clock", "Every message, in one table" (the
   `staged` rows), "Every tile sits at its real stage height"
 - docs/results-format.md (config keys), docs/notes/camera-and-stage.md (speed, acceleration,
-  µm per step)
+  µm per step), docs/notes/decisions.md
 - results/bench/checks.txt (what the QNX checks found)
 
 ## Build
@@ -32,11 +32,16 @@ first version of `include/clearsweep.h` with the stage's commands.
   `0.01 × (2u − 1)` with `u = (x >> 11) / 2^53`, the hand-worked rate is −0.0029984092 µm/s
   (x = 6457827717110365317, u = 0.3500795420). If the code maps differently, work the value out
   by hand for that mapping instead. Check to 1e-9.
+- `lib/motion/`: support "no ramp" (the firmware default: full speed from the first step), chosen
+  in the config, with hand-worked tests. Defaults from `docs/notes/decisions.md`: speed 10 µm/s,
+  acceleration 100 µm/s², 0.05 µm per step.
+- `staged`'s own log rows stay in memory and go to disk only when no request is being answered.
 - A QNX test program (run with `make qnx-test`) that sends every command and checks the replies:
   a sweep's commanded plan, reported z rounded to steps, true z lagging by the command delay,
   backlash after a reversal, and tile changes.
 
 ## Rules for this task
+- This task may change `lib/motion/` for the no-ramp setting.
 - This task may create `include/clearsweep.h`. Later tasks add their own sections; changing an
   entry this task creates needs David's approval.
 - Who may open which path (secpol, file permissions) is a later task; write the intended access

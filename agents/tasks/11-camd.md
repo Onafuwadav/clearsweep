@@ -12,7 +12,7 @@ builds, with the frame clock, the timing knobs and per-client missed-frame count
   the stage do not share a perfect clock", "Frames sit in shared memory, built once by `superd`",
   "`camd` has one receiving thread", "`camd` counts missed frames per client", "Every message,
   in one table" (the `camd` rows), "What a sweep sees outside a tile's stack", "Flow E"
-- docs/results-format.md, results/bench/checks.txt
+- docs/results-format.md, results/bench/checks.txt, docs/notes/decisions.md
 
 ## Build
 - `src/superd/`, loader part only: read `stacks.conf`, load those stacks' frames (from the
@@ -29,6 +29,8 @@ builds, with the frame clock, the timing knobs and per-client missed-frame count
     `camd`'s own log.
   - Missed counts are kept per open connection.
   - PING (replies at once) for task 13.
+  - Log rows stay in memory and go to disk only when no request is being answered; each `camd`
+    start writes a new log file, never reopening an old one.
 - Add `camd`'s commands and structs to `include/clearsweep.h`.
 - `deploy` support: a script that copies the frames folder and `stacks.conf` into the guest's
   data area once.

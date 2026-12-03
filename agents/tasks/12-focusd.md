@@ -14,8 +14,8 @@ sweep (Flow B), Flow B with ramps dropped, and stop-and-go (Flow C).
   "`focusd` never touches the disk or the network mid-sweep", "Clients reconnect only when `camd`
   is gone", "Flow A", "Flow B", "Flow C", "Backlash is taken up before every sweep",
   "Camera crash", "Camera hang"
-- docs/notes/flowb-method.md, docs/notes/stop-and-go.md, docs/results-format.md,
-  results/bench/checks.txt
+- docs/notes/flowb-method.md, docs/notes/stop-and-go.md, docs/notes/decisions.md,
+  docs/results-format.md, results/bench/checks.txt
 
 ## Build
 - `src/focusd/`: priority 50 `SCHED_FIFO`, registered with `name_attach()`, channel created with
@@ -26,10 +26,11 @@ sweep (Flow B), Flow B with ramps dropped, and stop-and-go (Flow C).
     commanded plan; lateness from the frame's age; stop on a server-gone error or 3 late frames
     in a row; dark-frame guard, Brenner score and peak fit from `lib/focus/`; final approach
     from below.
-  - Flow B and ramps-dropped: as `docs/notes/flowb-method.md` describes, with the same camera
-    timestamps.
-  - Flow C: as `docs/notes/stop-and-go.md` describes; anything the note marks as assumed stays
-    a config key.
+  - Every sweep method uses one speed, 10 µm/s, and the sweep centre and range given in the request.
+  - Flow B and ramps-dropped: z as `docs/notes/flowb-method.md` describes, with the same camera
+    timestamps; the peak is picked with the same parabola fit as Flow A.
+  - Flow C: 9 images 0.5 µm apart around the sweep centre, a 0.05 s settle, Brenner and the same
+    parabola fit (`docs/notes/decisions.md`); settle time and spacing stay config keys.
   - Reply: peak z, frames used, frames missed, timeouts, late frames, time taken, status.
   - Per-frame and per-sweep records kept in memory during the sweep; CSVs written after it, in
     the formats in `docs/results-format.md`.
