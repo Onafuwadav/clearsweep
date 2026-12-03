@@ -5,7 +5,8 @@ This file fixes two formats that every ClearSweep process shares:
 - the **config file**, one per condition, that every process reads its settings from;
 - the **stamped CSV**, the only way a process writes results.
 
-`lib/config/` reads config files, `lib/stamp/` writes the stamp, and `tools/check_results.py`
+`lib/config/` reads config files, `lib/stamp/` writes the stamp and the closing line, and
+`tools/check_results.py`
 checks finished CSVs against this file. The checker reads the column tables below directly
 (every table row whose first cell is a name in backticks, under a `### Format` heading), so
 this file is the one place a column list lives. `lib/stamp/stamp.h` holds the same lists as C
@@ -44,10 +45,22 @@ Rules (`lib/config/` enforces each one, and names the file, line and key in its 
   When it has asked for all of them, it calls `config_finish()`: any key under its own prefix,
   or under `run.`, that it never asked for is an error naming that key. So a misspelt key
   cannot pass silently either.
-- Value types: whole numbers (`int`), decimal numbers (`double`, must be finite), switches (`on`
-  or `off`, nothing else), and text. A value that does not parse as the asked type is an error
+- Value types: whole numbers (`int`: an optional `-`, then digits only; a leading `+` is
+  refused), decimal numbers (`double`, must be finite), switches (`on` or `off`, nothing else),
+  and text. A value that does not parse as the asked type is an error
   naming the key.
 - Units are in the key name: `_ms`, `_ns`, `_um`, `_um_s`, `_um_s2`, `_s`.
+
+### Checking the whole file before a condition runs
+
+`config_finish()` checks only the keys under one process's prefix and `run.`, and only in a
+process that starts. A key under the prefix of a process that does not run in a condition (for
+example `inspectd.` when `inspectd.load_t` is 0, or `httpd.`) would therefore never be checked.
+So `tools/run_matrix` checks every key in the whole config file before it starts any process
+for that condition. A config with an unknown key is not run: it is logged as failed, with the
+key's name, and `run_matrix` moves on to the next config. Task 14 builds `tools/run_matrix` and
+decides how it gets the full list of keys; the list must come from the processes' own code, so
+it is written in one place only.
 
 ### The seed
 
@@ -136,7 +149,28 @@ so the whole file can be rebuilt from the stamp. `config_lines` lets the checker
 is missing.
 
 After the stamp comes one line of column names, separated by commas, exactly as the format's
-table lists them and in that order. Then one line per row.
+table lists them and in that order. Then one line per row. Then, last, one closing stamp line:
+
+```
+# pings: <superd's ping count when the file was written>
+```
+
+### The ping count
+
+`superd` publishes its ping count in a small shared-memory counter: a named memory object that
+`superd` alone writes and every other process maps read-only. The count is the number of pings
+`superd` has sent since it started. Every CSV writer, in every format, reads the counter at the
+moment it writes the file and puts it in the closing line. Files are written only after a sweep,
+never during one (see "When rows go to disk"), so reading the counter never happens mid-sweep.
+`lib/stamp` writes the line with `stamp_close()`.
+
+The value is a whole number of 0 or more. The one exception is `bench-request`: the priority
+benchmark runs without `superd`, so its files close with `# pings: none`. No other format may
+use `none`.
+
+The `pings` columns in `focusd-sweep` and `scand-tile` come from the same counter: the value
+read at the end of the sweep or call, minus the value read at its start (two memory reads, no
+message to `superd`).
 
 CSV rules: comma-separated, no quoting. Text values come from fixed sets and never contain a
 comma. An empty field means "does not apply" (each table says when). Times are whole
@@ -156,7 +190,10 @@ default `results`):
    has the form `process.key = value`. `run.base_seed` and `run.repeat` are among them, and
    `seed` equals their sum.
 4. The column line equals the format's column list exactly.
-5. Every row has as many fields as there are columns.
+5. The last line is the closing stamp line `# pings: <value>`, where the value is a whole
+   number of 0 or more, or `none` in a `bench-request` file only.
+6. No other `#` line appears among the rows, and every row has as many fields as there are
+   columns.
 
 It prints one line per problem, naming the file, and exits non-zero if there is any problem
 or if the folder does not exist.
@@ -166,6 +203,59 @@ or if the folder does not exist.
 Measurement numbers refer to the table in the plan's "Measurements" section. "Join" means the
 column exists to connect rows across files. True z appears only in files written by `camd` and
 `staged` (CLAUDE.md, hard rule 4); the analysis joins them to `focusd`'s rows on the host.
+
+Every format ends with the closing stamp line `# pings:` (see "The ping count").
+
+### When rows go to disk
+
+No process writes to disk while it is answering a request that is part of a sweep.
+
+- `focusd` keeps its rows in memory during a sweep and writes `focusd-frame` and
+  `focusd-sweep` after replying to the AUTOFOCUS request (plan: "`focusd` never touches the disk
+  or the network mid-sweep").
+- `camd` keeps its `camd-frame` rows in memory. It writes them to disk only when no request is
+  being answered: when the next GET_CLOCK arrives (a new sweep is starting, so the last one is
+  over), after it has replied to that GET_CLOCK and before it receives its next request; and at
+  shutdown. Rows still in memory are lost if `camd` crashes, which affects only the sweep the
+  crash abandons.
+- `staged` keeps its `staged-move` rows in memory. It writes them to disk only when no request is
+  being answered: when the next SWEEP arrives, after it has replied to that SWEEP and before it
+  receives its next request; and at shutdown.
+- The one exception is `camd`'s `fault_start` row (see `fault-log`), written at once.
+
+**Memory bound for one sweep's rows.** Each process keeps its rows in a fixed array, allocated
+at start, and never allocates during a run. A row in memory holds the columns as binary values:
+at most 64 bytes for `camd-frame`, at most 32 bytes for `staged-move`.
+
+- `camd`: one row per CAPTURE_LATEST answered with a frame, from both clients (`focusd` and
+  `inspectd`). Per frame period that is at most 1 row for `focusd` (it skips frame numbers it
+  has already seen) and at most 2 for `inspectd` (it computes for at least 0.5 × T per frame,
+  the smallest load in measurement 3): at most 3. Between two GET_CLOCKs that is at most
+  3 × (time from one GET_CLOCK to the next ÷ T + 1) rows. The time between GET_CLOCKs is the
+  sweep plus the steps around it (final approach, tile move, backlash take-up). Worked example
+  for the longest sweep in the plan: zea/8's range of about 99 µm, widened by half on each side
+  for an EDGE retry, is about 198 µm; at `lib/motion`'s default speed of 10 µm/s (an
+  ASSUMPTION) that is about 20 s, or about 600 frame periods at T = 1/30 s; at 3 rows a period,
+  about 1,800 rows, or about 115 KB at 64 bytes a row. Task 11 sizes the array from the
+  config's speed and range, with room for the steps around the sweep, not from this example.
+- `staged`: one row per move command. A ClearSweep or Flow B sweep has 4 (backlash take-up,
+  SWEEP, the move below the peak, the final move up) plus `scand`'s MOVE_XY: 5 rows, 160 bytes.
+  A stop-and-go sweep has one MOVE per z step plus the same 4 others. Stop-and-go sends no SWEEP,
+  so under it `staged` writes only at shutdown, and the bound is a whole run's moves:
+  tiles × (steps per sweep + 4) rows. The steps per sweep come from
+  `docs/notes/stop-and-go.md` (task 05); task 10 sizes the array from the config.
+- If an array fills anyway, the process keeps no more rows until its next write point and
+  counts the rows it could not keep; at that write point it writes a `fault-log` row
+  `log_rows_dropped` with the count, so a loss is never silent.
+
+### Files and names
+
+Each process writes its own files; no two processes write to one file. `camd` can be restarted
+during a scan, so each `camd` instance writes new files, named by its start time: the
+CLOCK_MONOTONIC time in ns at which it started, the same value it reports as `clock_t0_ns`. For
+example `camd-frame-<start ns>.csv` and `fault-log-camd-<start ns>.csv`. A restarted `camd`
+therefore never overwrites or appends to a file of the `camd` before it, and each file's name
+joins to its rows' `clock_t0_ns`.
 
 ### Format `focusd-frame`
 
@@ -208,7 +298,7 @@ Written by `focusd` after each sweep: one row per AUTOFOCUS request it ran.
 | `peak_z_um` | µm | the fitted peak, in commanded coordinates; empty unless `status` is `ok` | 2, 3, 4: focus and peak error |
 | `status` | – | `ok`, `edge`, `low_signal` or `camera_fault` | 2, 5 |
 | `final_move_t0_ns` | ns | start time of the final upward approach's commanded move; picks the row in `staged-move`; empty unless `status` is `ok` | 2: final focus error |
-| `pings` | – | `superd` pings sent between `t_request_ns` and `t_reply_ns` | 3: `superd` ping count |
+| `pings` | – | `superd` pings sent between `t_request_ns` and `t_reply_ns`, from `superd`'s counter (see "The ping count") | 3: `superd` ping count |
 
 ### Format `scand-tile`
 
@@ -226,17 +316,24 @@ Written by `scand`: one row per AUTOFOCUS call, so a repeated tile has more than
 | `status` | – | `focusd`'s status, or `call_failed` | 2, 5 |
 | `peak_z_um` | µm | from `focusd`'s reply; empty unless `status` is `ok` | 2 |
 | `tile_result` | – | `done`, `flagged`, or `retry` (another attempt follows) | 5: tiles lost (a scan position with no `done` or `flagged` row) |
-| `pings` | – | `superd` pings sent during the call | 3: ping count in every CSV ("`superd` has one loop and two helper threads") |
+| `pings` | – | `superd` pings sent during the call, from `superd`'s counter (see "The ping count") | 3: ping count ("`superd` has one loop and two helper threads") |
 
 ### Format `fault-log`
 
-Written by `scand`, `superd` and `camd`, each to its own file in this one format: one row per
-event. Merged on `t_ns` by the analysis.
+Written by `scand`, `superd` and `camd` (and by `camd` or `staged` for `log_rows_dropped`),
+each to its own file in this one format: one row per event. Merged on `t_ns` by the analysis.
+
+`camd`'s `fault_start` row is the one row written at once rather than kept in memory: `camd`
+writes it to its `fault-log` file and flushes it (`fflush()`, which hands the bytes to the
+file system) before it calls `abort()` or begins the hang. `abort()` throws away anything still
+in `camd`'s own buffers, so without the flush the row would be lost with the crash it records.
+Each `camd` instance's `fault-log` file is new and named by its start time (see "Files and
+names").
 
 | Column | Unit | Meaning | Measurement |
 | --- | --- | --- | --- |
 | `t_ns` | ns | when the event happened | 5: time from fault to resume |
-| `process` | – | `scand`, `superd` or `camd` | 5 |
+| `process` | – | `scand`, `superd`, `camd`, or `staged` (`log_rows_dropped` only) | 5 |
 | `event` | – | one of the events listed below | 5 |
 | `scan_pos` | – | the scan position; empty for `superd`'s and `camd`'s events | 5: which tile was repeated |
 | `detail` | – | per event, below; empty otherwise | 5: which fault |
@@ -260,14 +357,15 @@ Events:
 | `scand` | `wait_ok_sent`: WAIT_CAMERA_OK sent | – | – |
 | `scand` | `wait_ok_returned`: `superd` replied | – | – |
 | `scand` | `scan_resumed`: the repeat's AUTOFOCUS is sent | – | – |
+| `camd`, `staged` | `log_rows_dropped`: the row array was full (see "When rows go to disk") | – | rows not kept |
 
 Time to resume (measurement 5) is `scan_resumed` minus the `fault_start` before it.
 
 ### Format `camd-frame`
 
 `camd`'s own log: one row per CAPTURE_LATEST it answers with a frame. The only file with the
-out-of-stack flag (hard rule 4). Kept in memory and written in batches; rows not yet written
-are lost if `camd` crashes, which affects only an abandoned sweep.
+out-of-stack flag (hard rule 4). Kept in memory and written only at the points in "When rows go
+to disk"; one new file per `camd` instance, named as in "Files and names".
 
 | Column | Unit | Meaning | Measurement |
 | --- | --- | --- | --- |
@@ -282,7 +380,8 @@ are lost if `camd` crashes, which affects only an abandoned sweep.
 
 ### Format `staged-move`
 
-`staged`'s own log: one row per move command (MOVE, SWEEP, MOVE_XY). Written in batches.
+`staged`'s own log: one row per move command (MOVE, SWEEP, MOVE_XY). Kept in memory and written
+only at the points in "When rows go to disk".
 
 | Column | Unit | Meaning | Measurement |
 | --- | --- | --- | --- |
@@ -331,7 +430,7 @@ Each quantity in the plan's measurement rows 2 to 5, and where it comes from.
 | 3 | `focusd`'s wait per capture | `focusd-frame.t_reply_ns` − `t_send_ns` |
 | 3 | frames missed per sweep, late and timeouts apart | `focusd-frame.status`, `camd_missed`; `focusd-sweep.frames_late`, `frames_timeout` |
 | 3 | peak error (µm) | `focusd-sweep.peak_z_um` against true z from `camd-frame` |
-| 3 | `superd` ping count | `focusd-sweep.pings`; `fault-log` `pings_total` |
+| 3 | `superd` ping count | closing line `# pings:` of every file; `focusd-sweep.pings`; `fault-log` `pings_total` |
 | 3 | naive tagging error | `focusd-frame.z_naive_um` against `camd-frame.true_z_um` |
 | 3 | load actually run | `inspectd-burst` |
 | 4 | condition: method, acceleration, timing setting | stamp: `scand.method`, `staged.accel_um_s2`, `staged.cmd_delay_ms`, `camd.ts_offset_ms`, `camd.ts_jitter_ms` |
