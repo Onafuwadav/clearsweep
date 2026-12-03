@@ -15,6 +15,11 @@ file; only the owner changes it.
 - **Stage drift is seeded per run**, as the plan's "Repeats" paragraph says: each run draws its
   drift rate from its seed. (m04 review)
 
+- **Converter re-run disk use, about 1.05 GB: accepted.** The old frames are kept until the new
+  ones are complete. Not fixed, as the output is correct and re-runs are rare: tile and plane
+  counts are not checked, stray archive entries are ignored silently, a clean-up failure after a
+  successful swap is reported as a failure. (m02 review)
+
 ## Open
 - **Option 1, short sweeps centred on the last tile's focus:** waits for task 03's report.
 - **The five focus metrics:** task 06 builds Brenner, Tenengrad, variance of the Laplacian,
