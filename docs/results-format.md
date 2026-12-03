@@ -160,8 +160,9 @@ table lists them and in that order. Then one line per row. Then, last, one closi
 `superd` publishes its ping count in a small shared-memory counter: a named memory object that
 `superd` alone writes and every other process maps read-only. The count is the number of pings
 `superd` has sent since it started. Every CSV writer, in every format, reads the counter at the
-moment it writes the file and puts it in the closing line. Files are written only after a sweep,
-never during one (see "When rows go to disk"), so reading the counter never happens mid-sweep.
+moment it writes the file and puts it in the closing line. Files are written only after a sweep
+or when a process is stopped, never during a sweep (see "When rows go to disk"), so reading the
+counter never happens mid-sweep.
 `lib/stamp` writes the line with `stamp_close()`.
 
 The value is a whole number of 0 or more. The one exception is `bench-request`: the priority
@@ -208,45 +209,43 @@ Every format ends with the closing stamp line `# pings:` (see "The ping count").
 
 ### When rows go to disk
 
-No process writes to disk while it is answering a request that is part of a sweep.
+No process writes to disk while it is answering a request that is part of a sweep
+(`docs/notes/decisions.md`; plan: "`focusd` never touches the disk or the network mid-sweep").
 
 - `focusd` keeps its rows in memory during a sweep and writes `focusd-frame` and
-  `focusd-sweep` after replying to the AUTOFOCUS request (plan: "`focusd` never touches the disk
-  or the network mid-sweep").
-- `camd` keeps its `camd-frame` rows in memory. It writes them to disk only when no request is
-  being answered: when the next GET_CLOCK arrives (a new sweep is starting, so the last one is
-  over), after it has replied to that GET_CLOCK and before it receives its next request; and at
-  shutdown. Rows still in memory are lost if `camd` crashes, which affects only the sweep the
-  crash abandons.
-- `staged` keeps its `staged-move` rows in memory. It writes them to disk only when no request is
-  being answered: when the next SWEEP arrives, after it has replied to that SWEEP and before it
-  receives its next request; and at shutdown.
-- The one exception is `camd`'s `fault_start` row (see `fault-log`), written at once.
+  `focusd-sweep` after replying to the AUTOFOCUS request.
+- `camd` and `staged` keep their `camd-frame` and `staged-move` rows in memory for the whole run.
+  Both run at `focusd`'s priority while serving it, so saving at any point inside a scan would
+  put disk time inside the next sweep. They write their rows to disk only when the process is
+  stopped, which `tools/run_matrix` does between configs. Each write is the process's last act
+  before it exits.
+- A `camd` killed by an injected fault loses its frame log for that instance. The one row
+  written at once is `camd`'s `fault_start` row (see `fault-log`): `camd` writes it to disk and
+  flushes it before it calls `abort()` or begins the hang, so measurement 5 always has it.
 
-**Memory bound for one sweep's rows.** Each process keeps its rows in a fixed array, allocated
-at start, and never allocates during a run. A row in memory holds the columns as binary values:
-at most 64 bytes for `camd-frame`, at most 32 bytes for `staged-move`.
+**Memory bound per config.** Each process keeps its rows in a fixed array, allocated at start,
+and never allocates during a run. A row in memory holds the columns as binary values: at most
+64 bytes for `camd-frame`, at most 32 bytes for `staged-move`. Each config runs once, as one
+repeat of one condition, and `run_matrix` stops it at its time limit, so a config's rows are
+bounded by how long it may run.
 
-- `camd`: one row per CAPTURE_LATEST answered with a frame, from both clients (`focusd` and
-  `inspectd`). Per frame period that is at most 1 row for `focusd` (it skips frame numbers it
-  has already seen) and at most 2 for `inspectd` (it computes for at least 0.5 × T per frame,
-  the smallest load in measurement 3): at most 3. Between two GET_CLOCKs that is at most
-  3 × (time from one GET_CLOCK to the next ÷ T + 1) rows. The time between GET_CLOCKs is the
-  sweep plus the steps around it (final approach, tile move, backlash take-up). Worked example
-  for the longest sweep in the plan: zea/8's range of about 99 µm, widened by half on each side
-  for an EDGE retry, is about 198 µm; at `lib/motion`'s default speed of 10 µm/s (an
-  ASSUMPTION) that is about 20 s, or about 600 frame periods at T = 1/30 s; at 3 rows a period,
-  about 1,800 rows, or about 115 KB at 64 bytes a row. Task 11 sizes the array from the
-  config's speed and range, with room for the steps around the sweep, not from this example.
-- `staged`: one row per move command. A ClearSweep or Flow B sweep has 4 (backlash take-up,
-  SWEEP, the move below the peak, the final move up) plus `scand`'s MOVE_XY: 5 rows, 160 bytes.
-  A stop-and-go sweep has one MOVE per z step plus the same 4 others. Stop-and-go sends no SWEEP,
-  so under it `staged` writes only at shutdown, and the bound is a whole run's moves:
-  tiles × (steps per sweep + 4) rows. The steps per sweep come from
-  `docs/notes/stop-and-go.md` (task 05); task 10 sizes the array from the config.
-- If an array fills anyway, the process keeps no more rows until its next write point and
-  counts the rows it could not keep; at that write point it writes a `fault-log` row
-  `log_rows_dropped` with the count, so a loss is never silent.
+- `camd`: one row per CAPTURE_LATEST answered with a frame. Per frame period that is at most 1
+  row for `focusd` (it skips frame numbers it has already seen) and at most 2 for `inspectd` (it
+  computes for at least 0.5 × T per frame, the smallest load in measurement 3): at most 3 rows
+  per period. With T = 1/30 s that is at most 90 rows a second, 5,400 rows a minute, or about
+  346 KB a minute at 64 bytes a row. A config that may run 10 minutes therefore needs at most
+  54,000 rows, about 3.5 MB, against 2 GB of guest RAM. A `camd` restarted after a fault starts
+  a new, empty array. Task 11 sizes the array from the longest a config may run (its
+  `run_matrix` time limit, task 14).
+- `staged`: one row per move command. One AUTOFOCUS call moves the stage at most 13 times:
+  `scand`'s MOVE_XY, the backlash take-up, the sweep itself (one SWEEP for ClearSweep and
+  Flow B; one MOVE per z position for stop-and-go, which visits 9), the move below the peak and
+  the final move up. That is at most 13 rows, 416 bytes, per call, so 13 × (AUTOFOCUS calls in
+  the config) rows: for example 1,300 rows, about 42 KB, for 100 calls. Task 10 sizes the array
+  from the most calls a config makes.
+- If an array fills anyway, the process keeps no more rows and counts the rows it could not
+  keep; when it is stopped it writes a `fault-log` row `log_rows_dropped` with the count, so a
+  loss is never silent.
 
 ### Files and names
 
@@ -256,6 +255,11 @@ CLOCK_MONOTONIC time in ns at which it started, the same value it reports as `cl
 example `camd-frame-<start ns>.csv` and `fault-log-camd-<start ns>.csv`. A restarted `camd`
 therefore never overwrites or appends to a file of the `camd` before it, and each file's name
 joins to its rows' `clock_t0_ns`.
+`camd` creates its `fault-log` file only when a fault starts, and writes the stamp, the
+`fault_start` row and the closing line in one go. A `camd` killed by a fault leaves only that
+`fault-log-camd-<start ns>.csv` file, holding the
+stamp and its `fault_start` row; the closing `# pings:` line cannot be written after `abort()`,
+which is why it is written together with the row. Its frame log, never written, is lost.
 
 ### Format `focusd-frame`
 
@@ -323,9 +327,9 @@ Written by `scand`: one row per AUTOFOCUS call, so a repeated tile has more than
 Written by `scand`, `superd` and `camd` (and by `camd` or `staged` for `log_rows_dropped`),
 each to its own file in this one format: one row per event. Merged on `t_ns` by the analysis.
 
-`camd`'s `fault_start` row is the one row written at once rather than kept in memory: `camd`
-writes it to its `fault-log` file and flushes it (`fflush()`, which hands the bytes to the
-file system) before it calls `abort()` or begins the hang. `abort()` throws away anything still
+`camd`'s `fault_start` row is the one row written at once rather than kept in memory until
+`camd` is stopped: `camd` writes it to its `fault-log` file and flushes it (`fflush()`, which
+hands the bytes to the file system) before it calls `abort()` or begins the hang. `abort()` throws away anything still
 in `camd`'s own buffers, so without the flush the row would be lost with the crash it records.
 Each `camd` instance's `fault-log` file is new and named by its start time (see "Files and
 names").
@@ -364,8 +368,9 @@ Time to resume (measurement 5) is `scan_resumed` minus the `fault_start` before 
 ### Format `camd-frame`
 
 `camd`'s own log: one row per CAPTURE_LATEST it answers with a frame. The only file with the
-out-of-stack flag (hard rule 4). Kept in memory and written only at the points in "When rows go
-to disk"; one new file per `camd` instance, named as in "Files and names".
+out-of-stack flag (hard rule 4). Kept in memory for the whole run and written when `camd` is
+stopped ("When rows go to disk"); one new file per `camd` instance, named as in "Files and
+names".
 
 | Column | Unit | Meaning | Measurement |
 | --- | --- | --- | --- |
@@ -380,8 +385,8 @@ to disk"; one new file per `camd` instance, named as in "Files and names".
 
 ### Format `staged-move`
 
-`staged`'s own log: one row per move command (MOVE, SWEEP, MOVE_XY). Kept in memory and written
-only at the points in "When rows go to disk".
+`staged`'s own log: one row per move command (MOVE, SWEEP, MOVE_XY). Kept in memory for the
+whole run and written when `staged` is stopped ("When rows go to disk").
 
 | Column | Unit | Meaning | Measurement |
 | --- | --- | --- | --- |
@@ -392,7 +397,7 @@ only at the points in "When rows go to disk".
 | `true_z_end_um` | µm | true z once the true motion has ended (planned end plus command delay); empty for `move_xy` | 2: final focus error |
 
 Final focus error (measurement 2) is `true_z_end_um` of the final approach minus the tile's
-reference focus z; the analysis task fixes the reference.
+reference focus z; see "Peak error and final focus error" below.
 
 ### Format `inspectd-burst`
 
@@ -425,19 +430,49 @@ Each quantity in the plan's measurement rows 2 to 5, and where it comes from.
 | 2 | method, backlash on/off, repeat | stamp: `scand.method`, `staged.backlash_um`, `seed` |
 | 2 | frames to focus | `focusd-sweep.frames_captured` |
 | 2 | time to focus (ms) | `focusd-sweep.t_reply_ns` − `t_request_ns` |
-| 2 | final focus error (µm from true z) | `staged-move.true_z_end_um` (via `focusd-sweep.final_move_t0_ns`) against the tile's reference (via `scand-tile.tile`) |
+| 2 | final focus error (µm from true z) | `staged-move.true_z_end_um` (via `focusd-sweep.final_move_t0_ns`) against the tile's reference (via `scand-tile.tile`); recipe below |
 | 3 | condition: load, inheritance | stamp: `inspectd.load_t`, `camd.inheritance` |
 | 3 | `focusd`'s wait per capture | `focusd-frame.t_reply_ns` − `t_send_ns` |
 | 3 | frames missed per sweep, late and timeouts apart | `focusd-frame.status`, `camd_missed`; `focusd-sweep.frames_late`, `frames_timeout` |
-| 3 | peak error (µm) | `focusd-sweep.peak_z_um` against true z from `camd-frame` |
+| 3 | peak error (µm) | `focusd-sweep.peak_z_um`, moved to true z, against the reference focus; recipe below |
 | 3 | `superd` ping count | closing line `# pings:` of every file; `focusd-sweep.pings`; `fault-log` `pings_total` |
 | 3 | naive tagging error | `focusd-frame.z_naive_um` against `camd-frame.true_z_um` |
 | 3 | load actually run | `inspectd-burst` |
 | 4 | condition: method, acceleration, timing setting | stamp: `scand.method`, `staged.accel_um_s2`, `staged.cmd_delay_ms`, `camd.ts_offset_ms`, `camd.ts_jitter_ms` |
 | 4 | per-frame z error, split into shift and remainder per sweep | `focusd-frame.z_est_um` − `camd-frame.true_z_um`, joined on `focusd-sweep.clock_t0_ns` and `frame_no` |
-| 4 | peak error | `focusd-sweep.peak_z_um` against true z from `camd-frame` |
+| 4 | peak error | `focusd-sweep.peak_z_um`, moved to true z, against the reference focus; recipe below |
 | 4 | usable frames per sweep | `focusd-frame.status` = `scored` and `camd-frame.out_of_stack` = `0` |
 | 5 | fault kind and tile | stamp: `csctl.fault`, `csctl.fault_scan_pos`; `fault-log.detail` |
 | 5 | time from fault to the scan moving again | `fault-log`: `scan_resumed` − `fault_start` |
 | 5 | tiles lost | `scand-tile`: scan positions 1 to `scand.tiles` with no `done` or `flagged` row |
 | 5 | tiles repeated for faults; EDGE retries apart | `scand-tile.reason` = `fault_repeat`; `edge_retry` |
+
+### Peak error and final focus error
+
+`focusd-sweep.peak_z_um` is in commanded coordinates: the z the sweep's method gave its frames.
+The stage's true z differs from that by backlash, drift, the timing knobs and, for Flow B, the
+method's own z error. So an error against true focus needs two things, neither of which
+`focusd` may know (hard rule 4):
+
+1. **The reference focus z, from the stack.** Each stack's planes are stored at true stage
+   heights (`index.txt`, absolute z), and `camd` picks a frame's plane by true z, so the
+   reference is a true z read from the stack: for example the z of the stack's sharpest plane
+   by Brenner, or a parabola fitted through the stack's planes. The analysis task fixes which,
+   says so in its README, and uses the same reference for every method.
+2. **The commanded-to-true shift**, from one of two sources:
+   - **`staged-move`**: the final approach's row (joined on `focusd-sweep.final_move_t0_ns`)
+     gives shift = `true_z_end_um` − `z_target_um` at the end of the final upward move. Only
+     sweeps with status `ok` have a final approach.
+   - **The matched `camd-frame` rows**: the sweep's frames with `in_fit` = 1, joined on
+     `focusd-sweep.clock_t0_ns` and `focusd-frame.frame_no`, give pairs (`z_est_um`,
+     `true_z_um`). Reading the true z at `peak_z_um` from those pairs (each pair's shift is
+     `true_z_um` − `z_est_um`) moves the peak into true coordinates, including the method's own
+     z error, which is what measurement 4 compares.
+
+   The analysis task fixes which source each measurement uses and says so.
+
+Then:
+
+- **Peak error** (measurements 3 and 4) = (`peak_z_um` + shift) − reference focus z.
+- **Final focus error** (measurement 2) = `staged-move.true_z_end_um` of the final approach −
+  reference focus z. It needs no shift: `true_z_end_um` is already true z.
