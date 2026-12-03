@@ -20,7 +20,32 @@ void motion_params_default(struct motion_params *p)
     p->step_um      = 0.05;   /* ASSUMPTION: the plan's figure, not yet confirmed */
     p->backlash_um  = 6.9;    /* from the OpenFlexure paper, as the plan states */
     p->drift_um_s   = 0.001;  /* ASSUMPTION: 3.6 um per hour */
+    p->drift_seed   = 0;      /* no draw: the rate is exactly drift_um_s */
     p->cmd_delay_ns = 0;      /* the plan: clock knobs default to zero for debugging */
+}
+
+uint64_t motion_splitmix64(uint64_t *state)
+{
+    /* Add a fixed odd constant to the state, then scramble a copy with shifts and
+     * multiplications so that nearby states give unrelated outputs. All arithmetic is on
+     * unsigned 64-bit integers, which wrap around the same way on every C compiler. */
+    *state += UINT64_C(0x9E3779B97F4A7C15);
+    uint64_t z = *state;
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return z ^ (z >> 31);
+}
+
+double motion_drift_rate(const struct motion_params *p)
+{
+    if (p->drift_seed == 0)
+        return p->drift_um_s;
+    uint64_t state = p->drift_seed;
+    uint64_t x = motion_splitmix64(&state);
+    /* Keep the top 53 bits (as many as a double holds exactly) and scale to [0, 1). */
+    double u = (double)(x >> 11) * (1.0 / 9007199254740992.0);   /* 2^53 */
+    /* Map [0, 1) to [-drift_um_s, +drift_um_s). */
+    return p->drift_um_s * (2.0 * u - 1.0);
 }
 
 /* a + b with an overflow check. Returns MOTION_OK or MOTION_EOVERFLOW. */
@@ -143,6 +168,7 @@ int motion_stage_init(struct motion_stage *s, const struct motion_params *p,
     memset(s, 0, sizeof *s);
     s->p = *p;
     s->t_init_ns = t_ns;
+    s->drift_rate_um_s = motion_drift_rate(p);   /* drawn once for the whole run */
     /* The setup is stored as a zero-length move, so every lookup works the same way. */
     int rc = motion_move_plan(&s->moves[0], t_ns, z_um, z_um, p->speed_um_s, p->accel_um_s2);
     if (rc != MOTION_OK)
@@ -244,7 +270,7 @@ int motion_stage_true_z(const struct motion_stage *s, int64_t t_ns, double *z_um
         int64_t since;
         if (sub_ns(t_ns, s->t_init_ns, &since) != MOTION_OK)
             return MOTION_EOVERFLOW;
-        drift = s->p.drift_um_s * ((double)since / NS_PER_S);
+        drift = s->drift_rate_um_s * ((double)since / NS_PER_S);
     }
 
     *z_um = lash + drift;

@@ -43,13 +43,31 @@ struct motion_params {
                              (the plan's figure, not yet confirmed) */
     double  backlash_um;  /* gap taken up on reversal.       Default 6.9 um, from the
                              OpenFlexure paper (docs/plan.md) */
-    double  drift_um_s;   /* steady drift of true z.         Default 0.001 um/s. ASSUMPTION */
+    double  drift_um_s;   /* size of the steady drift of true z. Default 0.001 um/s. ASSUMPTION.
+                             With drift_seed 0 this is the drift rate itself; otherwise the
+                             run's rate is drawn between -drift_um_s and +drift_um_s. */
+    uint64_t drift_seed;  /* seed for this run's drift rate. Default 0: no draw, the rate is
+                             exactly drift_um_s (used by the hand-worked tests). */
     int64_t cmd_delay_ns; /* true motion starts this long after the command.
                              Default 0 (the plan: zero for debugging). */
 };
 
 /* Fill p with the defaults listed above. */
 void motion_params_default(struct motion_params *p);
+
+/*
+ * splitmix64: a small, self-contained random number generator. Each call moves *state on and
+ * returns the next 64-bit number. It is written here (not the C library's rand()) so the host
+ * and QNX produce exactly the same numbers from the same seed.
+ */
+uint64_t motion_splitmix64(uint64_t *state);
+
+/*
+ * The drift rate a run uses, in um/s. Seed 0: exactly p->drift_um_s. Any other seed: one number
+ * drawn from splitmix64 with that seed, spread evenly between -drift_um_s and +drift_um_s.
+ * The same seed always gives the same rate.
+ */
+double motion_drift_rate(const struct motion_params *p);
 
 /*
  * One move plan. Fill it with motion_move_plan(); the fields after the first five are worked out
@@ -86,6 +104,7 @@ double motion_move_z_at(const struct motion_move *m, int64_t t_ns);
 struct motion_stage {
     struct motion_params p;
     int64_t t_init_ns;                    /* when the stage was set up; drift counts from here */
+    double  drift_rate_um_s;              /* this run's drift rate, drawn once at setup */
     int     count;                        /* how many entries of moves[] are in use */
     int     init_evicted;                 /* 1 once the setup entry has fallen off the history */
     struct motion_move moves[MOTION_HISTORY];  /* moves[0] is the newest */

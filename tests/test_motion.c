@@ -36,6 +36,7 @@ static struct motion_params test_params(void)
     p.step_um = 0.05;
     p.backlash_um = 6.9;
     p.drift_um_s = 0.0;
+    p.drift_seed = 0;
     p.cmd_delay_ns = 0;
     return p;
 }
@@ -68,6 +69,7 @@ static void test_defaults(void)
     CHECK(near(p.backlash_um, 6.9));   /* the plan's value, from the OpenFlexure paper */
     CHECK(near(p.step_um, 0.05));      /* the plan's assumed step */
     CHECK(p.cmd_delay_ns == 0);        /* the plan: zero for debugging */
+    CHECK(p.drift_seed == 0);          /* default: fixed drift rate */
 }
 
 /* Trapezoid: 0 -> 10 um, commanded at t0 = 1 s. tr = 0.1 s, cruise 0.9 s, T = 1.1 s. */
@@ -328,6 +330,60 @@ static void test_drift(void)
     CHECK(near(true_z(&s, 1 * S), 5.0));
 }
 
+/*
+ * Seeded drift: drift_um_s = 0.01, stage set up at 0 at t = 0, no moves. Then true z at time t
+ * is just rate * t, so at t = 10 s it is 10 * rate.
+ */
+static void test_seeded_drift(void)
+{
+    /* splitmix64 against a published reference value, not this code's output: from seed
+     * 1234567 the first output is 6457827717110365317. */
+    uint64_t st = 1234567;
+    CHECK(motion_splitmix64(&st) == UINT64_C(6457827717110365317));
+
+    struct motion_params p = test_params();
+    p.drift_um_s = 0.01;
+
+    /* Seed 0: no draw, the rate is exactly 0.01; at 10 s true z = 0.01 * 10 = 0.1. */
+    p.drift_seed = 0;
+    CHECK(motion_drift_rate(&p) == 0.01);
+    struct motion_stage s0;
+    CHECK(motion_stage_init(&s0, &p, 0, 0.0) == MOTION_OK);
+    CHECK(near(true_z(&s0, 10 * S), 0.1));
+
+    /* The same seed gives identical true z, bit for bit, at every time asked. */
+    p.drift_seed = 42;
+    struct motion_stage a, b;
+    CHECK(motion_stage_init(&a, &p, 0, 0.0) == MOTION_OK);
+    CHECK(motion_stage_init(&b, &p, 0, 0.0) == MOTION_OK);
+    CHECK(true_z(&a, 1 * S) == true_z(&b, 1 * S));
+    CHECK(true_z(&a, 10 * S) == true_z(&b, 10 * S));
+    CHECK(true_z(&a, 3600 * S) == true_z(&b, 3600 * S));
+    /* And it is the drawn rate times 10 s, with no moves. */
+    CHECK(near(true_z(&a, 10 * S), 10.0 * motion_drift_rate(&p)));
+
+    /* Two different seeds give different rates. */
+    struct motion_params q = p;
+    p.drift_seed = 1;
+    q.drift_seed = 2;
+    CHECK(motion_drift_rate(&p) != motion_drift_rate(&q));
+
+    /* Every drawn rate lies within +-0.01, and both signs occur over 10000 seeds. */
+    int in_range = 1, neg = 0, pos = 0;
+    for (uint64_t seed = 1; seed <= 10000; seed++) {
+        p.drift_seed = seed;
+        double r = motion_drift_rate(&p);
+        if (!(r >= -0.01 && r <= 0.01))
+            in_range = 0;
+        if (r < 0.0)
+            neg = 1;
+        if (r > 0.0)
+            pos = 1;
+    }
+    CHECK(in_range);
+    CHECK(neg && pos);
+}
+
 /* A new command before the last move's planned end is refused. 0 -> 10 at 0 ends at 1.1 s. */
 static void test_busy(void)
 {
@@ -412,6 +468,7 @@ int main(void)
     test_step_rounding();
     test_command_delay();
     test_drift();
+    test_seeded_drift();
     test_busy();
     test_overflow_and_invalid();
     test_history();
