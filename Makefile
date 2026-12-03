@@ -1,8 +1,11 @@
 # Host-side build only (gcc on Ubuntu). No QNX code is built here.
 #
-#   make        build lib/ objects and the C tests into build/
-#   make test   run every C test, then the Python tests in tools/
-#   make clean  remove build/
+#   make                build lib/ objects and the C tests into build/
+#   make test           run every C test, check the CSVs test_stamp wrote, then the Python
+#                       tests in tools/
+#   make check-results  check every CSV under RESULTS (default: results) against
+#                       docs/results-format.md, e.g. make check-results RESULTS=some/folder
+#   make clean          remove build/
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -10,6 +13,7 @@ CC      := gcc
 CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -g -Iinclude -Itests -MMD -MP
 LDLIBS  := -lm
 BUILD   := build
+RESULTS ?= results
 
 # Every .c file under lib/ is compiled once and linked into every C test.
 LIB_SRC  := $(wildcard lib/*/*.c)
@@ -19,7 +23,7 @@ LIB_OBJ  := $(patsubst %.c,$(BUILD)/%.o,$(LIB_SRC))
 TEST_SRC := $(wildcard tests/test_*.c)
 TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
-.PHONY: all test clean
+.PHONY: all test clean check-results
 
 all: $(LIB_OBJ) $(TEST_BIN)
 
@@ -32,9 +36,16 @@ $(BUILD)/tests/%: tests/%.c tests/test.h $(LIB_OBJ)
 	$(CC) $(CFLAGS) $< $(LIB_OBJ) -o $@ $(LDLIBS)
 
 # Each C test runs in turn; the first failure stops make with an error.
+# test_stamp writes one stamped CSV per format into build/stamp-out/csv/ (emptied first);
+# check_results.py then checks them against docs/results-format.md.
 test: all
+	@rm -rf $(BUILD)/stamp-out && mkdir -p $(BUILD)/stamp-out/csv
 	@set -e; for t in $(TEST_BIN); do echo "== $$t"; ./$$t; done
+	python3 tools/check_results.py --every-format $(BUILD)/stamp-out/csv
 	python3 -m unittest discover -s tools -p "test_*.py"
+
+check-results:
+	python3 tools/check_results.py $(RESULTS)
 
 clean:
 	rm -rf $(BUILD)
