@@ -1,0 +1,25 @@
+# stamp: 1
+# format: focusd-sweep
+# writer: test_stamp
+# git_commit: 0123456789abcdef0123456789abcdef01234567
+# config_file: good.conf
+# seed: 1002
+# qemu_version: QEMU emulator version (test fixture)
+# qemu_args: qemu-system-x86_64 -name test=fixture -enable-kvm
+# host_cpu: test fixture CPU
+# kvm: on
+# vcpus: 2
+# guest_ram_mb: 2048
+# config_lines: 8
+# config: # Test config for tests/test_config.c and tests/test_stamp.c. Not a real condition.
+# config: run.base_seed = 1000
+# config: run.repeat    = 2
+# config:
+# config: scand.method  = clearsweep   # the method under test
+# config: camd.inheritance = off
+# config: inspectd.load_t  = 2.0
+# config: staged.accel_um_s2 = 100
+sweep_id,method,t_request_ns,t_reply_ns,z_start_um,z_end_um,clock_t0_ns,frames_captured,frames_used,frames_late,frames_timeout,peak_z_um,status,final_move_t0_ns,pings
+1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+,,,,,,,,,,,,,,
+# pings: 3

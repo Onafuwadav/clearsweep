@@ -1,0 +1,25 @@
+# stamp: 1
+# format: staged-move
+# writer: test_stamp
+# git_commit: 0123456789abcdef0123456789abcdef01234567
+# config_file: good.conf
+# seed: 1002
+# qemu_version: QEMU emulator version (test fixture)
+# qemu_args: qemu-system-x86_64 -name test=fixture -enable-kvm
+# host_cpu: test fixture CPU
+# kvm: on
+# vcpus: 2
+# guest_ram_mb: 2048
+# config_lines: 8
+# config: # Test config for tests/test_config.c and tests/test_stamp.c. Not a real condition.
+# config: run.base_seed = 1000
+# config: run.repeat    = 2
+# config:
+# config: scand.method  = clearsweep   # the method under test
+# config: camd.inheritance = off
+# config: inspectd.load_t  = 2.0
+# config: staged.accel_um_s2 = 100
+t0_ns,kind,tile,z_target_um,true_z_end_um
+1,2,3,4,5
+,,,,
+# pings: 3
