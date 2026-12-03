@@ -3,6 +3,7 @@
 The good fixtures are tests/fixtures/results/*.csv (one per format, written by lib/stamp).
 Each failing case starts from one of them and breaks exactly one thing.
 """
+import re
 import subprocess
 import sys
 import tempfile
@@ -267,3 +268,95 @@ class Folder(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+HEX = "0123456789abcdef0123456789abcdef01234567"
+UNSTAMPED = f"# written by some host tool\n# git_commit: {HEX}\na,b\n1,2\n"
+
+
+class Exempt(unittest.TestCase):
+    def run_script(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True,
+                              text=True)
+
+    def test_list_is_short_and_named(self):
+        self.assertIn("neighbour_check.csv", cr.EXEMPT)
+        for name, writer in cr.EXEMPT.items():
+            self.assertTrue(name.endswith(".csv"))
+            self.assertIn("tools/", writer)   # each entry names the tool that writes it
+
+    def test_exempt_file_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "neighbour_check.csv").write_text(UNSTAMPED)
+            r = self.run_script(d)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("1 CSV files checked", r.stdout)
+            self.assertIn("(1 exempt), 0 problems", r.stdout)
+
+    def test_unstamped_file_not_on_list_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "neighbour_check.csv").write_text(UNSTAMPED)
+            (Path(d) / "other_check.csv").write_text(UNSTAMPED)
+            r = self.run_script(d)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("other_check.csv:1: missing stamp line '# stamp:'", r.stdout)
+            self.assertNotIn("neighbour_check.csv", r.stdout.replace("other_check", ""))
+
+    def test_same_name_in_subfolder_not_exempt(self):
+        with tempfile.TemporaryDirectory() as d:
+            sub = Path(d) / "m3"
+            sub.mkdir()
+            (sub / "neighbour_check.csv").write_text(UNSTAMPED)
+            r = self.run_script(d)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("missing stamp line '# stamp:'", r.stdout)
+
+    def test_exempt_file_needs_git_commit(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "neighbour_check.csv").write_text("# host tool\na,b\n1,2\n")
+            r = self.run_script(d)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("exempt file has no '# git_commit: <40 hex>' line", r.stdout)
+            # A git_commit line after the header does not count.
+            (Path(d) / "neighbour_check.csv").write_text(f"a,b\n# git_commit: {HEX}\n")
+            self.assertEqual(self.run_script(d).returncode, 1)
+
+    def test_repo_neighbour_check_header(self):
+        """The neighbour check's own committed CSV satisfies the exempt-file rule."""
+        path = REPO / "results" / "neighbour_check.csv"
+        if not path.exists():
+            self.skipTest("results/neighbour_check.csv not in this checkout")
+        self.assertEqual(cr.check_exempt(path.read_text(encoding="utf-8")), [])
+
+    def test_exempt_names_in_doc(self):
+        doc = (REPO / "docs" / "results-format.md").read_text(encoding="utf-8")
+        for name in cr.EXEMPT:
+            self.assertIn(f"`{name}`", doc)
+
+
+class ProcessNames(unittest.TestCase):
+    """The process names live in three places; they must be the same list."""
+
+    def c_names(self):
+        src = (REPO / "lib" / "config" / "config.c").read_text(encoding="utf-8")
+        m = re.search(r"config_processes\[\]\s*=\s*\{(.*?)\};", src, re.S)
+        self.assertIsNotNone(m, "config_processes[] not found in lib/config/config.c")
+        names = re.findall(r'"([^"]*)"', m.group(1))
+        self.assertIn("NULL", m.group(1))
+        return names
+
+    def doc_names(self):
+        doc = (REPO / "docs" / "results-format.md").read_text(encoding="utf-8")
+        m = re.search(r"is one of the known prefixes:(.*?)\. Any other prefix", doc, re.S)
+        self.assertIsNotNone(m, "the 'known prefixes' rule not found in docs/results-format.md")
+        return re.findall(r"`([^`]*)`", m.group(1))
+
+    def test_same_names_everywhere(self):
+        c = self.c_names()
+        doc = self.doc_names()
+        py = cr.PROCESSES
+        self.assertEqual(len(c), len(set(c)), "a name is listed twice in lib/config")
+        self.assertEqual(len(doc), len(set(doc)), "a name is listed twice in the doc")
+        self.assertEqual(set(c), set(doc), "lib/config and docs/results-format.md differ")
+        self.assertEqual(set(c), set(py), "lib/config and tools/check_results.py differ")
+        self.assertIn("run", c)
