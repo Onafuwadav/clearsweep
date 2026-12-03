@@ -10,6 +10,7 @@
 #include "../lib/config/config.h"
 #include "../lib/stamp/stamp.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -122,6 +123,8 @@ static void test_exact_stamp(void)
     char err[STAMP_ERR_LEN] = "";
     CHECK(stamp_write(f, STAMP_INSPECTD_BURST, "inspectd", &cfg, &ri, err, sizeof err)
           == STAMP_OK);
+    fputs("1,2,3\n", f);
+    CHECK(stamp_close(f, STAMP_INSPECTD_BURST, 17, err, sizeof err) == STAMP_OK);
     fclose(f);
 
     const char *want =
@@ -147,7 +150,9 @@ static void test_exact_stamp(void)
         "# config: camd.inheritance = off\n"
         "# config: inspectd.load_t  = 2.0\n"
         "# config: staged.accel_um_s2 = 100\n"
-        "seq,t_start_ns,t_end_ns\n";
+        "seq,t_start_ns,t_end_ns\n"
+        "1,2,3\n"
+        "# pings: 17\n";
     char got[4096];
     CHECK(slurp("build/stamp-out/exact.txt", got, sizeof got) > 0);
     CHECK(strcmp(got, want) == 0);
@@ -208,8 +213,39 @@ static void test_errors(void)
     }
 }
 
+/* The closing line: a count, "none" only for bench-request, and nothing on a bad argument. */
+static void test_close(void)
+{
+    char err[STAMP_ERR_LEN];
+    FILE *f = fopen("build/stamp-out/close.txt", "wb");
+    CHECK(f != NULL);
+    if (f == NULL)
+        return;
+    CHECK(stamp_close(f, STAMP_FOCUSD_SWEEP, STAMP_PINGS_NONE, err, sizeof err) == STAMP_EINVAL);
+    CHECK(strstr(err, "only for bench-request, not focusd-sweep") != NULL);
+    CHECK(stamp_close(f, STAMP_FOCUSD_SWEEP, -2, err, sizeof err) == STAMP_EINVAL);
+    CHECK(strstr(err, "negative ping count -2") != NULL);
+    CHECK(stamp_close(f, "no-such-format", 0, err, sizeof err) == STAMP_EINVAL);
+    CHECK(stamp_close(NULL, STAMP_FOCUSD_SWEEP, 0, err, sizeof err) == STAMP_EINVAL);
+    CHECK(ftell(f) == 0);
+    CHECK(stamp_close(f, STAMP_FOCUSD_SWEEP, 0, err, sizeof err) == STAMP_OK);
+    CHECK(stamp_close(f, STAMP_BENCH_REQUEST, STAMP_PINGS_NONE, err, sizeof err) == STAMP_OK);
+    CHECK(stamp_close(f, STAMP_FAULT_LOG, INT64_MAX, err, sizeof err) == STAMP_OK);
+    fclose(f);
+    char got[256];
+    CHECK(slurp("build/stamp-out/close.txt", got, sizeof got) > 0);
+    CHECK(strcmp(got, "# pings: 0\n# pings: none\n# pings: 9223372036854775807\n") == 0);
+
+    FILE *full = fopen("/dev/full", "wb");
+    if (full != NULL) {
+        CHECK(stamp_close(full, STAMP_FAULT_LOG, 5, err, sizeof err) == STAMP_EIO);
+        fclose(full);
+    }
+}
+
 /*
- * One CSV per format in build/stamp-out/csv/, with the stamp and two rows of the right width.
+ * One CSV per format in build/stamp-out/csv/, with the stamp, two rows of the right width
+ * and the closing line.
  * `make test` runs tools/check_results.py on that folder.
  */
 static void test_write_every_format(void)
@@ -235,6 +271,10 @@ static void test_write_every_format(void)
         for (int c = 1; c < ncols; c++)
             fputc(',', f);
         fputc('\n', f);
+        /* The benchmark runs without superd, so its file closes with "none". */
+        int64_t pings = (strcmp(stamp_formats[i], STAMP_BENCH_REQUEST) == 0)
+                        ? STAMP_PINGS_NONE : 3;
+        CHECK(stamp_close(f, stamp_formats[i], pings, err, sizeof err) == STAMP_OK);
         CHECK(fclose(f) == 0);
     }
 }
@@ -246,6 +286,7 @@ int main(void)
     test_exact_stamp();
     test_no_final_newline();
     test_errors();
+    test_close();
     test_write_every_format();
     return TEST_DONE();
 }

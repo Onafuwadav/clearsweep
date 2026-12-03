@@ -245,3 +245,27 @@ int stamp_write(FILE *out, const char *format, const char *writer, struct config
         return fail_buf(err, err_len, STAMP_EIO, "stamp_write: write failed");
     return STAMP_OK;
 }
+
+int stamp_close(FILE *out, const char *format, int64_t pings, char *err, size_t err_len)
+{
+    if (out == NULL)
+        return fail_buf(err, err_len, STAMP_EINVAL, "stamp_close: NULL file");
+    if (stamp_columns(format) == NULL)
+        return fail_buf(err, err_len, STAMP_EINVAL, "stamp_close: unknown format '%s'",
+                        format != NULL ? format : "(null)");
+    if (pings == STAMP_PINGS_NONE) {
+        if (strcmp(format, STAMP_BENCH_REQUEST) != 0)
+            return fail_buf(err, err_len, STAMP_EINVAL,
+                            "stamp_close: pings 'none' is only for %s, not %s",
+                            STAMP_BENCH_REQUEST, format);
+        fputs("# pings: none\n", out);
+    } else if (pings < 0) {
+        return fail_buf(err, err_len, STAMP_EINVAL, "stamp_close: negative ping count %" PRId64,
+                        pings);
+    } else {
+        fprintf(out, "# pings: %" PRId64 "\n", pings);
+    }
+    if (ferror(out) || fflush(out) != 0)
+        return fail_buf(err, err_len, STAMP_EIO, "stamp_close: write failed");
+    return STAMP_OK;
+}

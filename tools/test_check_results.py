@@ -21,6 +21,13 @@ def good_text(fmt="focusd-sweep"):
     return (FIXTURES / f"{fmt}.csv").read_text(encoding="utf-8")
 
 
+def add_rows(text, rows):
+    """Insert rows (a string of whole lines) just before the closing '# pings:' line."""
+    head, sep, closing = text.rstrip("\n").rpartition("\n")
+    assert closing.startswith("# pings: "), closing
+    return head + sep + rows.rstrip("\n") + "\n" + closing + "\n"
+
+
 class LoadFormats(unittest.TestCase):
     def test_doc_formats(self):
         formats = cr.load_formats()
@@ -122,9 +129,37 @@ class CheckText(unittest.TestCase):
 
     def test_row_width(self):
         text = good_text("inspectd-burst")
-        self.assertRejected(text + "1,2\n", "row has 2 fields, the column line has 3")
-        self.assertRejected(text + "1,2,3,4\n", "row has 4 fields")
-        self.assertRejected(text + "\n", "row has 1 fields")
+        self.assertEqual(self.problems(add_rows(text, "4,5,6\n")), [])
+        self.assertRejected(add_rows(text, "1,2\n"), "row has 2 fields, the column line has 3")
+        self.assertRejected(add_rows(text, "1,2,3,4\n"), "row has 4 fields")
+        self.assertRejected(add_rows(text, "\n"), "row has 1 fields")
+
+    def test_closing_line(self):
+        text = good_text()
+        self.assertTrue(text.endswith("\n# pings: 3\n"))
+        # Missing.
+        no_close = text[: -len("# pings: 3\n")]
+        self.assertRejected(no_close, "missing closing stamp line '# pings:'")
+        # Not last: a row after it.
+        self.assertRejected(text + "1,2\n", "missing closing stamp line '# pings:'")
+        # Bad values.
+        for bad in ("-1", "x", "", "3.5", "+3"):
+            with self.subTest(value=bad):
+                self.assertRejected(no_close + f"# pings: {bad}\n", "pings")
+        # "none" only for the benchmark.
+        self.assertRejected(no_close + "# pings: none\n",
+                            "'# pings: none' is only allowed in format 'bench-request'")
+        bench = good_text("bench-request")
+        self.assertTrue(bench.endswith("\n# pings: none\n"))
+        self.assertEqual(self.problems(bench), [])
+        self.assertEqual(self.problems(bench.replace("# pings: none", "# pings: 0")), [])
+        # No rows at all is fine: stamp, column line, closing line.
+        lines = text.split("\n")
+        header = next(i for i, l in enumerate(lines) if not l.startswith("#"))
+        self.assertEqual(self.problems("\n".join(lines[: header + 1]) + "\n# pings: 0\n"), [])
+
+    def test_comment_among_rows(self):
+        self.assertRejected(add_rows(good_text(), "# pings: 2\n"), "comment line among the rows")
 
     def replace_stamp(self, field, value, fmt="focusd-sweep"):
         lines = good_text(fmt).split("\n")

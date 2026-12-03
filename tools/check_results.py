@@ -41,6 +41,11 @@ CONFIG_LINE = re.compile(r"^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\s*=\s*(\S.*)$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 POSITIVE_INT = re.compile(r"^[0-9]{1,9}$")
 WHOLE = re.compile(r"^-?[0-9]+$")
+COUNT = re.compile(r"^[0-9]+$")
+
+# The closing stamp line, last in every file: superd's ping count when the file was written.
+CLOSING = "# pings: "
+PINGS_NONE_FORMAT = "bench-request"   # the only format that may close with "# pings: none"
 
 
 class DocError(Exception):
@@ -214,8 +219,27 @@ def check_text(text, formats):
     ncols = len(got)
     i += 1
 
-    # 5. Every row as wide as the column line.
-    for n in range(i, len(lines)):
+    # 5. The closing stamp line "# pings: <count>", last in the file.
+    last = len(lines) - 1
+    rows_end = len(lines)
+    if last < i or not lines[last].startswith(CLOSING):
+        problems.append((len(lines) + 1, f"missing closing stamp line '{CLOSING.strip()}' "
+                                         "at the end of the file"))
+    else:
+        rows_end = last
+        value = lines[last][len(CLOSING):]
+        if value == "none":
+            if fmt != PINGS_NONE_FORMAT:
+                problems.append((last + 1, f"'{CLOSING}none' is only allowed in format "
+                                           f"'{PINGS_NONE_FORMAT}'"))
+        elif not COUNT.match(value):
+            problems.append((last + 1, f"pings '{value}' is not a whole number of 0 or more"))
+
+    # 6. Rows: no comment lines, each as wide as the column line.
+    for n in range(i, rows_end):
+        if lines[n].startswith("#"):
+            problems.append((n + 1, f"comment line among the rows: {lines[n]!r}"))
+            continue
         width = lines[n].count(",") + 1
         if width != ncols:
             problems.append((n + 1, f"row has {width} fields, the column line has {ncols}"))
