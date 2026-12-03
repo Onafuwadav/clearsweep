@@ -13,7 +13,7 @@ A task can start once everything in its "Needs" line is merged into `main`.
 | 10 header and `staged` | m04, m05, m07, m08, m09 | QNX guest |
 | 11 frame store and `camd` | m02, m10 | QNX guest |
 | 12 `focusd` | m05, m06, m11 | QNX guest |
-| 13 `scand`, `superd`, faults | m03 and the option 1 decision, m12 | QNX guest |
+| 13 `scand`, `superd`, faults | m03, m12 | QNX guest |
 | 14 `inspectd`, run matrix | m09, m13 | QNX guest |
 
 Not written yet, because they depend on results: analysis plots and README tables, the README,

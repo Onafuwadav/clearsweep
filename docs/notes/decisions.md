@@ -20,7 +20,27 @@ file; only David changes it.
   counts are not checked, stray archive entries are ignored silently, a clean-up failure after a
   successful swap is reported as a failure. (m02 review)
 
+- **Option 1 is dropped; each blood-tile sweep is centred on its own tile's stack middle.** The
+  neighbour check found 93 of 99 neighbouring tiles more than 2 µm apart in focus, more than half
+  a 4 µm stack. A quick, unstamped check of better predictors (a plane fit through earlier tiles;
+  the tile above plus the last tile's offset) still missed 22 and 12 of 99. Centring on the stack
+  middle borrows OpenFlexure's recorded focus; the README says so. Accuracy is judged only on zea.
+  (m03 review)
+- **µm per step: 0.05, confirmed** (50.06 ± 1.51 nm per step, `docs/notes/camera-and-stage.md`). (m05)
+- **T stays 1/30 s.** v3's possible ~21 fps cap is an inference; the dataset's sweeps fit 30. (m05)
+- **Acceleration: no ramp (the firmware default), 25 and 100 µm/s².** The last two are assumed;
+  claims are made at 100 µm/s². (m05)
+- **One sweep speed, 10 µm/s, for every sweep method**, so they differ only in how they assign z.
+  OpenFlexure's own 50 µm/s default is noted in the README. (m05)
+- **Flow B picks its peak with the same parabola fit as Flow A.** OpenFlexure's own top-frame pick
+  is noted in the README. (m05)
+- **Flow C: 9 images 0.5 µm apart (the smart stack's stepping), 0.05 s settle**, scored with
+  Brenner and the same parabola fit. (m05)
+- **`camd`'s and `staged`'s logs stay in memory and go to disk only when no request is being
+  answered.** (m07 review)
+- **The `superd` ping count reaches every CSV through a read-only shared-memory counter**, written
+  as a closing stamp line after any sweep; no message is added to `focusd`. (m07 review)
+
 ## Open
-- **Option 1, short sweeps centred on the last tile's focus:** waits for task 03's report.
 - **The five focus metrics:** task 06 builds Brenner, Tenengrad, variance of the Laplacian,
   normalised variance and Vollath F4; David checks them against the handover's metric table.

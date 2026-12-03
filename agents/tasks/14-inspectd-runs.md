@@ -11,7 +11,7 @@ run every measurement condition overnight without anyone watching.
 - docs/plan.md: "`inspectd` sits above `camd`'s own priority", "`focusd`, `camd` and `inspectd`
   share one core", "Flow D", "Measurements" (all of it, especially "Repeats", "Runs are
   unattended", "One stuck run cannot waste a night", "Guest setup for every run")
-- docs/results-format.md, results/bench/ (the micro-benchmark's result)
+- docs/results-format.md, docs/notes/decisions.md, results/bench/ (the micro-benchmark's result)
 
 ## Build
 - `src/inspectd/`: priority 20; loops CAPTURE_LATEST from `camd` (with deadlines and the reconnect
@@ -21,8 +21,10 @@ run every measurement condition overnight without anyone watching.
   runmask pinning `focusd`, `camd` and `inspectd` to core 0.
 - `tools/make_configs.py`: writes one config per condition for measurements 2 to 5 into
   `configs/`, with the repeats' seeds, exactly as the "Measurements" table lists them.
-  Make target: `make configs`.
-- `tools/run_matrix`: a shell script run in the guest. For each config: restart all processes,
+  Make target: `make configs`. Accelerations, speed and settle time come from
+  `docs/notes/decisions.md`.
+- `tools/run_matrix`: a shell script run in the guest. Before each config, check every key in the
+  whole file is known, so a typo under a process that is not started still fails. For each config: restart all processes,
   run the sweeps or scan, stamp and collect the CSVs; kill and log a config that runs past its
   time limit; skip configs that already have stamped CSVs; print a progress line on the serial
   console after each sweep.
