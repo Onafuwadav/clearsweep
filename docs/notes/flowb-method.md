@@ -117,7 +117,7 @@ steps about 50 µm. This is arithmetic on the two sourced values, not a separate
 ## The looping variant (for reference only)
 
 `autofocus.py` lines 575–646. The scan workflows call this one before a scan starts
-(`scan_workflows.py` lines 608–610 and 795–797). It repeats the same sweep up to 10 times. Each
+(`scan_workflows.py` lines 608–610 and 795–797). It repeats the same sweep, at most 10 times. Each
 time it moves to the bottom with backlash correction, sweeps up, picks the highest-scoring frame
 the same way, and moves to it with backlash correction. It stops when that z lies in the middle
 three fifths of the z values seen in the sweep (lines 631–643); after 10 tries it gives up with
