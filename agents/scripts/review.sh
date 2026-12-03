@@ -22,6 +22,14 @@ else
   git -C "$REVIEW_WT" clean -fdxq
 fi
 
+# The overseer prepares the branch's changes, so the Reviewer needs no git permissions.
+IN="$REVIEW_WT/.review-input"
+mkdir -p "$IN"
+git -C "$REVIEW_WT" log --oneline main..HEAD > "$IN/commits.txt"
+git -C "$REVIEW_WT" diff --stat main...HEAD > "$IN/diffstat.txt"
+git -C "$REVIEW_WT" diff main...HEAD > "$IN/full.diff"
+git -C "$REVIEW_WT" diff --stat main...HEAD -- docs agents CLAUDE.md .claude include/clearsweep.h > "$IN/protected-changes.txt"
+
 mkdir -p "$MAIN/agents/review"
 OUT="$MAIN/agents/review/$BRANCH-$HASH.md"
 PARTIAL="$OUT.partial"
@@ -32,7 +40,8 @@ PROMPT_FILE="$(mktemp)"
   printf -- '- Trusted task file: %s\n' "$TASK"
   printf -- '- Trusted plan: %s/docs/plan.md\n' "$MAIN"
   printf -- '- Trusted rules: %s/CLAUDE.md\n' "$MAIN"
-  printf -- '- Code under review: the current folder, commit %s of branch %s. Compare with main: git diff main...HEAD\n' "$HASH" "$BRANCH"
+  printf -- '- Code under review: the current folder, commit %s of branch %s.\n' "$HASH" "$BRANCH"
+  printf -- '- Prepared by the overseer in .review-input/: commits.txt, diffstat.txt, full.diff and protected-changes.txt (all compared with main).\n'
 } > "$PROMPT_FILE"
 
 echo "Reviewing $BRANCH at $HASH. This takes a few minutes..."

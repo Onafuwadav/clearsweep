@@ -22,6 +22,14 @@ controller is told, at any instant.
   before the start and after the end, a reversal that takes up backlash, a take-up move
   followed by an upward sweep, step rounding, and a non-zero command delay.
 
+- Seeded drift (decided after the first m04 review): add `uint64_t drift_seed` to the parameter
+  struct. Use a small self-contained generator (for example splitmix64), not `rand()`, so the host
+  and QNX give the same numbers. From the seed, draw this run's drift rate once, uniformly between
+  minus and plus `drift_um_s`. A seed of 0 keeps the fixed rate `drift_um_s`, for hand-worked tests.
+- From the m01 review: make the Makefile track header dependencies. Add `-MMD -MP` to `CFLAGS`
+  and `-include $(shell find <build folder> -name '*.d' 2>/dev/null)` at the end, using the
+  Makefile's own build-folder variable. This task may change the Makefile.
+
 ## Rules for this task
 - Times are in nanoseconds as 64-bit integers from CLOCK_MONOTONIC; check for overflow.
 
@@ -29,6 +37,9 @@ controller is told, at any instant.
 - Nothing expected; parameter values are assumptions stated in the code.
 
 ## Done when
+- [ ] Editing `lib/motion/motion.h` and running `make` rebuilds everything that includes it.
+- [ ] Tests show: the same seed gives identical true z; two different seeds give different drift
+      rates; every drawn rate lies within plus or minus `drift_um_s`; seed 0 gives the fixed rate.
 - [ ] Every listed test case exists and expected values are worked out by hand in comments,
       not copied from the code's output.
 - [ ] `make test` passes with 0 warnings.

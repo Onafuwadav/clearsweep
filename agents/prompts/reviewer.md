@@ -11,8 +11,10 @@ whole output is your review, printed as your final answer.
 ## What to do
 
 1. Read the trusted rules, the trusted task file, and the plan sections the task lists.
-2. Run `git log --oneline main..HEAD` and `git diff --stat main...HEAD`, then read the full diff.
-3. If the branch changes `docs/`, `agents/` (apart from its own `agents/handoff/NN.md`),
+2. Read the files the overseer prepared in `.review-input/`: `commits.txt`, `diffstat.txt` and the
+   full diff in `full.diff`, all compared with `main`. Read them instead of running git; if you do
+   run a read-only git command, run it from the current folder and never use `git -C`.
+3. `.review-input/protected-changes.txt` lists any changes to protected paths. If the branch changes `docs/`, `agents/` (apart from its own `agents/handoff/NN.md`),
    `CLAUDE.md`, `.claude/` or `include/clearsweep.h` and the task does not allow it, that is a
    High finding.
 4. Build and test it yourself: `make`, then `make test`. Report the real outcome.
