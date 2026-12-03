@@ -12,6 +12,11 @@ N="$(printf '%s' "$BRANCH" | sed -n 's/^m\([0-9][0-9]*\)-.*/\1/p')"
 git -C "$MAIN" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null || { echo "No branch called $BRANCH"; exit 1; }
 TASK="$(ls "$MAIN"/agents/tasks/"$N"-*.md 2>/dev/null | head -n1 || true)"
 [ -n "$TASK" ] || { echo "No agents/tasks/$N-*.md in $MAIN"; exit 1; }
+# Only one review at a time: they all share the Reviewer's copy, and a second review would
+# switch it to a different commit under the first one.
+exec 9>"$MAIN/.git/clearsweep-review.lock"
+if ! flock -n 9; then echo "Another review is running. Waiting for it to finish..."; flock 9; fi
+
 HASH="$(git -C "$MAIN" rev-parse --short "$BRANCH")"
 
 # A separate worktree for the Reviewer, set to the Builder's last commit.
