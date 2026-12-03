@@ -1,38 +1,38 @@
 Verdict: ACCEPT
 
 ## Done when
-- Met: **Editing `lib/motion/motion.h` and running `make` rebuilds everything that includes it.** The compiler now writes a dependency file for each output. `build/lib/motion/motion.d` lists `lib/motion/motion.h`, and `build/tests/test_motion.d` lists `tests/../lib/motion/motion.h`. A dry run that pretends the header changed (`make -n -W lib/motion/motion.h`) rebuilds `motion.o`, `test_motion` and `test_smoke`. The Makefile uses its own `$(BUILD)` variable in the `-include` line, as the task asks.
-- Met: **The seeded-drift tests show all four things.** In `test_seeded_drift`:
-  - Seed 42 gives identical true z, bit for bit, at 1 s, 10 s and 3600 s.
-  - Seeds 1 and 2 give different rates.
-  - All 10,000 seeds from 1 to 10,000 give a rate inside ±0.01, and both signs occur.
-  - Seed 0 gives exactly `drift_um_s`.
-  - The generator is checked against a published reference value: seed 1234567 gives 6457827717110365317 first. That is the standard splitmix64 test value, not this code's own output.
-- Met: **Every listed test case exists, with hand-worked expected values.** The cases are triangle, zero-length move, t before the start and after the end, a reversal that takes up backlash, a take-up move followed by an upward sweep, step rounding and a 50 ms command delay. I re-derived the trapezoid, triangle, reversal, take-up, rounding and delay values from the formulas and they agree. One check is the exception: it compares true z against `10 × motion_drift_rate()`, the code's own output (Low finding 1).
-- Met: **`make test` passes with 0 warnings.** The build uses `-Werror`, which turns any warning into a failure, and it built cleanly. Results: 163 passed and 0 failed in `test_motion`, 2 passed and 0 failed in `test_smoke`, and the Python test passed.
+- **Met:** Editing `lib/motion/motion.h` and running `make` rebuilds everything that includes it. I did a dry run that pretends the header changed. It rebuilds `build/lib/motion/motion.o`, `build/tests/test_motion` and `build/tests/test_smoke`. The generated `build/tests/test_motion.d` lists `tests/test.h` and the motion header. Pretending `tests/test.h` changed rebuilds both test programs.
+- **Met:** The tests show all four seed properties. The same seed (42) gives identical true z, checked to the exact bit, at 1 s, 10 s and 3600 s. Seeds 1 and 2 give different rates. Seeds 1 to 10000 all give rates within ±0.01 µm/s, with both signs occurring. Seed 0 gives exactly 0.01 µm/s, and true z is 0.1 µm at 10 s.
+- **Met (one small exception, see the Low finding):** Every listed case exists: triangle, zero-length move, t before the start and after the end, reversal, take-up then upward sweep, step rounding (positive and negative z), and a 50 ms command delay. I re-worked several expected values by hand and they are right: the reversal at 2.74 s and 2.84 s, the delay case at 2.12 s (9.955 µm) and 2.15 s, the take-up ending at 9.0 µm, and the triangle points. The splitmix64 check uses a published reference value, not the code's own output.
+- **Met:** `make test` passes with 0 warnings. The build uses `-Wall -Wextra -Werror`, so any warning would have stopped it.
 
 ## Findings
 
-No High or Medium findings.
+**[Low] tests/test_motion.c:363, the seeded drift rate is only checked against the code itself**
+- **What is wrong:** `CHECK(near(true_z(&a, 10 * S), 10.0 * motion_drift_rate(&p)))` gets its expected value from the function under test. No test fixes the rate for a known seed to a number worked out by hand. The range and sign tests do catch the obvious mistakes. But a subtler change to how the random 64-bit number becomes a rate (bit selection, scaling) could get through unnoticed.
+- **Why it matters:** The task chose splitmix64 so the host and QNX give exactly the same rates from the same seed. The plan's repeats depend on that, because a logged seed must reproduce a run. A rate fixed to a known value is the only test that would catch the two drifting apart.
+- **Fix:** Add a case for seed 1234567, whose first splitmix64 output is already in the test (6457827717110365317). With drift 0.01 µm/s, the hand working is: u = (x >> 11) / 2^53 ≈ 0.35008, so the rate is 0.01 × (2u − 1) ≈ −0.0029983 µm/s. Write that out in a comment and check it to about 1e-9.
 
-**Plan and rules.** The code follows the plan:
-- **Motion plan:** a move is stored as a plan (start time, start z, target, speed, acceleration) and the position is worked out by formula, with no ticking loop.
-- **Command delay:** true z starts `cmd_delay_ns` after the command, while the plan handed back to the controller assumes the move started at once.
-- **Reported z:** the commanded z rounded to the step size.
-- **True z:** commanded z plus backlash and drift.
-- **Defaults:** backlash is 6.9 µm. Speed, acceleration, step size and drift are each marked ASSUMPTION, which is what the plan asks for.
-- **No QNX calls:** `lib/motion` contains none.
+**[Low] tests/test_motion.c:355-361, the "same seed" test could hardly fail**
+- **What is wrong:** It sets up two stages one after the other in the same process with seed 42 and compares them. That only fails if the code keeps some hidden shared state, for example `rand()`. It does meet the task's wording.
+- **Why it matters:** Low. It does not show that the same seed gives the same result across runs or machines, which is what the plan's repeats rely on.
+- **Fix:** The fixed-value check from the finding above covers this too.
 
-Time arithmetic checks for overflow: adding and subtracting times goes through checked helpers, and a computed duration is bounded before it is turned into an integer. Only one protected file changed, `agents/handoff/04.md`, and the Builder is allowed to write that one. The handoff's claims match what I saw, including the new test count of 163.
+I found nothing else wrong:
+- **Plan names and values:** The plan's names and values are used: backlash defaults to 6.9 µm, and the step size, speed, acceleration and drift are marked ASSUMPTION. The command delay defaults to 0, and the commanded plan assumes the motion starts at once.
+- **Model logic:** Backlash is modelled as a dead band: after a reversal, the commanded position must travel the full gap before the stage moves. Reported z is commanded z rounded to the nearest step. True z follows the plan with the command delay applied, and drift counts from setup.
+- **Time arithmetic:** All time maths is checked for overflow: start plus duration, t minus the delay, and t minus setup time. Errors leave the stage unchanged.
+- **CLAUDE.md rules:** This library makes no QNX calls and needs none, so the rules about deadlines on calls to `camd` and about who may see true z do not apply yet.
+- **Shortcuts:** There are no stubs or TODOs.
+- **Protected files:** The only protected file changed is `agents/handoff/04.md`, which the rules allow.
 
-- **[Low] `tests/test_motion.c` (`test_seeded_drift`): one drift check compares the code with itself, and no seed has a worked-out expected rate.**
-  - **What is wrong:** `near(true_z(&a, 10*S), 10.0 * motion_drift_rate(&p))` calls the code under test for its own expected value. The step that turns the generator's number into a rate (keep the top 53 bits, divide by 2^53, scale to ±`drift_um_s`) is never pinned to a value worked out by hand.
-  - **Why it matters:** the plan relies on the same seed giving the same run on the host and on QNX. The generator itself is pinned by the reference value, but a later change to the scaling step would still pass every test.
-  - **Fix:** take the reference output 6457827717110365317 for seed 1234567, shift it right by 11 bits and divide by 2^53 by hand to get u. Then assert that `motion_drift_rate` with seed 1234567 and `drift_um_s = 0.01` equals 0.01 × (2u − 1), with the arithmetic written in a comment.
+**Handoff claims:** The claims I checked match what I saw: 163 C tests passed, the Makefile change is in, and the `.d` files listed are the ones that exist. I did not re-run the Builder's mutation checks, because that would mean editing the code.
 
 ## Test run
-- `make clean` was refused by the permission system, so I could not start from a fully clean build. `make test` still recompiled `motion.c`, `test_motion` and `test_smoke` from scratch.
-- `make test` exited 0 with no warnings. Results: `tests/test_motion.c: 163 passed, 0 failed`, `tests/test_smoke.c: 2 passed, 0 failed`, Python `Ran 1 test ... OK`.
-- `make -n -W lib/motion/motion.h` (a dry run that pretends the header changed) would rebuild `build/lib/motion/motion.o`, `build/tests/test_motion` and `build/tests/test_smoke`.
-- I read `build/tests/test_motion.d` and `build/lib/motion/motion.d`; both list `motion.h`.
-- `git diff main...HEAD --stat` shows the same five files as `diffstat.txt`. The only protected path among them is `agents/handoff/04.md`.
+- `make clean && make`: succeeded. It compiled `motion.o`, `test_motion` and `test_smoke` with no warnings.
+- `make test`: exit 0. `tests/test_motion.c: 163 passed, 0 failed`, `tests/test_smoke.c: 2 passed, 0 failed`, Python `Ran 1 test ... OK`.
+- `find build -name '*.d'`: found `build/lib/motion/motion.d`, `build/tests/test_motion.d` and `build/tests/test_smoke.d`.
+- Dry runs (`make -n -W <file>`, which shows what would rebuild if a file had changed, without building or touching anything):
+  - `lib/motion/motion.h` would rebuild `motion.o` and both tests.
+  - `tests/test.h` would rebuild both tests.
+  - `include/clearsweep.h` would rebuild nothing, which is correct because nothing includes it yet.
