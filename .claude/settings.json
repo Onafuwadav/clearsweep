@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(make)",
+      "Bash(make *)",
+      "Bash(gcc *)",
+      "Bash(qcc *)",
+      "Bash(python3 tools/convert.py *)",
+      "Bash(python3 tools/neighbour_check.py *)",
+      "Bash(python3 -m unittest *)"
+    ],
+    "deny": [
+      "Edit(//home/david-onafuwa/clearsweep-data/**)"
+    ],
+    "additionalDirectories": [
+      "/home/david-onafuwa/clearsweep-data"
+    ]
+  }
+}

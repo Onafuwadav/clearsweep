@@ -1,0 +1,42 @@
+# ClearSweep: rules for every Claude session in this repo
+
+ClearSweep is a QNX 8.0 hackathon entry: seven small C programs in QEMU that autofocus a
+simulated microscope stage on real OpenFlexure focal stacks and keep a 100-tile scan going
+when the camera process crashes or hangs.
+
+David is the project manager. Explain every QNX call in
+plain words, in code comments and in what you write to him.
+
+## Where things are
+
+- `docs/plan.md`: the design plan. It is the source of truth. If code and plan disagree,
+  stop and tell David; do not change the plan yourself.
+- `agents/`: everything about how the work is run. `agents/tasks/NN-name.md` is one task per
+  milestone with its "Done when"; `agents/handoff/NN.md` is the Builder's factual handoff;
+  `agents/review/` holds the Reviewer's findings, written by `agents/scripts/review.sh`, never by
+  hand; `agents/prompts/` holds the role prompts, never edited.
+- Dataset and converted frames: `/home/david-onafuwa/clearsweep-data`, with `raw/` (the three OpenFlexure zip
+  archives, read in place and never extracted in full) and `frames/` (written by
+  `tools/convert.py`). Never commit data, never change anything in `raw/`.
+
+## Hard rules
+
+1. All QNX code is C, written for this project. Host tools are Python 3. No code copied from
+   OpenFlexure (it is GPL); Flow B is written only from the plain-word notes in `docs/notes/`.
+2. No number is ever typed into the README, docs or results by hand. Numbers come only from
+   stamped CSVs in `results/`, through scripts. Never edit files in `results/`.
+3. Never invent a result. If something could not be run, say so plainly.
+4. The simulation must not leak the truth: `focusd` never sees true z; `camd` replies carry no
+   z; only `camd` opens `/dev/focus_sim`; the out-of-stack flag goes only in `camd`'s own log.
+5. Every message to `camd` has a `TimerTimeout()` deadline. All times come from
+   `clock_gettime(CLOCK_MONOTONIC)`. `focusd` never touches disk or network mid-sweep.
+6. `include/clearsweep.h`, `docs/`, `agents/`, `CLAUDE.md` and `.claude/` change only when the task
+   file says so or David approves it in the chat. The one exception: the Builder writes its own
+   `agents/handoff/NN.md`.
+7. Git: work only on your milestone branch. Never commit to, merge into, rebase or push `main`.
+   Commit messages say what changed, not why.
+
+## Build and test
+
+- `make` builds the host-side libraries and tests; `make test` runs every host test (C and Python).
+- Keep `make test` passing after every commit.
