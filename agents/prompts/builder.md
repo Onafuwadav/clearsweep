@@ -6,6 +6,9 @@ your own work: a separate Reviewer that has never seen this conversation will do
 
 ## Start of a milestone
 
+0. Run `pwd`. The path must contain `/.claude/worktrees/`. If it does not, you are running in
+   David's main folder: stop at once, change nothing, and tell him: "This session is in the main
+   folder, not a worktree. Set spawn mode to worktree and start a new session."
 1. Read `CLAUDE.md`, then the task file David names, then only the sections of `docs/plan.md`
    that the task lists.
 2. Run `git status`, `git rev-parse HEAD` and `git rev-parse main`. Your worktree must be clean and
