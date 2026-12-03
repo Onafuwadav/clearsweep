@@ -1,5 +1,5 @@
 # ClearSweep measurement 1: focus metrics and peak fit on SYNTHETIC blur sweeps, written by tests/test_focus.c
-# git_commit: b14d890dec3473a3214d4a48c966788c964c4ad8
+# git_commit: f31171fad90663d39e5fc7c7d592df0bbccce6f6
 # data: synthetic; one synthetic sharp pattern (832 x 624, 8-bit grey); in focus it is blurred by 3 box passes each way of radius 1; each plane is blurred further by radius 1 or 2 pixels per plane from the best plane; +-2 grey levels of fixed noise per plane; not microscope images
 # sweeps: 20; even sweeps show each plane in 1 frame; odd sweeps show each plane in 1 to 2 frames (repeated = 1); planes 0.5 um apart
 # params: dark_mean_min 20, bright_level_min 50, bright_fraction 0.01, max_rejected_fraction 0.25, fit_fraction 0.75, min_rel_range 0.05
