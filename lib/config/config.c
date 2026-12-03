@@ -224,8 +224,13 @@ static int lookup(struct config *c, const char *key, struct config_entry **en)
     return CONFIG_OK;
 }
 
+/* A whole number: an optional '-', then decimal digits only. strtoll would also take a
+ * leading '+' or spaces; both are refused here, so "+5" is a value error. */
 static int parse_int(const char *s, int64_t *out)
 {
+    const char *digits = (s[0] == '-') ? s + 1 : s;
+    if (digits[0] < '0' || digits[0] > '9')
+        return -1;
     char *end;
     errno = 0;
     long long v = strtoll(s, &end, 10);

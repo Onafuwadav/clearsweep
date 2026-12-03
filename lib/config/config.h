@@ -82,7 +82,8 @@ int config_parse(struct config *c, const char *name, const char *text);
  * default and CONFIG_OK is returned. If it is present but does not parse, *out is left alone
  * and CONFIG_EVALUE is returned. key must be "process.key" with a known process
  * (CONFIG_EINVAL otherwise).
- *   int:    a whole decimal number that fits in int64_t
+ *   int:    a whole decimal number that fits in int64_t: an optional '-', then digits
+ *           (a leading '+' is refused)
  *   double: a finite decimal number (no "inf", "nan" or hex)
  *   bool:   "on" (1) or "off" (0), nothing else
  *   str:    any value; CONFIG_ETOOBIG if it does not fit in out_len (including the '\0')
