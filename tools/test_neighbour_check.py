@@ -136,6 +136,17 @@ class SharpestAndOrderTest(unittest.TestCase):
         # 40 steps x 0.05 must be exactly 2.0, not 2.0000000000000004.
         self.assertEqual(nc.um(40, 0.05), 2.0)
         self.assertEqual(nc.um(-40, 0.05), -2.0)
+        # 3 x 0.1 is 0.30000000000000004 in floating point; um() must give 0.3.
+        self.assertEqual(nc.um(3, 0.1), 0.3)
+
+    def test_pair_exactly_at_threshold_is_not_over(self):
+        # Two 2-plane tiles, sharpest z 0 and 3 steps; 3 x 0.1 um = 0.3 um = the threshold.
+        rows = lambda x, zs: [{"tile_x": x, "tile_y": 0, "z_steps": z} for z in zs]
+        tiles = {(0, 0): rows(0, [-10, 0]), (1, 0): rows(1, [3, 13])}
+        scores = {(0, 0): [1, 2], (1, 0): [2, 1]}
+        records, counts = nc.analyse(tiles, scores, 0.1, "y", 0.3)
+        self.assertEqual(records[1]["dz_um"], 0.3)
+        self.assertEqual(counts["pairs_over_threshold"], 0)
 
 
 class EndToEndTest(TempDirTest):
