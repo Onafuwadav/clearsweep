@@ -69,7 +69,8 @@ Shorthand used below:
   on the board, it sets 1000 µs and saves it (`src/modules/stage/stage.cpp` lines 56–61).
   There is no separate z setting: every move runs its longest axis at this delay
   (`stage.cpp` lines 106–143).
-- pysangaboard describes this value: "The step time is ``1000000/max speed`` in steps/second"
+- pysangaboard's help text for this value says the delay in µs and the maximum speed in steps
+  per second are reciprocals: one million divided by either gives the other
   (`sangaboard/sangaboard.py` lines 90–100).
 - So the default maximum speed is 1,000,000 ÷ 1000 = **1000 steps per second**. With 0.05 µm per
   step (section 3) that is **50 µm/s** (arithmetic on sourced values).
@@ -77,18 +78,18 @@ Shorthand used below:
   EEPROM (`stage.cpp` lines 291–307 and 398–399; `src/modules/help/help.cpp` line 47). A board
   someone has changed may run at a different speed.
 - The v3 server reads the step delay once, when it connects (`stage/sangaboard.py` lines 60–62).
-  It uses it only to estimate move durations (lines 185–189, with the comment "This does not yet
-  check the board's speed").
-- The firmware's motor driver "can drive four wire unipolar motors in half stepping mode"
-  (`src/modules/stage/StepperF_alt.cpp` line 4). The paper's step size is per half-step
+  It uses it only to estimate move durations (lines 185–189). A comment there notes that the
+  estimate does not ask the board what speed it is actually set to.
+- The header comment of the firmware's motor driver says it runs four-wire unipolar motors by
+  half-stepping (`src/modules/stage/StepperF_alt.cpp` line 4). The paper's step size is per half-step
   (section 3). **Inference:** one "step" in reported positions is one half-step.
 
 ### Acceleration
 
 - The firmware has one "ramp time", in microseconds. If none is saved, it sets **0** and saves it
   (`stage.cpp` lines 62–67).
-- **With ramp time 0 there is no acceleration control:** pysangaboard's description reads "Zero
-  means the motor runs at full speed initially, with no accleration control"
+- **With ramp time 0 there is no acceleration control:** pysangaboard's help text says that a
+  ramp time of zero makes the motor start at full speed, with acceleration left uncontrolled
   (`sangaboard/sangaboard.py` lines 102–115). In the firmware's move loop, a ramp time of 0 means
   steps are timed at the full rate from the first step (`stage.cpp` lines 157–180).
 - **With ramp time R > 0** (`stage.cpp` lines 157–180, and the pysangaboard description): the
@@ -102,6 +103,23 @@ Shorthand used below:
 - **The z axis's physical acceleration: not found.** The firmware default commands an instant
   start at full speed. How fast the motor, gears and flexure actually reach that speed is not
   stated in any source read.
+- **Assumption: the boards that took the dataset ran with these firmware defaults** (1000 µs step
+  delay, ramp time 0). Nothing records which firmware or settings they had. What the firmware
+  history shows:
+  - The dataset's zip entries are dated 2021-07-13 to 2021-09-14 (file dates inside
+    `tile_example.zip`; they may be copy dates, not capture dates).
+  - The firmware above starts at commit `2f78522` (2021-05-21), and both defaults are in that
+    first commit. A search of its history finds no later commit that changes either line.
+  - Its README calls it a rewrite of the original Arduino code in
+    <https://gitlab.com/bath_open_instrumentation_group/sangaboard> (`arduino_code/`). There,
+    read at commit `f6f854e3` (2021-08-20), `arduino_code/sangaboard/sangaboard.ino` lines
+    137–143 set the same two defaults. The 1000 µs default dates from 2017-06-19 (commit
+    `da8f428`), and the file was last changed on 2020-06-04 (commit `7fc6b4a`).
+  - Neither the v2-era server (tag `v2.11.0`) nor the smart-stack code sets the step delay or
+    the ramp time (searched; no match).
+  - So both firmware lines shipped the same defaults over the dataset's dates. A board whose
+    owner changed either value by serial command keeps the changed value in EEPROM, and that
+    cannot be ruled out.
 - **Where I looked:** the firmware (`stage.cpp`, `stage.h`, `help.cpp`, `config.h`, `boards.h`),
   pysangaboard 0.4.1, the v3 server's stage code (`stage/__init__.py`, `stage/sangaboard.py`,
   `stage/dummy.py`), the paper, and the z-step-measurements repository (section 3).
@@ -113,16 +131,16 @@ Shorthand used below:
 - <https://gitlab.com/jaknapper/z-step-measurements>, commit
   `f7a3ffd77b54ffeda58b6761175a62a14fc705fc` (2021-08-11), notebook
   `z_dist_measure/z_measure.ipynb`. Cell numbers below count from 0.
-- **Result stored in the notebook:** "Average step size is 50.06+/-1.51 nanometers" (cell 9
-  output). The notebook's own summary rounds this to "50 nanometers" with "an uncertainty of +/- 2
-  nanometers" (cell 0).
+- **Result stored in the notebook:** an average step size of 50.06 nm with an uncertainty of
+  1.51 nm (cell 9 output). The notebook's opening text rounds this to 50 nm with an uncertainty
+  of 2 nm (cell 0).
 - **Agrees with the paper:** "the z axis mechanism has a greater resolution of 50 ± 2 nm per
   half-step" (paper, Section 4, p. 7; also the captions of Figures 3 and 5).
 
 ### How it was worked out (cells 0, 4, 6–9)
 
 1. Five precision coverslips, each marked with whiteboard pen, were stacked on the objective. Each
-   interface gives the microscope something to focus on (cell 0).
+   inked interface gives a sharp feature at a known height (cell 0).
 2. 20 times over, the stage moved up 300 steps to take up backlash, then swept up 20,000 steps
    while recording JPEG size. It then moved down 300 steps and swept down 20,000 steps the same
    way (cell 4).
@@ -132,7 +150,7 @@ Shorthand used below:
 4. In each sweep, the JPEG-size peaks were found (one per pen-marked interface), and the gap in
    steps between neighbouring peaks was taken (cell 6).
 5. Each gap was turned into a step size: coverslip thickness ÷ (1.5 × gap in steps). The 1.5 is
-   the refractive index of the glass (cell 6). The thickness used is 170 µm; the code comment says
+   the glass's refractive index, used as a correction factor (cell 6). The thickness used is 170 µm; the code comment says
    "170 nm", but its arithmetic multiplies 170 by 1000 to get nanometres, which only fits 170 µm
    (cell 6). The 170 ± 5 µm tolerance is the distributor's (cell 9).
 6. Sweeps with more than 4 gaps were dropped (cell 7). The mean step size for each of the 4 gaps
