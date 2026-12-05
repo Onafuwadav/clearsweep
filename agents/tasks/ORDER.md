@@ -12,14 +12,14 @@ A task can start once everything in its "Needs" line is merged into `main`.
 | 09 priority micro-benchmark | m07, m08 | QNX guest |
 | 10 header and `staged` | m04, m05, m07, m08, m09 | QNX guest |
 | 11 frame store and `camd` | m02, m10 | QNX guest |
-| 12 `focusd` | m05, m06, m11 | QNX guest |
+| 12 `focusd` | m05, m06, m11, m19 (and the loop metric recorded) | QNX guest |
 | 13 `scand`, `superd`, faults | m03, m12 | QNX guest |
 | 14 `inspectd`, run matrix | m09, m13 | QNX guest |
 | 15 measurement 1 follow-ups (from the m06 review) | m06 | host |
 | 16 focus metric set (OpenFlexure's Laplacian; Vollath F4 removed) | m15 | host |
 | 17 analysis: README tables, plots, claim rules | nothing | host |
 | 18 citation record | nothing | host (web) |
-| 19 measurement 6, offline half | m16 (real result also needs David's by-eye picks) | host |
+| 19 measurement 6 offline half: picks the loop metric, checks guard and fit, writes reference focus | m16 (real result also needs David's by-eye picks); must finish before 12 | host |
 
 Not written yet: the README, the codelab, `httpd` and the dashboard, secpol, measurement 6's QNX
 half, and measurement 7.

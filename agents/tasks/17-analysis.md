@@ -28,9 +28,10 @@ by hand. It is built and tested now on made-up test CSVs, before any real run ex
   - Peak and final focus error, as in "Peak error and final focus error":
     - Measurement 2's final focus error comes from `staged-move` (no shift needed).
     - Measurements 3 and 4's peak error uses the matched `camd-frame` rows as the shift source.
-    - The reference focus is the stack's sharpest plane by Brenner. The Brenner function is
-      imported from `tools/neighbour_check.py`, not rewritten. The output says that this limits
-      the reference to plane spacing.
+    - The reference focus is read from `--reference FILE` (default
+      `results/reference-focus.csv`, written by task 19; see `docs/notes/decisions.md`,
+      "Reference focus"). Peak and final focus errors are skipped, with a clear message, if the
+      file is missing. The output says that the reference is limited to plane spacing.
   - Measurement 4 splits each sweep's per-frame z error into the constant shift (the sweep's mean
     error) and the remainder.
   - Claim rules: one function per measurement that applies exactly the plan's rule to the named
@@ -66,9 +67,8 @@ by hand. It is built and tested now on made-up test CSVs, before any real run ex
 ## David decides
 - If `import matplotlib` fails on the host, ask whether to install it (`sudo apt install
   python3-matplotlib`). Do not wait: build tables first, with plots skipped and a clear message.
-- The reference focus (sharpest plane by Brenner) is the default. Put in the handoff whether a
-  sub-plane reference (a parabola through the stack's Brenner scores) would change any claim
-  rule's outcome on the test data. David decides later whether to switch.
+- Nothing about the reference: it is settled in `docs/notes/decisions.md`. Test it with a
+  made-up reference file.
 
 ## Done when
 - [ ] `make test` passes with 0 warnings, and it runs `tools/test_analyse.py`.
