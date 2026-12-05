@@ -8,6 +8,8 @@
 #   make clean          remove build/
 #   make neighbour-check   host check of neighbouring blood tiles' focus; writes
 #                          results/neighbour_check.csv and .md (FRAMES= to change the input)
+#   make m1             measurement 1 (synthetic sweeps, tests/test_focus.c); writes
+#                       results/m1-metrics.csv, stamped with the git commit
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -25,7 +27,7 @@ LIB_OBJ  := $(patsubst %.c,$(BUILD)/%.o,$(LIB_SRC))
 TEST_SRC := $(wildcard tests/test_*.c)
 TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
-.PHONY: all test clean check-results neighbour-check
+.PHONY: all test clean check-results neighbour-check m1
 
 all: $(LIB_OBJ) $(TEST_BIN)
 
@@ -57,6 +59,13 @@ FRAMES ?= ~/clearsweep-data/frames
 
 neighbour-check:
 	python3 tools/neighbour_check.py --frames $(FRAMES) --out results
+
+# Measurement 1: the same test program as in `make test`, told to also write its rows. The
+# commit is HEAD, with -dirty after it if the worktree has changes (then check_results.py will
+# not accept the file, so it is rerun from a clean commit before it is committed).
+m1: $(BUILD)/tests/test_focus
+	./$(BUILD)/tests/test_focus --csv results/m1-metrics.csv \
+	    --commit "$$(git rev-parse HEAD)$$(test -z "$$(git --no-optional-locks status --porcelain)" || echo -dirty)"
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
