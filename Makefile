@@ -10,6 +10,9 @@
 #                          results/neighbour_check.csv and .md (FRAMES= to change the input)
 #   make m1             measurement 1 (synthetic sweeps, tests/test_focus.c); writes
 #                       results/m1-metrics.csv, stamped with the git commit
+#   make m1-check       rerun measurement 1 into build/m1/ and compare it with the committed
+#                       results/m1-metrics.csv (all but the git_commit line); writes nothing
+#                       outside build/, so the Reviewer can run it
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -27,7 +30,7 @@ LIB_OBJ  := $(patsubst %.c,$(BUILD)/%.o,$(LIB_SRC))
 TEST_SRC := $(wildcard tests/test_*.c)
 TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
-.PHONY: all test clean check-results neighbour-check m1
+.PHONY: all test clean check-results neighbour-check m1 m1-check
 
 all: $(LIB_OBJ) $(TEST_BIN)
 
@@ -66,6 +69,21 @@ neighbour-check:
 m1: $(BUILD)/tests/test_focus
 	./$(BUILD)/tests/test_focus --csv results/m1-metrics.csv \
 	    --commit "$$(git rev-parse HEAD)$$(test -z "$$(git --no-optional-locks status --porcelain)" || echo -dirty)"
+
+# Measurement 1 check. The sweeps use fixed seeds, so a rerun must give exactly the committed
+# rows. Proves results/m1-metrics.csv is real program output and that later code changes have
+# not changed it. Only the git_commit line may differ (the rerun is stamped with HEAD).
+m1-check: $(BUILD)/tests/test_focus
+	@mkdir -p $(BUILD)/m1
+	./$(BUILD)/tests/test_focus --csv $(BUILD)/m1/m1-metrics.csv --commit "$$(git rev-parse HEAD)"
+	@grep -v '^# git_commit:' results/m1-metrics.csv > $(BUILD)/m1/committed.txt
+	@grep -v '^# git_commit:' $(BUILD)/m1/m1-metrics.csv > $(BUILD)/m1/rerun.txt
+	@if diff -u $(BUILD)/m1/committed.txt $(BUILD)/m1/rerun.txt > $(BUILD)/m1/diff.txt; then \
+	    echo "m1-check: rerun matches results/m1-metrics.csv ($$(grep -vc '^#' $(BUILD)/m1/rerun.txt) lines, git_commit line ignored)"; \
+	else \
+	    echo "m1-check: rerun DIFFERS from results/m1-metrics.csv; first differences:"; \
+	    head -n 20 $(BUILD)/m1/diff.txt; exit 1; \
+	fi
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
