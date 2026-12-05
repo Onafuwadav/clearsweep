@@ -39,7 +39,7 @@ by hand. It is built and tested now on made-up test CSVs, before any real run ex
     - m2: time to focus, ClearSweep vs stop-and-go, backlash on.
     - m3: p95 wait, inheritance off vs on, at 2 or more load levels.
     - m4: z error, ClearSweep vs plain Flow B; usable frames, ClearSweep vs ramps-dropped. Both
-      only at the moderate timing setting and the middle acceleration.
+      only at the moderate timing setting and 100 µm/s² (the plan's claim acceleration).
     - m5: 0 lost tiles and exactly 1 fault repeat per fault, in every run.
   - Output to `--out DIR` (default `build/analysis/`), never `results/`:
     - `summary.csv`: one row per measurement, condition and statistic.
