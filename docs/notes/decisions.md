@@ -102,6 +102,21 @@ file; only the owner changes it.
 - **A claim needs exactly 3 repeats per condition (5 runs per fault kind for measurement 5).**
   Fewer or more is refused, so no subset can be picked after the fact. Two files with the same
   config and seed (a rerun) are refused and named, not counted twice. (m17)
+- **Analysis rules (m17 reviews):**
+  - m4 claims are made at 100 µm/s² and the moderate timing setting (10 / ±2 / 10), checked
+    against these values, not inferred.
+  - m2 time to focus counts every sweep, including EDGE and fault sweeps; the claim text gives
+    each side's count of sweeps that did not end OK.
+  - m3 "cost with inheritance on", per load level: the median over the 3 repeats of (p95 wait
+    with inheritance on − p95 wait with no `inspectd`).
+  - m4 z-error claim: the p95 of the total absolute per-frame z error, named in the claim line;
+    shift and remainder are reported separately.
+  - m4 out-of-stack frames: kept in per-frame z error (it is about position, not the image);
+    sweeps containing one are dropped from peak error, and the number dropped is reported.
+  - Statistics are given per repeat and per condition (all repeats pooled).
+- **Every `TimerTimeout()` return value is checked.** On -1 the caller reports `errno` and treats
+  the request as an error; it never sends without a deadline. This applies to tasks 11 to 14 and
+  the codelab, which also fixes `bench/`'s unchecked calls. (m09 review)
 
 ## Open
 - None.
