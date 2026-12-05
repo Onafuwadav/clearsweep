@@ -698,7 +698,7 @@ static void measurement_1(int gi)
     uint8_t *cache[MAX_RADIUS + 1] = {0};       /* blurred pattern by radius, made when needed */
     CHECK(sharp && ta && tb && frame);
     if (!(sharp && ta && tb && frame))
-        return;
+        goto done;
     /* Even at best focus a microscope image is not pixel-sharp: the in-focus image is the
      * pattern blurred by radius IN_FOCUS_R (variance 2, about 1.4 pixels). A plane |d| planes
      * from the best is blurred further by radius k |d|, so its total blur variance is
@@ -759,7 +759,7 @@ static void measurement_1(int gi)
                 cache[r] = malloc((size_t)W * H);
                 CHECK(cache[r] != NULL);
                 if (cache[r] == NULL)
-                    return;
+                    goto done;
                 plane_image(sharp, cache[r], r, ta, tb);
             }
             rng = grp->noise_base + 131u * (uint32_t)s + (uint32_t)plane[i];
@@ -812,6 +812,10 @@ static void measurement_1(int gi)
     CHECK(n_rows == N_SWEEPS * FOCUS_N_METRICS);
     m1_n_rows += n_rows;
 
+    /* Every exit comes here, so nothing is leaked even when an allocation failed part way
+     * (free(NULL) does nothing). After a failed allocation m1_n_rows is not advanced, so the
+     * row-count check in main fails and no CSV is written. */
+done:
     for (int r = 0; r <= MAX_RADIUS; r++)
         free(cache[r]);
     free(sharp);
@@ -924,7 +928,12 @@ int main(int argc, char **argv)
         measurement_1(gi);
     CHECK(m1_n_rows == N_GROUPS * N_SWEEPS * FOCUS_N_METRICS);
 
-    if (csv != NULL) {
+    /* A results file must come only from a passing run: if any check failed, the CSV is not
+     * written (an old copy at that path is left untouched) and the exit code says so. */
+    if (csv != NULL && test_failed != 0) {
+        fprintf(stderr, "test_focus: %d check(s) failed, so %s was not written\n", test_failed,
+                csv);
+    } else if (csv != NULL) {
         if (write_csv(csv, commit) != 0) {
             fprintf(stderr, "test_focus: could not write %s\n", csv);
             return 1;
