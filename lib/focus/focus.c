@@ -9,11 +9,12 @@
  * room to spare (each is noted below).
  *
  * Sources. The formulas follow the comparison papers below; the original paper for each metric
- * is named next to it. On 2026-12-05 every citation in this file (authors, title, where it was
- * published, volume, pages, year) was checked against publisher and library index records; all
+ * is named next to it. On 2026-12-05 every citation in this file except Knapper et al. (the
+ * Laplacian's, added in task 16 from docs/notes/stop-and-go.md) was checked against publisher
+ * and library index records (authors, title, where it was published, volume, pages, year); all
  * matched. Not yet checked: that each formula here matches the papers' own text (the plan checks
- * that before the README uses it). Two notes: some indexes date Krotkov's paper 1988, but the
- * issue is October 1987; the issue number of Vollath's paper was not confirmed, so it is left out.
+ * that before the README uses it). One note: some indexes date Krotkov's paper 1988, but the
+ * issue is October 1987.
  *   [Sun04]   Y. Sun, S. Duthaler, B. J. Nelson, "Autofocusing in computer microscopy: selecting
  *             the optimal focus algorithm", Microscopy Research and Technique 65(3), 139-149,
  *             2004.
@@ -133,38 +134,42 @@ int focus_tenengrad(const uint8_t *img, int w, int h, double *out)
 }
 
 /*
- * Variance of the Laplacian. The 4-neighbour Laplacian at every pixel that has all 4
- * neighbours,
+ * OpenFlexure's Laplacian. The image is convolved with the 3 x 3 Laplacian kernel
+ *      0  1  0
+ *      1 -4  1
+ *      0  1  0
+ * and the result is squared and averaged over the image. No mean is subtracted (so this is the
+ * mean square of the Laplacian, not its variance). Here the kernel is applied at every pixel
+ * that has all 4 neighbours,
  *     L(r, c) = I(r-1,c) + I(r+1,c) + I(r,c-1) + I(r,c+1) - 4 I(r,c),
- * r = 1..h-2, c = 1..w-2 (M = (w-2)(h-2) values), then the population variance of those values:
- *     V = (1/M) sum (L - mean L)^2  =  ( M * sum L^2 - (sum L)^2 ) / M^2
- * The second form is computed exactly in 64-bit whole numbers and divided once at the end.
- * Source: J. L. Pech-Pacheco, G. Cristobal, J. Chamorro-Martinez, J. Fernandez-Valdivia,
- * "Diatom autofocusing in brightfield microscopy: a comparative study", Proc. 15th
- * International Conference on Pattern Recognition (ICPR), vol. 3, 314-317, 2000.
- * Largest values: |L| <= 1020. For a frame (M = 830 * 622 = 516,260):
- * M * sum L^2 <= 516,260 * 1020^2 * 516,260, about 2.8e17. For FOCUS_MAX_PIXELS (M <= 2^21):
- * (sum L)^2 <= (1020 * 2^21)^2 and M * sum L^2 <= 2^21 * 1020^2 * 2^21, both about 4.6e18,
- * below 2^63 - 1 (about 9.2e18). This is the sum that sets FOCUS_MAX_PIXELS (focus.h).
+ * r = 1..h-2, c = 1..w-2 (M = (w-2)(h-2) values), and
+ *     LAP = (1/M) sum L^2
+ * The sum is exact in 64-bit whole numbers; the one division is at the end.
+ * Source: J. Knapper et al., "Fast, high-precision autofocus on a motorised microscope:
+ * Automating blood sample imaging on the OpenFlexure Microscope", arXiv:2109.06842v2, p. 5,
+ * eq. 1 (journal version: Journal of Microscopy 285, 29-39, 2022); read via
+ * docs/notes/stop-and-go.md, section A. The frames here are already grey, so the paper's
+ * conversion to grey is not needed.
+ * ASSUMPTION: the paper does not state how the edge pixels (those without all 4 neighbours) are
+ * handled. Using only the inner pixels, and averaging over those M pixels, is an assumption.
+ * Largest values: |L| <= 4 * 255 = 1020, so sum L^2 <= 1020^2 * 516,260, about 5.4e11, for a
+ * frame; 1020^2 * 2^21, about 2.2e12, for FOCUS_MAX_PIXELS. Both fit in 64 bits, and both are
+ * below 2^53 (about 9.0e15), so turning the sum into a double is exact too.
  */
-int focus_varlap(const uint8_t *img, int w, int h, double *out)
+int focus_laplacian(const uint8_t *img, int w, int h, double *out)
 {
     if (img == NULL || out == NULL || w < 3 || h < 3 || too_big(w, h))
         return FOCUS_EINVAL;
-    int64_t sum = 0;
     uint64_t sumsq = 0;
     for (int r = 1; r <= h - 2; r++) {
         for (int c = 1; c <= w - 2; c++) {
             int64_t l = PX(img, w, r - 1, c) + PX(img, w, r + 1, c) + PX(img, w, r, c - 1)
                       + PX(img, w, r, c + 1) - 4 * PX(img, w, r, c);
-            sum += l;
             sumsq += (uint64_t)(l * l);
         }
     }
     uint64_t m = (uint64_t)(w - 2) * (uint64_t)(h - 2);
-    /* m * sumsq >= sum^2 always (Cauchy-Schwarz), so the subtraction cannot go below 0. */
-    uint64_t num = m * sumsq - (uint64_t)(sum * sum);
-    *out = (double)num / ((double)m * (double)m);
+    *out = (double)sumsq / (double)m;
     return FOCUS_OK;
 }
 
@@ -200,40 +205,13 @@ int focus_normvar(const uint8_t *img, int w, int h, double *out)
     return FOCUS_OK;
 }
 
-/*
- * Vollath F4. The correlation of each pixel with its right neighbour, minus its correlation
- * with the pixel two to the right. A sharp image loses more correlation over 2 pixels than a
- * blurred one, so the difference grows with sharpness:
- *     F4 = sum over r, c = 0..w-2 of I(r,c) I(r,c+1)  -  sum over r, c = 0..w-3 of I(r,c) I(r,c+2)
- * Rows only (the horizontal direction), like Brenner here. The value can be negative.
- * Source: D. Vollath, "Automatic focusing by correlative methods", Journal of Microscopy
- * 147, 279-288, 1987; as in [Sun04].
- * Largest value: each sum <= 255^2 * 831 * 624, about 3.4e10, for a frame; 255^2 * 2^21, about
- * 1.4e11, for FOCUS_MAX_PIXELS.
- */
-int focus_vollath4(const uint8_t *img, int w, int h, double *out)
-{
-    if (img == NULL || out == NULL || w < 3 || h < 1 || too_big(w, h))
-        return FOCUS_EINVAL;
-    int64_t s = 0;
-    for (int r = 0; r < h; r++) {
-        for (int c = 0; c <= w - 2; c++)
-            s += PX(img, w, r, c) * PX(img, w, r, c + 1);
-        for (int c = 0; c <= w - 3; c++)
-            s -= PX(img, w, r, c) * PX(img, w, r, c + 2);
-    }
-    *out = (double)s;
-    return FOCUS_OK;
-}
-
 int focus_score(enum focus_metric m, const uint8_t *img, int w, int h, double *out)
 {
     switch (m) {
     case FOCUS_BRENNER:   return focus_brenner(img, w, h, out);
     case FOCUS_TENENGRAD: return focus_tenengrad(img, w, h, out);
-    case FOCUS_VARLAP:    return focus_varlap(img, w, h, out);
+    case FOCUS_LAPLACIAN: return focus_laplacian(img, w, h, out);
     case FOCUS_NORMVAR:   return focus_normvar(img, w, h, out);
-    case FOCUS_VOLLATH4:  return focus_vollath4(img, w, h, out);
     default:              return FOCUS_EINVAL;
     }
 }
@@ -243,9 +221,8 @@ const char *focus_metric_name(enum focus_metric m)
     switch (m) {
     case FOCUS_BRENNER:   return "brenner";
     case FOCUS_TENENGRAD: return "tenengrad";
-    case FOCUS_VARLAP:    return "varlap";
+    case FOCUS_LAPLACIAN: return "laplacian";
     case FOCUS_NORMVAR:   return "normvar";
-    case FOCUS_VOLLATH4:  return "vollath4";
     default:              return NULL;
     }
 }
