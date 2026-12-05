@@ -19,7 +19,6 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import analyse  # noqa: E402
@@ -29,40 +28,54 @@ FAKE_COMMIT = "0123456789abcdef0123456789abcdef01234567"   # not a real commit
 TEST_LINE = "TEST DATA, not a measurement"
 FORMATS = check_results.load_formats()
 
-# ---------------------------------------------------------------- test frames
-# Each frame is 2 rows x 6 columns, every row [0, 0, v, v, 0, 0]. Brenner, per row, is
-# (v-0)^2 + (v-0)^2 + (0-v)^2 + (0-v)^2 = 4 v^2, so 8 v^2 per frame: 800 for v = 10, 200 for
-# v = 5. The plane with v = 10 is the sharpest.
-# Tile numbers (blood tiles sorted by y then x, then zea/8, then USAF/11), with the reference z:
-#   0: tile_example 0_0  z 50.0, 50.5, 51.0     v 5, 10, 5      -> ref 50.5
-#   1: tile_example 1_0  z 60.0, 60.5, 61.0     v 10, 5, 5      -> ref 60.0
-#   2: tile_example 0_1  z 70.0, 70.5, 71.0     v 5, 5, 10      -> ref 71.0
-#   3: zea/8             z 300, 301, 302, 303   v 5, 5, 10, 5   -> ref 302.0
-#   4: USAF/11           z 400.0, 402.5         v 10, 5         -> ref 400.0
+# ---------------------------------------------------------------- test frames and reference
+# The analysis reads only the frames' index.txt (tile numbering and plane z values) and a
+# reference file. Tile numbers (blood tiles sorted by y then x, then zea/8, then USAF/11), with
+# the made-up reference z of each:
+#   0: tile_example 0_0  planes 50.0, 50.5, 51.0     -> ref 50.5
+#   1: tile_example 1_0  planes 60.0, 60.5, 61.0     -> ref 60.0
+#   2: tile_example 0_1  planes 70.0, 70.5, 71.0     -> ref 71.0
+#   3: zea/8             planes 300, 301, 302, 303   -> ref 302.0
+#   4: USAF/11           planes 400.0, 402.5         -> ref 400.0
 # (Sorted by x then y, tile 1 would be 0_1 with ref 71.0; the m2 test would then fail.)
 STACKS = [
-    ("tile_example", 0, 0, [(1000, 5), (1010, 10), (1020, 5)]),
-    ("tile_example", 1, 0, [(1200, 10), (1210, 5), (1220, 5)]),
-    ("tile_example", 0, 1, [(1400, 5), (1410, 5), (1420, 10)]),
-    ("zea/8", 0, 0, [(6000, 5), (6020, 5), (6040, 10), (6060, 5)]),
-    ("USAF/11", 0, 0, [(8000, 10), (8050, 5)]),
+    ("tile_example", 0, 0, [1000, 1010, 1020], 1010),
+    ("tile_example", 1, 0, [1200, 1210, 1220], 1200),
+    ("tile_example", 0, 1, [1400, 1410, 1420], 1420),
+    ("zea/8", 0, 0, [6000, 6020, 6040, 6060], 6040),
+    ("USAF/11", 0, 0, [8000, 8050], 8000),
 ]
 REF = {0: 50.5, 1: 60.0, 2: 71.0, 3: 302.0, 4: 400.0}
 
 
 def write_frames(folder):
-    """Write a tiny frames folder (index.txt and .raw files) as tools/convert.py lays it out."""
+    """Write a frames folder's index.txt as tools/convert.py lays it out (no image files)."""
     folder = Path(folder)
-    lines = ["# Test frames for tools/test_analyse.py. TEST DATA, not a measurement.",
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = ["# Test index for tools/test_analyse.py. TEST DATA, not a measurement.",
              "# um_per_step: 0.05"]
-    for stack, x, y, planes in STACKS:
-        for p, (steps, v) in enumerate(planes):
+    for stack, x, y, planes, _ in STACKS:
+        for p, steps in enumerate(planes):
             rel = f"{stack}/{x}_{y}/{steps}.raw" if stack == "tile_example" else f"{stack}/{steps}.raw"
-            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
-            row = [0, 0, v, v, 0, 0]
-            np.array([row, row], dtype=np.uint8).tofile(folder / rel)
             lines.append(f"{stack} {x} {y} {p} {steps} {steps * 0.05:.4f} 6 2 {rel}")
     (folder / "index.txt").write_text("\n".join(lines) + "\n")
+
+
+def write_reference(path, rows=None):
+    """Write a made-up reference focus table (the layout analyse.py reads; see its docstring).
+
+    rows: list of (stack, tile_x, tile_y, z_um); default the reference z of every stack above.
+    """
+    if rows is None:
+        rows = [(st, x, y, f"{ref * 0.05:.4f}") for st, x, y, _, ref in STACKS]
+    lines = ["# Made-up reference focus for tools/test_analyse.py. TEST DATA, not a measurement.",
+             f"# git_commit: {FAKE_COMMIT}",
+             "stack,tile_x,tile_y,z_um,rule"]
+    for st, x, y, z in rows:
+        rule = "by-eye pick (test)" if st != "tile_example" else "four-metric consensus (test)"
+        lines.append(f"{st},{x},{y},{z},{rule}")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text("\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------- stamped CSVs
@@ -199,7 +212,8 @@ def m3_simple(root, name, load, inh, base, waits, missed=0):
 
 # ---------------------------------------------------------------- measurement 4 runs
 
-TIMING = {"none": (0, 0, 0), "moderate": (5, 2, 1), "large": (20, 8, 4)}
+# docs/notes/decisions.md, "Timing knobs": (cmd_delay_ms, ts_offset_ms, ts_jitter_ms).
+TIMING = {"none": (0, 0, 0), "moderate": (10, 10, 2), "large": (30, 30, 5)}
 
 
 def m4_run(root, name, method, accel, timing, base, repeat, sweeps):
@@ -314,6 +328,7 @@ def write_test_data(folder):
     """The data set `make analysis-test` analyses: every claim MET."""
     folder = Path(folder)
     write_frames(folder / "frames")
+    write_reference(folder / "reference-focus.csv")
     write_claim_data(folder / "results")
 
 
@@ -326,15 +341,18 @@ class Base(unittest.TestCase):
         self.results = self.root / "results"
         self.frames = self.root / "frames"
         self.out = self.root / "out"
+        self.reference = self.root / "reference-focus.csv"
         self.results.mkdir()
         write_frames(self.frames)
+        write_reference(self.reference)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def analyse(self):
         with redirect_stderr(io.StringIO()):
-            return analyse.run(self.results, self.out, self.frames, commit=FAKE_COMMIT)
+            return analyse.run(self.results, self.out, self.frames, commit=FAKE_COMMIT,
+                               reference=self.reference)
 
     def only(self, conditions, m):
         self.assertEqual(len(conditions[m]), 1)
@@ -348,16 +366,51 @@ class Base(unittest.TestCase):
 
 class TestReference(Base):
     def test_reference_and_numbering(self):
-        # See STACKS: sharpest plane per tile, tiles numbered by y then x, then zea, then USAF.
-        refs = analyse.References(self.frames)
+        # See STACKS: the reference file's z per stack, tiles numbered y then x, zea, USAF.
+        refs = analyse.References(self.frames, self.reference)
         for tile, z in REF.items():
             self.assertAlmostEqual(refs.ref(tile), z)
         # Blood-tile spacing: 10 steps x 0.05 = 0.5 um.
         self.assertAlmostEqual(refs.spacing(0), 0.5)
         self.assertEqual(refs.name(1), "tile_example 1_0")
+        self.assertEqual(refs.rules(), {"four-metric consensus (test)": 3,
+                                        "by-eye pick (test)": 2})
 
-    def test_brenner_is_neighbour_checks(self):
-        self.assertEqual(analyse.neighbour_check.brenner.__module__, "neighbour_check")
+    def test_no_focus_metric_in_analyse(self):
+        text = Path(analyse.__file__).read_text()
+        self.assertNotIn("brenner", text.lower())
+
+    def test_missing_reference_skips_errors(self):
+        # Without the file, the peak and final focus errors are empty (None) and tables.md says
+        # they were skipped; the claims, which never use the reference, are still worked out.
+        self.reference.unlink()
+        write_claim_data(self.results)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            conditions, claims = analyse.run(self.results, self.out, self.frames,
+                                             commit=FAKE_COMMIT, reference=self.reference)
+        self.assertIn("not found: peak errors and final focus errors are skipped", err.getvalue())
+        c = conditions["m2"][0]
+        self.assertEqual(c.values("abs_final_focus_error_p95_um"), [None] * 3)
+        self.assertEqual(conditions["m3"][1].values("abs_peak_error_median_um"), [None] * 3)
+        self.assertEqual(conditions["m4"][0].values("abs_peak_error_p95_um"), [None] * 3)
+        self.assertEqual({c.outcome for c in claims}, {"MET"})
+        text = (self.out / "tables.md").read_text()
+        self.assertIn("Peak errors and final focus errors SKIPPED", text)
+        self.assertIn("(not found)", text)
+
+    def test_reference_not_a_plane_stops(self):
+        rows = [(st, x, y, f"{ref * 0.05:.4f}") for st, x, y, _, ref in STACKS]
+        rows[3] = ("zea/8", 0, 0, "302.4")        # between planes 302 and 303
+        write_reference(self.reference, rows)
+        with self.assertRaisesRegex(analyse.AnalysisError, "302.4 is not a plane of zea/8"):
+            analyse.References(self.frames, self.reference)
+
+    def test_reference_missing_stack_stops(self):
+        rows = [(st, x, y, f"{ref * 0.05:.4f}") for st, x, y, _, ref in STACKS][:-1]
+        write_reference(self.reference, rows)
+        with self.assertRaisesRegex(analyse.AnalysisError, "no row for 1 stacks, first USAF/11"):
+            analyse.References(self.frames, self.reference)
 
 
 class TestM2(Base):
@@ -496,8 +549,8 @@ class TestM4(Base):
             def fnum(self, k):
                 return float(self.t[k])
         names = analyse.timing_names([C(t) for t in TIMING.values()])
-        self.assertEqual(names[(5.0, 2.0, 1.0)], "moderate")
-        self.assertEqual(names[(20.0, 8.0, 4.0)], "large")
+        self.assertEqual(names[(10.0, 10.0, 2.0)], "moderate")
+        self.assertEqual(names[(30.0, 30.0, 5.0)], "large")
         self.assertEqual(names[(0.0, 0.0, 0.0)], "none")
         # Neither setting no larger than the other in every knob: cannot tell, so None.
         self.assertIsNone(analyse.timing_names([C((5, 9, 1)), C((20, 8, 4))]))
@@ -598,6 +651,7 @@ class TestOutput(Base):
         self.assertEqual(sum(1 for l in tables if "**Claim (" in l), 5)
         self.assertTrue(all("MET" in l for l in tables if "**Claim (" in l))
         self.assertTrue(any("plane spacing (0.500" in l for l in tables))
+        self.assertIn(f"reference file: {self.reference}", tables)
         self.assertTrue(any(l.startswith("WARNING: 204 of 204 input files are labelled 'TEST DATA'")
                             for l in tables))
         summary = (self.out / "summary.csv").read_text().splitlines()
@@ -637,7 +691,7 @@ class TestRefusals(Base):
         err = io.StringIO()
         with redirect_stderr(err), redirect_stdout(io.StringIO()):
             code = analyse.main(["--results", str(self.results), "--frames", str(self.frames),
-                                 "--out", str(self.out)])
+                                 "--reference", str(self.reference), "--out", str(self.out)])
         self.assertEqual(code, 1)
         self.assertIn("check_results.py found 1 problems", err.getvalue())
         self.assertIn("nothing was written", err.getvalue())
@@ -648,7 +702,7 @@ class TestRefusals(Base):
         write_claim_data(self.results)
         with self.assertRaisesRegex(analyse.AnalysisError, "never writes there"):
             analyse.run(self.results, analyse.REPO / "results" / "analysis", self.frames,
-                        commit=FAKE_COMMIT)
+                        commit=FAKE_COMMIT, reference=self.reference)
         self.assertFalse((analyse.REPO / "results" / "analysis").exists())
 
     def test_missing_condition_key_stops(self):

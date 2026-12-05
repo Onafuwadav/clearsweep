@@ -12,7 +12,9 @@ same on made-up test data from `test_analyse.py`.
 - Files are grouped by their stamp: a run is one `config_file` + `seed` + config lines; a
   condition is the runs whose settings differ only in `run.repeat`; the measurement is read from
   the config's first line, `# m2:` to `# m5:`.
-- Reference focus: the true z of each stack's sharpest plane by Brenner (`neighbour_check.py`'s
-  `brenner()`), the same for every method. It is limited to the stack's plane spacing.
+- Reference focus: read from `--reference` (default `results/reference-focus.csv`, written by
+  task 19; `docs/notes/decisions.md`, "Reference focus for the analysis"), the same for every
+  method. It is a plane's z, so it is limited to the stack's plane spacing. If the file is
+  missing, peak and final focus errors are skipped and `tables.md` says so.
 - Shift sources: measurement 2's final focus error uses `staged-move` (no shift); measurements 3
   and 4's peak error use the matched `camd-frame` rows of the sweep's in-fit frames.

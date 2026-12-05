@@ -2,7 +2,7 @@
 """Turn the stamped CSVs of measurements 2 to 5 into the README's tables, plots and claim lines.
 
 Usage:
-    python3 tools/analyse.py --results DIR [--frames DIR] [--out DIR]
+    python3 tools/analyse.py --results DIR [--reference FILE] [--frames DIR] [--out DIR]
     make analysis RESULTS=DIR             (writes build/analysis/)
     make analysis-test                    (the same, on made-up test CSVs)
 
@@ -31,11 +31,20 @@ Statistics (numpy):
             x[i] + (h - i) * (x[i+1] - x[i]). With one value, every percentile is that value.
     max, mean   as usual.
 
-Reference focus z (docs/results-format.md, "Peak error and final focus error", item 1): the true
-stage z (index.txt's z_um column) of the stack's sharpest plane by Brenner, computed with
-tools/neighbour_check.py's brenner(). Ties go to the lowest z. The same reference is used for
-every method. It cannot resolve focus better than the stack's plane spacing (about 0.5 um on a
-blood tile; plan: "Peak error on blood tiles is limited by the plane spacing").
+Reference focus z (docs/results-format.md, "Peak error and final focus error", item 1;
+docs/notes/decisions.md, "Reference focus for the analysis"): read from --reference (default
+the repository's results/reference-focus.csv, written by task 19). zea/8 and USAF/11 use the owner's
+by-eye pick; blood tiles the four C metrics' consensus plane. This tool computes no focus metric.
+The same reference is used for every method. It is a plane's z, so it cannot resolve focus better
+than the stack's plane spacing (about 0.5 um on a blood tile; plan: "Peak error on blood tiles is
+limited by the plane spacing"). If the file does not exist, peak errors and final focus errors
+are skipped (shown as "–") and tables.md says so; everything else is still computed.
+
+Reference file, as read here: lines starting with '#' are header lines (one of them
+"# git_commit: <40 hex>"); then a column line holding at least stack, tile_x, tile_y, z_um and
+rule (other columns are ignored); then one row per stack of index.txt. For zea/8 and USAF/11,
+tile_x and tile_y are 0, as in index.txt. Every z_um must be one of that stack's plane z values
+in index.txt, and every stack of index.txt must have exactly one row, or the tool stops.
 
 Shift sources (the same section, item 2):
     measurement 2   final focus error = staged-move.true_z_end_um of the final approach
@@ -49,7 +58,6 @@ Shift sources (the same section, item 2):
                     range, the nearest end frame's shift).
 """
 import argparse
-import math
 import os
 import re
 import sys
@@ -65,6 +73,8 @@ import neighbour_check  # noqa: E402
 
 DEFAULT_OUT = REPO / "build" / "analysis"
 DEFAULT_FRAMES = "~/clearsweep-data/frames"
+DEFAULT_REFERENCE = REPO / "results" / "reference-focus.csv"    # read only, never written
+REFERENCE_COLUMNS = ["stack", "tile_x", "tile_y", "z_um", "rule"]
 
 # Runs per condition the plan asks for ("Repeats"; measurement 5: "5 runs each").
 REQUIRED_RUNS = {"m2": 3, "m3": 3, "m4": 3, "m5": 5}
@@ -191,7 +201,8 @@ def load_runs(results_dir):
 # ================================================================ reference focus
 
 class References:
-    """Reference focus z per tile number, from the frames' index.txt and Brenner.
+    """Tile numbering and planes from the frames' index.txt; reference focus z per tile from the
+    reference file (see the module docstring).
 
     ASSUMPTION, to be confirmed against include/clearsweep.h when task 10 writes it: tiles are
     numbered from 0 in this order: the tile_example tiles sorted by tile_y, then tile_x, then
@@ -200,8 +211,9 @@ class References:
     under this numbering, so a different numbering stops the analysis instead of passing.
     """
 
-    def __init__(self, frames_dir):
+    def __init__(self, frames_dir, reference_path):
         self.frames_dir = str(frames_dir)
+        self.reference_path = str(reference_path)
         path = os.path.join(self.frames_dir, "index.txt")
         try:
             lines = Path(path).read_text().splitlines()
@@ -212,18 +224,66 @@ class References:
             if line.startswith("#") or not line.strip():
                 continue
             r = dict(zip(neighbour_check.INDEX_COLUMNS, line.split(" ")))
-            for k in ("tile_x", "tile_y", "plane", "z_steps", "width", "height"):
-                r[k] = int(r[k])
+            r["z_steps"] = int(r["z_steps"])
             r["z_um"] = float(r["z_um"])
-            key = (r["stack"], r["tile_x"], r["tile_y"]) if r["stack"] == "tile_example" \
-                else (r["stack"], 0, 0)
+            key = (r["stack"], int(r["tile_x"]), int(r["tile_y"]))
             stacks.setdefault(key, []).append(r)
         blood = sorted((k for k in stacks if k[0] == "tile_example"), key=lambda k: (k[2], k[1]))
         others = [k for name in ("zea/8", "USAF/11") for k in stacks if k[0] == name]
         self.order = blood + others
         self.planes = {n: sorted(stacks[k], key=lambda r: r["z_steps"])
                        for n, k in enumerate(self.order)}
-        self._ref = {}
+        self.available = os.path.isfile(self.reference_path)
+        self.reference_commit = None
+        self._ref = self._read_reference() if self.available else {}
+
+    def _read_reference(self):
+        """{tile number: (z_um, rule)} from the reference file; stops on any problem."""
+        where = self.reference_path
+        try:
+            lines = Path(where).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            raise AnalysisError(f"cannot read reference file {where}: {e}") from None
+        body = [l for l in lines if l.strip() and not l.startswith("#")]
+        for l in lines:
+            if l.startswith("# git_commit: "):
+                self.reference_commit = l[len("# git_commit: "):].strip()
+        if not self.reference_commit or not check_results.COMMIT.match(self.reference_commit):
+            raise AnalysisError(f"reference file {where} has no '# git_commit: <40 hex>' line")
+        if not body:
+            raise AnalysisError(f"reference file {where} has no column line")
+        cols = body[0].split(",")
+        missing = [c for c in REFERENCE_COLUMNS if c not in cols]
+        if missing:
+            raise AnalysisError(f"reference file {where}: column line lacks {', '.join(missing)}")
+        number = {k: n for n, k in enumerate(self.order)}
+        out = {}
+        for line in body[1:]:
+            f = line.split(",")
+            if len(f) != len(cols):
+                raise AnalysisError(f"reference file {where}: row has {len(f)} fields, the "
+                                    f"column line has {len(cols)}: {line!r}")
+            r = dict(zip(cols, f))
+            try:
+                key = (r["stack"], int(r["tile_x"]), int(r["tile_y"]))
+                z = float(r["z_um"])
+            except ValueError:
+                raise AnalysisError(f"reference file {where}: bad number in {line!r}") from None
+            if key not in number:
+                raise AnalysisError(f"reference file {where}: {key[0]} {key[1]}_{key[2]} is not "
+                                    f"a stack of {self.frames_dir}/index.txt")
+            tile = number[key]
+            if tile in out:
+                raise AnalysisError(f"reference file {where}: {self.name(tile)} has two rows")
+            if not any(abs(p["z_um"] - z) < 1e-6 for p in self.planes[tile]):
+                raise AnalysisError(f"reference file {where}: z_um {z} is not a plane of "
+                                    f"{self.name(tile)}")
+            out[tile] = (z, r["rule"])
+        absent = [self.name(t) for t in self.planes if t not in out]
+        if absent:
+            raise AnalysisError(f"reference file {where} has no row for {len(absent)} stacks, "
+                                f"first {absent[0]}")
+        return out
 
     def name(self, tile):
         k = self.order[tile]
@@ -235,15 +295,16 @@ class References:
                                 f"({len(self.planes)} tiles)")
 
     def ref(self, tile):
-        """True z (um) of the tile's sharpest plane by Brenner; ties go to the lowest z."""
+        """The tile's reference focus z (um), or None if there is no reference file."""
         self._check(tile)
-        if tile not in self._ref:
-            planes = self.planes[tile]
-            scores = [neighbour_check.brenner(neighbour_check.read_frame(self.frames_dir, r))
-                      for r in planes]
-            best, _ = neighbour_check.sharpest(scores)
-            self._ref[tile] = planes[best]["z_um"]
-        return self._ref[tile]
+        return self._ref[tile][0] if self.available else None
+
+    def rules(self):
+        """{rule text: number of stacks using it}."""
+        out = {}
+        for _, rule in self._ref.values():
+            out[rule] = out.get(rule, 0) + 1
+        return out
 
     def spacing(self, tile):
         """Median spacing (um) between the tile's neighbouring planes."""
@@ -337,7 +398,7 @@ class Joined:
     def peak_error(self, sid, refs):
         """(peak_z_um + shift) - reference z, shift from the in_fit frames; None if not ok."""
         s = self.sweeps[sid]
-        if s["status"] != "ok":
+        if s["status"] != "ok" or not refs.available:
             return None
         pairs = sorted((float(f["z_est_um"]), float(f["camd"]["true_z_um"]))
                        for f in self.frames[sid] if f["in_fit"] == "1")
@@ -381,7 +442,8 @@ def stats_m2(run, refs):
         if int(move["tile"]) != tiles[sid]:
             raise AnalysisError(f"run {run_label(run)}: sweep {sid}: scand-tile says tile "
                                 f"{tiles[sid]}, staged-move says {move['tile']}")
-        errors.append(float(move["true_z_end_um"]) - refs.ref(tiles[sid]))
+        if refs.available:
+            errors.append(float(move["true_z_end_um"]) - refs.ref(tiles[sid]))
     ae = absl(errors)
     return {
         "sweeps_ok": (len(times), ""),
@@ -800,7 +862,7 @@ def m5_kind_stats(c):
 TEST_LABEL = "TEST DATA"
 
 
-def header_lines(commit, files, results_dir, frames_dir):
+def header_lines(commit, files, results_dir, frames_dir, reference_path):
     """The lines every output starts with (without a comment marker)."""
     test = sum(1 for f in files if any(TEST_LABEL in c for c in f["config"]))
     lines = [f"git_commit: {commit}",
@@ -810,6 +872,8 @@ def header_lines(commit, files, results_dir, frames_dir):
                      "in their config: these numbers are not measurements")
     lines += [f"results folder: {results_dir}",
               f"frames folder: {frames_dir}",
+              f"reference file: {reference_path}"
+              + ("" if os.path.isfile(reference_path) else " (not found)"),
               f"input files: {len(files)}"]
     for f in files:
         lines.append(f"input: {f['path']} (format {f['stamp']['format']}, git_commit "
@@ -817,9 +881,17 @@ def header_lines(commit, files, results_dir, frames_dir):
     return lines
 
 
-REFERENCE_TEXT = ("Reference focus: the true z of each stack's sharpest plane by Brenner "
-                  "(tools/neighbour_check.py's brenner()), the same for every method. This "
-                  "limits the reference to the stack's plane spacing")
+def reference_text(refs):
+    """The tables.md paragraph on the reference focus."""
+    spacings = sorted({s for s in (refs.spacing(t) for t in refs.planes) if s is not None})
+    gap = ", ".join(fmt3(s) for s in spacings)
+    if not refs.available:
+        return (f"Peak errors and final focus errors SKIPPED: reference file "
+                f"{refs.reference_path} not found (task 19 writes it). They are shown as '–'.")
+    rules = "; ".join(f"{n} stacks: {r}" for r, n in sorted(refs.rules().items()))
+    return (f"Reference focus from {refs.reference_path} (git_commit {refs.reference_commit}); "
+            f"{rules}. The same reference is used for every method. It is a plane's z, so it is "
+            f"limited to the stack's plane spacing ({gap} µm in the frames used here).")
 
 
 def summary_lines(head, conditions):
@@ -860,9 +932,7 @@ def tables_lines(head, conditions, claims, unused, refs, plots_note):
     out += ["Every number below was computed by `tools/analyse.py` from the input files listed "
             "above. Statistics: median; pNN is numpy.percentile's linear method. Times in ms, "
             "z in µm.", ""]
-    spacings = sorted({s for s in (refs.spacing(t) for t in refs.planes) if s is not None})
-    out += [f"{REFERENCE_TEXT} ({', '.join(fmt3(s) for s in spacings)} µm in the frames "
-            "used here).", ""]
+    out += [reference_text(refs), ""]
     if unused:
         out += ["Runs not used:", ""] + [f"- {run_label(r)}: {why}" for r, why in unused] + [""]
     out += [plots_note, ""]
@@ -1038,7 +1108,8 @@ def under_repo_results(path):
     return p == r or r in p.parents
 
 
-def run(results_dir, out_dir=DEFAULT_OUT, frames_dir=DEFAULT_FRAMES, commit=None):
+def run(results_dir, out_dir=DEFAULT_OUT, frames_dir=DEFAULT_FRAMES, commit=None,
+        reference=DEFAULT_REFERENCE):
     """Do the whole analysis. Nothing is written unless every step before writing succeeds.
 
     Returns (conditions, claims).
@@ -1047,7 +1118,10 @@ def run(results_dir, out_dir=DEFAULT_OUT, frames_dir=DEFAULT_FRAMES, commit=None
         raise AnalysisError(f"--out {out_dir} is inside the repository's results folder; "
                             "this tool never writes there")
     runs, files = load_runs(results_dir)
-    refs = References(frames_dir)
+    refs = References(frames_dir, reference)
+    if not refs.available:
+        print(f"analyse.py: reference file {reference} not found: peak errors and final focus "
+              "errors are skipped", file=sys.stderr)
     conditions, unused = build_conditions(runs, refs)
     claims = all_claims(conditions)
     if commit is None:
@@ -1055,7 +1129,7 @@ def run(results_dir, out_dir=DEFAULT_OUT, frames_dir=DEFAULT_FRAMES, commit=None
             commit = neighbour_check.git_commit()
         except neighbour_check.CheckError as e:
             raise AnalysisError(str(e)) from None
-    head = header_lines(commit, files, results_dir, frames_dir)
+    head = header_lines(commit, files, results_dir, frames_dir, str(reference))
     summary = summary_lines(head, conditions)
 
     os.makedirs(out_dir, exist_ok=True)
@@ -1074,11 +1148,14 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--results", required=True, help="folder of stamped CSVs, read at any depth")
     p.add_argument("--frames", default=DEFAULT_FRAMES,
-                   help="folder written by tools/convert.py, for the reference focus")
+                   help="folder written by tools/convert.py (only its index.txt is read)")
+    p.add_argument("--reference", default=str(DEFAULT_REFERENCE),
+                   help="reference focus table (default: the repository's "
+                        "results/reference-focus.csv, from task 19)")
     p.add_argument("--out", default=str(DEFAULT_OUT), help="output folder (default build/analysis)")
     a = p.parse_args(argv)
     try:
-        conditions, claims = run(a.results, a.out, a.frames)
+        conditions, claims = run(a.results, a.out, a.frames, reference=a.reference)
     except AnalysisError as e:
         print(f"analyse.py: STOPPED: {e}", file=sys.stderr)
         return 1

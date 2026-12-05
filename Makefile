@@ -15,10 +15,13 @@
 #                       results/m1-metrics.csv (all but the git_commit line); writes nothing
 #                       outside build/, so the Reviewer can run it
 #   make analysis       tables, plots and claim lines for measurements 2 to 5 from the stamped
-#                       CSVs under RESULTS (default: results), into build/analysis/; reads the
-#                       frames in FRAMES for the reference focus; writes nothing under results/
+#                       CSVs under RESULTS (default: results), into build/analysis/; reads
+#                       FRAMES/index.txt and the reference focus table REFERENCE (default:
+#                       results/reference-focus.csv, from task 19; if missing, peak and final
+#                       focus errors are skipped); writes nothing under results/
 #   make analysis-test  the same on made-up TEST DATA that tools/test_analyse.py writes into
-#                       build/analysis-test/ (CSVs and frames), into build/analysis/
+#                       build/analysis-test/ (CSVs, index.txt, reference table), into
+#                       build/analysis/
 #
 # QNX (settings for the guest are all in qnx/config.sh):
 #   make qnx            cross-compile every program under src/ and bench/, and the QNX test
@@ -117,15 +120,19 @@ m1-check: $(BUILD)/tests/test_focus
 
 # Measurements 2 to 5: tools/analyse.py checks every CSV with tools/check_results.py first and
 # writes nothing if any fails.
+REFERENCE ?= results/reference-focus.csv
+
 analysis:
-	python3 tools/analyse.py --results $(RESULTS) --frames $(FRAMES) --out $(BUILD)/analysis
+	python3 tools/analyse.py --results $(RESULTS) --frames $(FRAMES) --reference $(REFERENCE) \
+	    --out $(BUILD)/analysis
 
 # The same on made-up test CSVs and frames (labelled TEST DATA, not a measurement), written fresh.
 analysis-test:
 	@rm -rf $(BUILD)/analysis-test
 	python3 tools/test_analyse.py --write $(BUILD)/analysis-test
 	python3 tools/analyse.py --results $(BUILD)/analysis-test/results \
-	    --frames $(BUILD)/analysis-test/frames --out $(BUILD)/analysis
+	    --frames $(BUILD)/analysis-test/frames \
+	    --reference $(BUILD)/analysis-test/reference-focus.csv --out $(BUILD)/analysis
 
 # ---- QNX side ----------------------------------------------------------------------------
 # qnx/qcc.sh runs the SDP's qcc with the SDP environment loaded. qcc is documented in the SDP
