@@ -65,7 +65,14 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 .PHONY: qnx qnx-test image guest-start guest-stop guest run-info
 .PHONY: bench bench-checks bench-summary bench-rerun
 
-all: $(LIB_OBJ) $(TEST_BIN)
+all: $(LIB_OBJ) $(TEST_BIN) $(BUILD)/libfocus.so
+
+# The focus library as a shared library, so the host Python tools (measurement 6,
+# tools/focuslib.py) call the real C metrics through ctypes instead of rewriting them.
+# -fPIC: position-independent code, which a shared library needs; -shared: make a .so.
+$(BUILD)/libfocus.so: lib/focus/focus.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fPIC -shared $< -o $@ $(LDLIBS)
 
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -133,6 +140,36 @@ analysis-test:
 	python3 tools/analyse.py --results $(BUILD)/analysis-test/results \
 	    --frames $(BUILD)/analysis-test/frames \
 	    --reference $(BUILD)/analysis-test/reference-focus.csv --out $(BUILD)/analysis-test/out
+
+# ---- Measurement 6, offline half (task 19; host only) -------------------------------------
+# m6-sheets   blind sheets for the owner's by-eye picks and the picks template, into build/m6/
+# m6-offline  the five-metric test into build/m6/ (needs docs/notes/by-eye-picks.csv)
+# m6-results  the same into results/ (clean worktree, picks file committed; nothing written
+#             there if any check fails)
+# m6-check    rerun into build/m6/ and compare with the committed results, leaving out the
+#             git_commit line and the host-timing lines (marked "[host timing, not QNX]")
+M6_FILES := m6-offline.csv m6-offline.md m6-rule.md m6-guard.csv m6-fit.csv reference-focus.csv
+.PHONY: m6-sheets m6-offline m6-results m6-check
+
+m6-sheets:
+	python3 tools/m6_sheet.py --frames $(FRAMES) --out $(BUILD)/m6
+
+m6-offline: $(BUILD)/libfocus.so
+	@mkdir -p $(BUILD)/m6 && cd $(BUILD)/m6 && rm -f $(M6_FILES)
+	python3 tools/m6_offline.py --frames $(FRAMES) --out $(BUILD)/m6
+
+m6-results: $(BUILD)/libfocus.so
+	python3 tools/m6_offline.py --frames $(FRAMES) --out results --results
+
+m6-check: m6-offline
+	@set -e; bad=0; for f in $(M6_FILES); do \
+	    if [ ! -f results/$$f ]; then echo "m6-check: results/$$f is missing"; bad=1; continue; fi; \
+	    grep -v -e 'git_commit:' -e '\[host timing, not QNX\]' results/$$f > $(BUILD)/m6/committed-$$f.txt; \
+	    grep -v -e 'git_commit:' -e '\[host timing, not QNX\]' $(BUILD)/m6/$$f > $(BUILD)/m6/rerun-$$f.txt; \
+	    if diff -u $(BUILD)/m6/committed-$$f.txt $(BUILD)/m6/rerun-$$f.txt > $(BUILD)/m6/diff-$$f.txt; then \
+	        echo "m6-check: $$f matches ($$(wc -l < $(BUILD)/m6/rerun-$$f.txt) lines compared)"; \
+	    else echo "m6-check: $$f DIFFERS; first differences:"; head -n 20 $(BUILD)/m6/diff-$$f.txt; bad=1; fi; \
+	done; exit $$bad
 
 # ---- QNX side ----------------------------------------------------------------------------
 # qnx/qcc.sh runs the SDP's qcc with the SDP environment loaded. qcc is documented in the SDP
