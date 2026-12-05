@@ -1,0 +1,98 @@
+# stamp: 1
+# format: bench-checks (text)
+# writer: bench/checks/run.sh
+# git_commit: e4e9313823cc06b15326dc19e4e0298ec754e248
+# qemu_version: QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+# qemu_args: qemu-system-x86_64 -name clearsweep -smp 2 -enable-kvm -cpu host -m 2048M -drive file=~/clearsweep-qnx/image/output/disk-qemu.vmdk,if=ide,id=drv0 -netdev user,id=net0,hostfwd=tcp:127.0.0.1:10022-:22 -device virtio-net-pci,netdev=net0,mac=52:54:00:ca:fa:d2 -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 -kernel ~/clearsweep-qnx/image/output/ifs.bin -display none -monitor none -serial file:~/clearsweep-qnx/serial.log -pidfile ~/clearsweep-qnx/qemu.pid -daemonize
+# host_cpu: 11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz
+# kvm: on
+# vcpus: 2
+# guest_ram_mb: 2048
+# checks: 7
+
+== check_fixed_priority (exit code 0)
+CHECK fixed_priority: _NTO_CHF_FIXED_PRIORITY turns inheritance off on camd's channel, and keeps focusd at 50 on its own channel
+camd's case (server 10, client 50):
+  server base 10, client 50, channel default (inheritance on): server ran at 50 while serving (10 before receiving, 50 after replying)
+  server base 10, client 50, channel _NTO_CHF_FIXED_PRIORITY : server ran at 10 while serving (10 before receiving, 10 after replying)
+focusd's case (server 50, clients 30 and 15):
+  server base 50, client 30, channel default (inheritance on): server ran at 30 while serving (50 before receiving, 30 after replying)
+  server base 50, client 30, channel _NTO_CHF_FIXED_PRIORITY : server ran at 50 while serving (50 before receiving, 50 after replying)
+  server base 50, client 15, channel default (inheritance on): server ran at 15 while serving (50 before receiving, 15 after replying)
+  server base 50, client 15, channel _NTO_CHF_FIXED_PRIORITY : server ran at 50 while serving (50 before receiving, 50 after replying)
+RESULT: as the plan expects
+
+== check_runmask (exit code 0)
+CHECK runmask: ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET) pins a thread to core 0
+  CPUs: 2
+  runmask at start: 0x3
+  pinned to 0x1: call returned the previous mask 0x3; mask read back 0x1
+  pinned, 300 samples of the CPU it last ran on: CPU 0 300 times; CPU 1 0 times;
+  all cores allowed (0x3):
+  unpinned, 300 samples: CPU 0 110 times; CPU 1 190 times;
+  mask 0x4 (a core that does not exist): EINVAL
+RESULT: as the plan expects
+
+== check_priority_range (exit code 0)
+CHECK priority_range: the priorities a non-root process may use
+  as root: getuid() = 0, SCHED_FIFO range 1-253
+  as user 1000 (not root): getuid() = 1000, sched_get_priority_max(SCHED_FIFO) = 63
+  allowed SCHED_FIFO priorities: 1-63
+  first refused priority: 64 (EPERM)
+  plan priority 10 (staged, camd): allowed for a non-root process
+  plan priority 15 (httpd): allowed for a non-root process
+  plan priority 20 (inspectd): allowed for a non-root process
+  plan priority 30 (scand): allowed for a non-root process
+  plan priority 50 (focusd): allowed for a non-root process
+  plan priority 60 (superd): allowed for a non-root process
+  every plan priority allowed without root: yes
+RESULT: observed (the plan leaves this to be checked; nothing to compare)
+
+== check_unblock (exit code 0)
+CHECK unblock: TimerTimeout() on a channel with _NTO_CHF_UNBLOCK, for a SEND-blocked and a REPLY-blocked client
+  server takes 300 ms per request; deadlines 100 ms; B sends 50 ms after A
+  channel with _NTO_CHF_UNBLOCK (as a resource manager's):
+        0.6 ms  server received client A's message
+      301.7 ms  server replied to client A: MsgReply() succeeded
+      301.7 ms  server received a pulse, code -32 (_PULSE_CODE_UNBLOCK)
+    client A: sent at 0.6 ms, MsgSend() returned at 301.7 ms (301.1 ms after sending): OK (replied)
+    client B: sent at 50.6 ms, MsgSend() returned at 151.6 ms (101.0 ms after sending): ETIMEDOUT
+  => REPLY-blocked client A: OK after 301.1 ms; SEND-blocked client B: ETIMEDOUT after 101.0 ms; server saw the unblock pulse after its reply to A
+  channel without _NTO_CHF_UNBLOCK (contrast):
+        1.0 ms  server received client A's message
+      302.0 ms  server replied to client A: MsgReply() ESRCH
+    client A: sent at 1.0 ms, MsgSend() returned at 102.0 ms (101.0 ms after sending): ETIMEDOUT
+    client B: sent at 51.0 ms, MsgSend() returned at 152.0 ms (101.0 ms after sending): ETIMEDOUT
+  => REPLY-blocked client A: ETIMEDOUT after 101.0 ms; SEND-blocked client B: ETIMEDOUT after 101.0 ms; server's reply to A: failed
+RESULT: as the plan expects
+
+== check_open_timeout (exit code 0)
+CHECK open_timeout: a TimerTimeout() set just before open() covers open()'s message (deadline 500 ms; the server answers after 2000 ms)
+  A. open(), server not receiving yet (SEND-blocked): returned after 2000.7 ms: opened
+  B. open(), server holds the open message (REPLY-blocked): returned after 2000.2 ms: opened
+  C. devctl(), server busy with another client (SEND-blocked): returned after 501.0 ms: ETIMEDOUT
+  => the deadline before open() did NOT cover open()'s message
+RESULT: DIFFERS from the plan: case A: open() was not freed with ETIMEDOUT at the deadline
+
+== check_server_death (exit code 0)
+CHECK server_death: the error codes a client gets when its server dies
+  before the kill: thread X is REPLY-blocked, thread Y is SEND-blocked
+  server killed (SIGKILL):
+    X (was REPLY-blocked): devctl() returned ESRCH (3), 0.05 ms after the kill
+    Y (was SEND-blocked):  devctl() returned ESRCH (3), 0.03 ms after the kill
+  afterwards, devctl() on the same file descriptor: EBADF (9)
+  close() of it: EBADF
+  open("/dev/cs-check-death") again, no server running: ENOENT
+  => server-gone codes: REPLY-blocked ESRCH, SEND-blocked ESRCH, later calls on the old file descriptor EBADF
+RESULT: as the plan expects
+
+== check_shm_survives (exit code 0)
+CHECK shm_survives: a named shared memory object survives the crash of a process that mapped it
+  case 1: this process created /cs-check-shm (1048576 bytes) and filled it
+  child: mapped /cs-check-shm read-only, 0 bytes differ; now calling abort()
+  case 1: child died of SIGABRT; then, with no process mapping it, /cs-check-shm opened by name: every byte intact
+  child: created and filled /cs-check-shm2 (ok); now calling abort() while it is mapped
+  case 2: child died of SIGABRT; /cs-check-shm2 opened by name: every byte intact
+RESULT: as the plan expects
+
+# summary: 7 checks run; 5 as the plan expects, 1 differ from the plan, 1 observed only
