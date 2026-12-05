@@ -11,7 +11,8 @@
 #      every process to end (SIGTERM, then SIGKILL if it does not), -b = do not reboot,
 #      -q = quiet. QEMU itself keeps running after this, so:
 #   3. Ask QEMU to exit (SIGTERM), and kill it (SIGKILL) only if it has not exited after 10 s.
-# If SSH does not answer (the guest hung), steps 1 and 2 are skipped and a warning is printed.
+# Steps 1 and 2 each get at most 30 s (timeout 30), so QEMU is stopped in step 3 even if the
+# guest hangs. If SSH does not answer, steps 1 and 2 are skipped and a warning is printed.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
@@ -23,14 +24,14 @@ if ! pid=$(guest_pid); then
     exit 0
 fi
 
-if guest_ssh sync; then
+if guest_ssh_within 30 sync; then
     sleep 5
     # The guest closes the SSH connection while shutting down, so SSH's exit code is ignored.
-    guest_ssh 'shutdown -b -q' >/dev/null 2>&1 || true
+    guest_ssh_within 30 'shutdown -b -q' >/dev/null 2>&1 || true
     # Give the processes time to end (shutdown's own SIGTERM-to-SIGKILL wait).
     sleep 5
 else
-    echo "warning: SSH did not answer, so the guest could not sync; data written in the last seconds may be lost" >&2
+    echo "warning: SSH did not answer (it is given at most 30 s), so the guest could not sync; data written in the last seconds may be lost" >&2
 fi
 
 kill -TERM "$pid" 2>/dev/null || true

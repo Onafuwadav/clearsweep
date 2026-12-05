@@ -19,7 +19,8 @@
 #   make qnx            cross-compile every program under src/ and bench/, and the QNX test
 #                       programs in tests/qnx/, with qcc into build/qnx/
 #   make qnx-test       build, copy the test programs into the guest and run them there
-#   make image          build the guest disk image in ~/clearsweep-qnx/ (replaces /data)
+#   make image          build the guest disk image in ~/clearsweep-qnx/; refuses if it exists
+#                       (rebuilding wipes /data) unless FORCE=1: make image FORCE=1
 #   make guest-start    start the guest in the background; make guest-stop stops it
 #   make guest CMD='<command>'   run one command in the guest; prints output and exit code
 #   make run-info       write build/qnx/run-info.txt from the running guest (clean worktree,
@@ -155,8 +156,9 @@ $(QBUILD)/bin/%: $$(patsubst %.c,$(QBUILD)/%.o,$$(wildcard src/$$*/*.c)) $(Q_LIB
 qnx-test: qnx
 	qnx/qnx-test.sh $(QNX_TEST_PROGS)
 
+# Refuses if the guest disk already exists (rebuilding wipes /data); FORCE=1 rebuilds anyway.
 image:
-	qnx/build-image.sh
+	FORCE='$(FORCE)' qnx/build-image.sh
 
 guest-start:
 	qnx/start-guest.sh

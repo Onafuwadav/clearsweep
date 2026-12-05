@@ -57,7 +57,8 @@ plain words, in code comments and in what you write to him.
 
 - Settings (SDP path `~/qnx800`, guest folder `~/clearsweep-qnx/`, RAM, vCPUs, KVM, SSH port)
   are all in `qnx/config.sh`. The scripts in `qnx/` load the SDP environment themselves.
-- `make image` builds the guest disk with the SDP's `mkqnximage` (rebuilding wipes `/data`).
+- `make image` builds the guest disk with the SDP's `mkqnximage`. If the disk exists it refuses,
+  because rebuilding wipes `/data`; `make image FORCE=1` rebuilds anyway.
 - `make guest-start` starts it headless (KVM if `/dev/kvm` is usable; serial console in
   `~/clearsweep-qnx/serial.log`); `make guest-stop` syncs and stops it.
 - `make qnx` cross-compiles `src/`, `bench/` and `tests/qnx/` with `qcc` into `build/qnx/`;

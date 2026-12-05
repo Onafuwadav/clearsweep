@@ -29,7 +29,7 @@ qemu_version=$("/proc/$pid/exe" --version | head -n 1)
 # QEMU's arguments, one per array entry (/proc/<pid>/cmdline separates them with NUL bytes).
 mapfile -d '' qargs < "/proc/$pid/cmdline"
 qemu_args="${qargs[*]}"
-qemu_args=${qemu_args//$HOME/\~}
+qemu_args=${qemu_args//"$HOME"/\~}
 
 kvm=off
 vcpus=
