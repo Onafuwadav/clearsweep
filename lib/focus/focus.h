@@ -4,9 +4,12 @@
  *
  * It turns a list of (z, frame) pairs into a focus answer, in three parts:
  *
- *   1. Sharpness metrics: one number per frame, higher = sharper. Five are here. The focus loop
- *      uses Brenner (plan, "Measurements": Brenner for the whole submission); the other four are
- *      for the metric comparison (measurements 1 and 6).
+ *   1. Sharpness metrics: one number per frame, higher = sharper. Four are here: Brenner,
+ *      Tenengrad, OpenFlexure's Laplacian and normalised variance (docs/notes/decisions.md, "The
+ *      focus metrics"). The focus loop uses Brenner (plan, "Measurements": Brenner for the whole
+ *      submission); the other three are for the metric comparison (measurements 1 and 6). JPEG
+ *      size, the fifth metric in measurement 6, is computed on the host and is not in this
+ *      library.
  *   2. The dark-frame guard: rejects a frame that is too dark to score (a blank or near-black
  *      frame can fool a metric; plan, "Other faults").
  *   3. The peak fit: a least-squares parabola through the sweep's good frames, giving the peak z
@@ -29,12 +32,17 @@
 /*
  * The most pixels (w * h) an image may have. Above it every metric and the guard return
  * FOCUS_EINVAL, because the 64-bit whole-number sums in focus.c are only shown to fit up to
- * here. 2^21 = 2,097,152 pixels, about 4 frames' worth (a frame is 519,168). The tightest sum is
- * the variance of the Laplacian's: with M <= 2^21 Laplacian values, each at most 1020 in size,
- *   (sum L)^2   <= (1020 * 2^21)^2       = about 4.6e18, below 2^63 - 1 (about 9.2e18), and
- *   M * sum L^2 <= 2^21 * 1020^2 * 2^21  = about 4.6e18, below 2^64 - 1 (about 1.8e19).
- * The other sums are further inside their limits (focus.c notes each one). Twice this limit
- * would already break the first line, so it is not raised without redoing these bounds.
+ * here. 2^21 = 2,097,152 pixels, about 4 frames' worth (a frame is 519,168). With N <= 2^21
+ * pixels, the largest whole-number sum of each user (focus.c notes each one) is:
+ *   normalised variance: N * S2  <= 2^21 * 2^21 * 255^2  = about 2.9e17, and
+ *                        S1^2    <= (255 * 2^21)^2       = about 2.9e17;
+ *   Tenengrad:           sum     <= 2 * 1020^2 * 2^21    = about 4.4e12;
+ *   Laplacian:           sum L^2 <= 1020^2 * 2^21        = about 2.2e12;
+ *   Brenner:             sum     <= 255^2 * 2^21         = about 1.4e11;
+ *   the guard:           sum     <= 255 * 2^21           = about 5.3e8.
+ * The tightest is normalised variance's, about 64 times below 2^64 - 1 (about 1.8e19). Its bound
+ * grows with N^2, so it would reach 2^64 near N = 2^32 / 255, about 2^24 pixels; the limit is
+ * kept at 2^21 (task 16), well inside that. It is not raised without redoing these bounds.
  */
 #define FOCUS_MAX_PIXELS (UINT64_C(1) << 21)
 
@@ -47,13 +55,12 @@
 #define FOCUS_EINVAL (-1) /* NULL pointer, image too small or over FOCUS_MAX_PIXELS, n out of
                              range, a bad parameter */
 
-/* The five metrics. */
+/* The four metrics in this library (JPEG size, measurement 6's fifth, is host-only). */
 enum focus_metric {
     FOCUS_BRENNER = 0,
     FOCUS_TENENGRAD,
-    FOCUS_VARLAP,      /* variance of the Laplacian */
+    FOCUS_LAPLACIAN,   /* OpenFlexure's Laplacian: squared and averaged, no mean subtracted */
     FOCUS_NORMVAR,     /* normalised variance */
-    FOCUS_VOLLATH4,    /* Vollath F4 */
     FOCUS_N_METRICS
 };
 
@@ -119,15 +126,14 @@ int focus_params_check(const struct focus_params *p);
  */
 int focus_brenner(const uint8_t *img, int w, int h, double *out);    /* needs w >= 3, h >= 1 */
 int focus_tenengrad(const uint8_t *img, int w, int h, double *out);  /* needs w >= 3, h >= 3 */
-int focus_varlap(const uint8_t *img, int w, int h, double *out);     /* needs w >= 3, h >= 3 */
+int focus_laplacian(const uint8_t *img, int w, int h, double *out);  /* needs w >= 3, h >= 3 */
 int focus_normvar(const uint8_t *img, int w, int h, double *out);    /* needs w >= 1, h >= 1 */
-int focus_vollath4(const uint8_t *img, int w, int h, double *out);   /* needs w >= 3, h >= 1 */
 
 /* The metric chosen by m, or FOCUS_EINVAL for an unknown m. */
 int focus_score(enum focus_metric m, const uint8_t *img, int w, int h, double *out);
 
-/* The metric's short name, used in CSVs ("brenner", "tenengrad", "varlap", "normvar",
- * "vollath4"), or NULL for an unknown m. */
+/* The metric's short name, used in CSVs ("brenner", "tenengrad", "laplacian", "normvar"), or
+ * NULL for an unknown m. */
 const char *focus_metric_name(enum focus_metric m);
 
 /* What the guard measured on one frame. */
