@@ -43,3 +43,17 @@ plain words, in code comments and in what you write to him.
 - Keep `make test` passing after every commit.
 - The Reviewer may only run `make` targets and a few listed commands, so every tool or test it
   needs to run gets a make target.
+
+### On QNX (QEMU guest)
+
+- Settings (SDP path `~/qnx800`, guest folder `~/clearsweep-qnx/`, RAM, vCPUs, KVM, SSH port)
+  are all in `qnx/config.sh`. The scripts in `qnx/` load the SDP environment themselves.
+- `make image` builds the guest disk with the SDP's `mkqnximage` (rebuilding wipes `/data`).
+- `make guest-start` starts it headless (KVM if `/dev/kvm` is usable; serial console in
+  `~/clearsweep-qnx/serial.log`); `make guest-stop` syncs and stops it.
+- `make qnx` cross-compiles `src/`, `bench/` and `tests/qnx/` with `qcc` into `build/qnx/`;
+  `make qnx-test` copies the QNX test programs into the guest and runs them.
+- `make guest CMD='<command>'` runs one command in the guest and prints its exit code;
+  `qnx/deploy.sh <files…>` copies files to `/data/clearsweep/` (persistent across reboots).
+- `make run-info` writes `build/qnx/run-info.txt` (clean worktree, after `make qnx`).
+- Only one caller uses the guest at a time: every guest script waits for one lock file.
