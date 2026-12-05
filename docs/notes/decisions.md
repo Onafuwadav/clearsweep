@@ -99,6 +99,9 @@ file; only the owner changes it.
   the evidence that inheritance happened is in the results files, not only in a console log.
   Approved change to `docs/results-format.md` and `lib/stamp`; `results/bench/` is rerun. (m09
   review)
+- **A claim needs exactly 3 repeats per condition (5 runs per fault kind for measurement 5).**
+  Fewer or more is refused, so no subset can be picked after the fact. Two files with the same
+  config and seed (a rerun) are refused and named, not counted twice. (m17)
 
 ## Open
 - None.
