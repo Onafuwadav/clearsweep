@@ -67,7 +67,9 @@ static void test_defaults(void)
     struct motion_params p;
     motion_params_default(&p);
     CHECK(near(p.backlash_um, 6.9));   /* the plan's value, from the OpenFlexure paper */
-    CHECK(near(p.step_um, 0.05));      /* the plan's assumed step */
+    CHECK(near(p.step_um, 0.05));      /* confirmed step (decisions.md) */
+    CHECK(near(p.speed_um_s, 10.0));   /* decisions.md: one sweep speed, 10 um/s */
+    CHECK(near(p.accel_um_s2, 100.0)); /* decisions.md: claims are made at 100 um/s^2 */
     CHECK(p.cmd_delay_ns == 0);        /* the plan: zero for debugging */
     CHECK(p.drift_seed == 0);          /* default: fixed drift rate */
 }
@@ -362,6 +364,23 @@ static void test_seeded_drift(void)
     /* And it is the drawn rate times 10 s, with no moves. */
     CHECK(near(true_z(&a, 10 * S), 10.0 * motion_drift_rate(&p)));
 
+    /*
+     * Pinned rate (m04 review): seed 1234567, drift_um_s 0.01. Worked by hand from the mapping
+     * in motion_drift_rate():
+     *   x = first splitmix64 output = 6457827717110365317 (checked above)
+     *   x >> 11 = 6457827717110365317 / 2048, rounded down = 3153236189995295
+     *   u = 3153236189995295 / 2^53 = 3153236189995295 / 9007199254740992 = 0.3500795420...
+     *   rate = 0.01 * (2u - 1) = 0.01 * (0.7001590840 - 1) = 0.01 * -0.2998409160
+     *        = -0.0029984092 um/s (to 10 decimals; worked with exact fractions:
+     *          -0.00299840915957...)
+     * So with no moves, true z at 10 s = 10 * rate = -0.029984092 um.
+     */
+    p.drift_seed = 1234567;
+    CHECK(fabs(motion_drift_rate(&p) - (-0.0029984092)) < 1e-9);
+    struct motion_stage pinned;
+    CHECK(motion_stage_init(&pinned, &p, 0, 0.0) == MOTION_OK);
+    CHECK(fabs(true_z(&pinned, 10 * S) - (-0.029984092)) < 1e-8);
+
     /* Two different seeds give different rates. */
     struct motion_params q = p;
     p.drift_seed = 1;
@@ -382,6 +401,91 @@ static void test_seeded_drift(void)
     }
     CHECK(in_range);
     CHECK(neg && pos);
+}
+
+/*
+ * No ramp (accel 0, the firmware default): full speed from the first step.
+ * Plan 0 -> 10 um at 10 um/s, commanded at t0 = 1 s: no speeding up, the whole move is cruise,
+ * 10 / 10 = 1.0 s, so it ends at 2 s, and z rises in a straight line, 10 um per second:
+ *   1.25 s: 0.25 * 10 = 2.5;  1.5 s: 5.0;  1.999 s: 9.99;  2 s: 10.0.
+ * Downward 10 -> 4 at 10 um/s from 0: 6 / 10 = 0.6 s; at 0.3 s, 10 - 3 = 7.0.
+ * A one-step move, 0 -> 0.05 at 10 um/s: 0.05 / 10 = 0.005 s = 5 ms. With a ramp at 100 um/s^2
+ * it is a triangle instead: half the distance (0.025) speeding up, a*t^2/2 = 0.025, so
+ * t = sqrt(0.05 / 100) = sqrt(0.0005) = 0.0223607 s, twice that = 0.0447214 s = 44721360 ns.
+ */
+static void test_no_ramp_plan(void)
+{
+    struct motion_move m;
+    CHECK(motion_move_plan(&m, 1 * S, 0.0, 10.0, 10.0, 0.0) == MOTION_OK);
+    CHECK(near(m.t_ramp_s, 0.0));
+    CHECK(near(m.t_cruise_s, 1.0));
+    CHECK(near(m.v_peak_um_s, 10.0));
+    CHECK(m.duration_ns == 1 * S);
+    CHECK(m.t_end_ns == 2 * S);
+    CHECK(near(motion_move_z_at(&m, 1 * S), 0.0));
+    CHECK(near(motion_move_z_at(&m, 1250 * MS), 2.5));
+    CHECK(near(motion_move_z_at(&m, 1500 * MS), 5.0));
+    CHECK(near(motion_move_z_at(&m, 1999 * MS), 9.99));
+    CHECK(near(motion_move_z_at(&m, 2 * S), 10.0));
+
+    CHECK(motion_move_plan(&m, 0, 10.0, 4.0, 10.0, 0.0) == MOTION_OK);
+    CHECK(m.duration_ns == 600 * MS);
+    CHECK(near(motion_move_z_at(&m, 300 * MS), 7.0));
+
+    CHECK(motion_move_plan(&m, 0, 0.0, 0.05, 10.0, 0.0) == MOTION_OK);
+    CHECK(m.duration_ns == 5 * MS);
+    CHECK(motion_move_plan(&m, 0, 0.0, 0.05, 10.0, 100.0) == MOTION_OK);
+    CHECK(m.duration_ns == 44721360);   /* 2 * sqrt(0.0005) s = 0.04472135955 s */
+
+    /* Zero-length move with no ramp: ends at once. */
+    CHECK(motion_move_plan(&m, 5 * S, 3.0, 3.0, 10.0, 0.0) == MOTION_OK);
+    CHECK(m.duration_ns == 0);
+
+    /* Negative acceleration is still refused. */
+    CHECK(motion_move_plan(&m, 0, 0.0, 10.0, 10.0, -1.0) == MOTION_EINVAL);
+}
+
+/*
+ * No ramp on the stage, with backlash 6.9 um: take-up down, then sweep up.
+ * Set up at 10 at t = 0 (last approach upward, so true = commanded = 10).
+ * At 0 s, down to 2: 8 um at 10 um/s = 0.8 s, ends at 0.8 s.
+ *   Going down, true z = min(10, commanded + 6.9). Commanded at t: 10 - 10t.
+ *   0.5 s: commanded 5.0, 5.0 + 6.9 = 11.9 > 10, so true stays 10.0 (in the gap).
+ *   0.7 s: commanded 3.0, 3.0 + 6.9 = 9.9, true 9.9.
+ *   0.8 s: commanded 2.0, true 8.9.
+ * At 1 s, up to 12: 10 um at 10 um/s = 1.0 s, ends at 2 s. Commanded at t: 2 + 10(t - 1).
+ *   Going up, true z = max(8.9, commanded).
+ *   1.5 s: commanded 7.0 < 8.9, true 8.9.   1.8 s: commanded 10.0, true 10.0.
+ *   2.0 s: true 12.0. Reported z at 1.5 s: 7.0 is a whole number of 0.05 um steps, 7.0.
+ * The same with a 50 ms command delay: true z at t is the value above at t - 0.05 s:
+ *   1.85 s -> as at 1.8 s, 10.0;   0.75 s -> as at 0.7 s, 9.9.
+ */
+static void test_no_ramp_stage(void)
+{
+    struct motion_params p = test_params();
+    p.accel_um_s2 = 0.0;
+    struct motion_stage s;
+    CHECK(motion_stage_init(&s, &p, 0, 10.0) == MOTION_OK);
+    CHECK(move_to(&s, 0, 2.0) == MOTION_OK);
+    CHECK(motion_stage_last_move(&s)->t_end_ns == 800 * MS);
+    CHECK(near(true_z(&s, 500 * MS), 10.0));
+    CHECK(near(true_z(&s, 700 * MS), 9.9));
+    CHECK(near(true_z(&s, 800 * MS), 8.9));
+    CHECK(move_to(&s, 1 * S, 12.0) == MOTION_OK);
+    CHECK(motion_stage_last_move(&s)->t_end_ns == 2 * S);
+    CHECK(near(true_z(&s, 1500 * MS), 8.9));
+    CHECK(near(cmd_z(&s, 1500 * MS), 7.0));
+    CHECK(near(rep_z(&s, 1500 * MS), 7.0));
+    CHECK(near(true_z(&s, 1800 * MS), 10.0));
+    CHECK(near(true_z(&s, 2 * S), 12.0));
+
+    p.cmd_delay_ns = 50 * MS;
+    CHECK(motion_stage_init(&s, &p, 0, 10.0) == MOTION_OK);
+    CHECK(move_to(&s, 0, 2.0) == MOTION_OK);
+    CHECK(near(true_z(&s, 750 * MS), 9.9));
+    CHECK(move_to(&s, 1 * S, 12.0) == MOTION_OK);
+    CHECK(near(true_z(&s, 1850 * MS), 10.0));
+    CHECK(near(cmd_z(&s, 1800 * MS), 10.0));   /* the plan is not delayed */
 }
 
 /* A new command before the last move's planned end is refused. 0 -> 10 at 0 ends at 1.1 s. */
@@ -469,6 +573,8 @@ int main(void)
     test_command_delay();
     test_drift();
     test_seeded_drift();
+    test_no_ramp_plan();
+    test_no_ramp_stage();
     test_busy();
     test_overflow_and_invalid();
     test_history();
