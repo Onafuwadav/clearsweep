@@ -13,6 +13,9 @@
  * is that every metric's peak is within 1 frame of the best on every sweep. Sweeps 1, 3, 5, ...
  * (half of them) show each plane in 1 or 2 frames, as a sweep across a blood tile does, so the
  * fit is tested on frames that score exactly the same; none of them may be called EDGE.
+ * This is done twice: the "tuning" group (the 20 sweeps fit_fraction was chosen on) and the
+ * "held_out" group (20 sweeps from other seeds, never used to choose a parameter), with the
+ * same checks on both. See m1_groups below.
  *
  * Usage:
  *   test_focus                                  run every check (what `make test` does)
@@ -499,7 +502,8 @@ static void test_fit_low_signal(void)
 
 #define W FOCUS_FRAME_W
 #define H FOCUS_FRAME_H
-#define N_SWEEPS 20
+#define N_SWEEPS 20      /* per group */
+#define N_GROUPS 2
 #define MAX_PLANES 17
 #define MAX_SWEEP_FRAMES 40
 #define MAX_RADIUS 40
@@ -521,9 +525,9 @@ static double rnd01(void)
 
 /* The synthetic sharp pattern: a bright, finely speckled background (190 +- 12) with 350 dark
  * round "cells" (radius 5 to 16 pixels, grey 80 to 150) each with a darker 2-pixel rim. */
-static void make_sharp(float *img)
+static void make_sharp(float *img, uint32_t seed)
 {
-    rng = 12345u;
+    rng = seed;
     for (int i = 0; i < W * H; i++)
         img[i] = (float)(190.0 + (rnd01() - 0.5) * 24.0);
     for (int k = 0; k < 350; k++) {
@@ -583,18 +587,43 @@ static void plane_image(const float *in_focus, uint8_t *out, int r, float *a, fl
     }
 }
 
+/*
+ * The two groups of 20 sweeps. Each group has its own seeds: one for its sharp pattern, and
+ * bases for each sweep's shape and each plane's noise.
+ *   tuning:   the first 20 sweeps. fit_fraction's default (0.75) was chosen on these, by
+ *             trying 0.3 to 0.8 (agents/handoff/06.md).
+ *   held_out: 20 more sweeps made the same way but from other seeds (so a different pattern,
+ *             different sweep shapes and different noise). Added in m06 fix round 1 and never
+ *             used to choose any parameter. The same limits are checked on it; if it fails, the
+ *             failure is reported, not tuned away.
+ */
+struct m1_group {
+    const char *name;
+    uint32_t pattern_seed;   /* make_sharp() */
+    uint32_t shape_base;     /* sweep s's shape: shape_base + shape_mult * s */
+    uint32_t shape_mult;
+    uint32_t noise_base;     /* plane j's noise in sweep s: noise_base + 131 * s + j */
+};
+
+static const struct m1_group m1_groups[N_GROUPS] = {
+    {"tuning",   12345u,  1000u,    7919u,   50000u},
+    {"held_out", 424243u, 2000003u, 104729u, 900007u},
+};
+
 struct m1_row {
-    int sweep, repeated, n_frames, n_planes, best_plane;
+    int group, sweep, repeated, n_frames, n_planes, best_plane;
     double frame_step_um, best_plane_z_um;
     enum focus_metric metric;
     struct focus_result res;
     double frames_off;   /* NAN when the status is not OK */
 };
 
-static struct m1_row m1_rows[N_SWEEPS * FOCUS_N_METRICS];
+static struct m1_row m1_rows[N_GROUPS * N_SWEEPS * FOCUS_N_METRICS];
+static int m1_n_rows;
 
-static void measurement_1(void)
+static void measurement_1(int gi)
 {
+    const struct m1_group *grp = &m1_groups[gi];
     float *sharp = malloc(sizeof(float) * W * H);
     float *ta = malloc(sizeof(float) * W * H);
     float *tb = malloc(sizeof(float) * W * H);
@@ -607,7 +636,7 @@ static void measurement_1(void)
      * pattern blurred by radius IN_FOCUS_R (variance 2, about 1.4 pixels). A plane |d| planes
      * from the best is blurred further by radius k |d|, so its total blur variance is
      * 2 + k|d| (k|d| + 1). */
-    make_sharp(sharp);
+    make_sharp(sharp, grp->pattern_seed);
     blur_float(sharp, IN_FOCUS_R, ta);
 
     struct focus_params p;
@@ -616,7 +645,7 @@ static void measurement_1(void)
 
     for (int s = 0; s < N_SWEEPS; s++) {
         /* This sweep's shape, from its own seed. */
-        rng = 1000u + 7919u * (uint32_t)s;
+        rng = grp->shape_base + grp->shape_mult * (uint32_t)s;
         int n_planes = 9 + (int)(rnd() % 9);                  /* 9 .. 17 planes */
         int best = 2 + (int)(rnd() % (uint32_t)(n_planes - 4)); /* 2 .. n_planes-3 */
         int k_below = 1 + (int)(rnd() % 2);   /* blur radius grows 1 or 2 pixels per plane, */
@@ -666,7 +695,7 @@ static void measurement_1(void)
                     return;
                 plane_image(sharp, cache[r], r, ta, tb);
             }
-            rng = 50000u + 131u * (uint32_t)s + (uint32_t)plane[i];
+            rng = grp->noise_base + 131u * (uint32_t)s + (uint32_t)plane[i];
             for (int q = 0; q < W * H; q++) {
                 int v = cache[r][q] + (int)(rnd() % 5) - 2;
                 frame[q] = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
@@ -682,7 +711,8 @@ static void measurement_1(void)
         /* Fit with each metric; frames off = distance from the peak to the nearest frame that
          * shows the best plane, in frame steps. */
         for (int m = 0; m < FOCUS_N_METRICS; m++) {
-            struct m1_row *row = &m1_rows[n_rows++];
+            struct m1_row *row = &m1_rows[m1_n_rows + n_rows++];
+            row->group = gi;
             row->sweep = s;
             row->repeated = repeated;
             row->n_frames = n;
@@ -707,12 +737,13 @@ static void measurement_1(void)
             if (repeated)
                 CHECK(row->res.status != FOCUS_STATUS_EDGE);
             if (!(row->res.status == FOCUS_STATUS_OK && row->frames_off <= 1.0))
-                fprintf(stderr, "  sweep %d metric %s: status %s (%s), frames off %.3f\n", s,
-                        focus_metric_name(row->metric), focus_status_name(row->res.status),
+                fprintf(stderr, "  %s sweep %d metric %s: status %s (%s), frames off %.3f\n",
+                        grp->name, s, focus_metric_name(row->metric), focus_status_name(row->res.status),
                         focus_reason_name(row->res.reason), row->frames_off);
         }
     }
     CHECK(n_rows == N_SWEEPS * FOCUS_N_METRICS);
+    m1_n_rows += n_rows;
 
     for (int r = 0; r <= MAX_RADIUS; r++)
         free(cache[r]);
@@ -749,23 +780,30 @@ static int write_csv(const char *path, const char *commit)
     fprintf(f, "# ClearSweep measurement 1: focus metrics and peak fit on SYNTHETIC blur sweeps, "
                "written by tests/test_focus.c\n");
     fprintf(f, "# git_commit: %s\n", commit);
-    fprintf(f, "# data: synthetic; one synthetic sharp pattern (%d x %d, 8-bit grey); in focus it is "
+    fprintf(f, "# data: synthetic; per group one synthetic sharp pattern (%d x %d, 8-bit grey); in focus it is "
                "blurred by 3 box passes each way of radius %d; each plane is blurred further by "
                "radius 1 or 2 pixels per plane from the best plane; +-2 grey levels of fixed "
                "noise per plane; not microscope images\n", W, H, IN_FOCUS_R);
-    fprintf(f, "# sweeps: %d; even sweeps show each plane in 1 frame; odd sweeps show each plane "
-               "in 1 to 2 frames (repeated = 1); planes %.1f um apart\n", N_SWEEPS, PLANE_UM);
+    fprintf(f, "# groups: tuning and held_out, %d sweeps each, numbered 0 to %d in each; each "
+               "group has its own seeds for its pattern, sweep shapes and noise\n",
+            N_SWEEPS, N_SWEEPS - 1);
+    fprintf(f, "# tuning: fit_fraction %g was chosen on the tuning group (its first 20 sweeps) by "
+               "trying 0.3 to 0.8; held_out: never used to choose any parameter\n",
+            p.fit_fraction);
+    fprintf(f, "# sweeps: even sweeps show each plane in 1 frame; odd sweeps show each plane "
+               "in 1 to 2 frames (repeated = 1); planes %.1f um apart\n", PLANE_UM);
     fprintf(f, "# params: dark_mean_min %g, bright_level_min %d, bright_fraction %g, "
                "max_rejected_fraction %g, fit_fraction %g, min_rel_range %g\n",
             p.dark_mean_min, p.bright_level_min, p.bright_fraction, p.max_rejected_fraction,
             p.fit_fraction, p.min_rel_range);
     fprintf(f, "# frames_off: distance from the fitted peak z to the nearest frame showing the "
                "best plane, divided by the frame step; empty when the status is not ok\n");
-    fprintf(f, "sweep,data,repeated,n_frames,n_planes,best_plane,frame_step_um,best_plane_z_um,"
+    fprintf(f, "group,sweep,data,repeated,n_frames,n_planes,best_plane,frame_step_um,best_plane_z_um,"
                "metric,status,reason,n_fit,peak_z_um,frames_off\n");
-    for (int i = 0; i < N_SWEEPS * FOCUS_N_METRICS; i++) {
+    for (int i = 0; i < m1_n_rows; i++) {
         const struct m1_row *r = &m1_rows[i];
-        fprintf(f, "%d,synthetic,%d,%d,%d,%d,%.6f,%.6f,%s,%s,%s,%d,", r->sweep, r->repeated,
+        fprintf(f, "%s,%d,synthetic,%d,%d,%d,%d,%.6f,%.6f,%s,%s,%s,%d,", m1_groups[r->group].name,
+                r->sweep, r->repeated,
                 r->n_frames, r->n_planes, r->best_plane, r->frame_step_um, r->best_plane_z_um,
                 focus_metric_name(r->metric), focus_status_name(r->res.status),
                 focus_reason_name(r->res.reason), r->res.n_fit);
@@ -814,7 +852,9 @@ int main(int argc, char **argv)
     test_fit_tied_copies();
     test_fit_edge();
     test_fit_low_signal();
-    measurement_1();
+    for (int gi = 0; gi < N_GROUPS; gi++)
+        measurement_1(gi);
+    CHECK(m1_n_rows == N_GROUPS * N_SWEEPS * FOCUS_N_METRICS);
 
     if (csv != NULL) {
         if (write_csv(csv, commit) != 0) {
