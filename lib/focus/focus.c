@@ -9,8 +9,11 @@
  * room to spare (each is noted below).
  *
  * Sources. The formulas follow the comparison papers below; the original paper for each metric
- * is named next to it. The citations were written from memory and have not yet been checked
- * against the papers (the plan checks every citation before the README uses it).
+ * is named next to it. On 2026-12-05 every citation in this file (authors, title, where it was
+ * published, volume, pages, year) was checked against publisher and library index records; all
+ * matched. Not yet checked: that each formula here matches the papers' own text (the plan checks
+ * that before the README uses it). Two notes: some indexes date Krotkov's paper 1988, but the
+ * issue is October 1987; the issue number of Vollath's paper was not confirmed, so it is left out.
  *   [Sun04]   Y. Sun, S. Duthaler, B. J. Nelson, "Autofocusing in computer microscopy: selecting
  *             the optimal focus algorithm", Microscopy Research and Technique 65(3), 139-149,
  *             2004.
@@ -204,7 +207,7 @@ int focus_normvar(const uint8_t *img, int w, int h, double *out)
  *     F4 = sum over r, c = 0..w-2 of I(r,c) I(r,c+1)  -  sum over r, c = 0..w-3 of I(r,c) I(r,c+2)
  * Rows only (the horizontal direction), like Brenner here. The value can be negative.
  * Source: D. Vollath, "Automatic focusing by correlative methods", Journal of Microscopy
- * 147(3), 279-288, 1987; as in [Sun04].
+ * 147, 279-288, 1987; as in [Sun04].
  * Largest value: each sum <= 255^2 * 831 * 624, about 3.4e10, for a frame; 255^2 * 2^21, about
  * 1.4e11, for FOCUS_MAX_PIXELS.
  */
