@@ -166,6 +166,73 @@ static void test_metrics_errors(void)
     CHECK(strcmp(focus_reason_name(FOCUS_REASON_PEAK_OUTSIDE), "peak_outside") == 0);
 }
 
+/*
+ * The size limit, FOCUS_MAX_PIXELS = 2^21 = 2048 x 1024 pixels (focus.h).
+ * At the limit: a 2048 x 1024 checkerboard, I(r, c) = 255 where r + c is odd, else 0.
+ *   Brenner: I(r, c+2) has the same colour as I(r, c), so every difference is 0: B = 0.
+ *   Tenengrad: in Gx, I(r-1,c+1) and I(r-1,c-1) have the same colour, and so do I(r,c+1) and
+ *     I(r,c-1), and I(r+1,c+1) and I(r+1,c-1); each pair cancels, so Gx = 0. Gy the same: T = 0.
+ *   Variance of the Laplacian: all 4 neighbours have the other colour, so L = 4*255 - 0 = 1020
+ *     at a 0 pixel and 0 - 4*255 = -1020 at a 255 pixel. Rows 1..1022, columns 1..2046: each row
+ *     holds 2046 values alternating in sign, 1023 of each, so the mean is 0 and
+ *     V = 1020^2 = 1,040,400. Here M * sum L^2 = M^2 * 1020^2 with M = 2046 * 1022 = 2,091,012,
+ *     about 4.55e18: close to the bound the limit was set by.
+ *   Normalised variance: N = 2^21, half the pixels 255: S1 = 255 * 2^20, S2 = 255^2 * 2^20,
+ *     N * S2 - S1^2 = 255^2 * 2^41 - 255^2 * 2^40 = 255^2 * 2^40; divided by
+ *     N * S1 = 255 * 2^41 gives 255/2 = 127.5.
+ *   Vollath F4, per row: every I(c) I(c+1) has a 0 in it, so the first sum is 0; I(c) I(c+2) is
+ *     255^2 where I(c) = 255, which is 1023 of c = 0..2045. So each row gives -1023 * 65025, and
+ *     1024 rows give -1024 * 1023 * 65025 = -1,047,552 * 65,025 = -68,117,068,800.
+ *   Guard: mean 127.5; the brightest 1 % (k = ceil(0.01 * 2^21) = 20,972 pixels) are all 255,
+ *     so the bright level is 255; accepted.
+ * One row more (2048 x 1025) is over the limit: every metric and the guard return FOCUS_EINVAL
+ * before reading a pixel, so the same buffer can be passed.
+ */
+static void test_size_limit(void)
+{
+    const int w = 2048, h = 1024;
+    CHECK((uint64_t)w * (uint64_t)h == FOCUS_MAX_PIXELS);
+    uint8_t *img = malloc((size_t)w * (size_t)h);
+    CHECK(img != NULL);
+    if (img == NULL)
+        return;
+    for (int r = 0; r < h; r++)
+        for (int c = 0; c < w; c++)
+            img[(size_t)r * w + c] = (uint8_t)(((r + c) % 2) ? 255 : 0);
+
+    double v;
+    struct focus_params p;
+    struct focus_guard_info g;
+    focus_params_default(&p);
+    CHECK(focus_brenner(img, w, h, &v) == FOCUS_OK && v == 0.0);
+    CHECK(focus_tenengrad(img, w, h, &v) == FOCUS_OK && v == 0.0);
+    CHECK(focus_varlap(img, w, h, &v) == FOCUS_OK && near(v, 1040400.0));
+    CHECK(focus_normvar(img, w, h, &v) == FOCUS_OK && near(v, 127.5));
+    CHECK(focus_vollath4(img, w, h, &v) == FOCUS_OK && near(v, -68117068800.0));
+    CHECK(focus_guard(&p, img, w, h, &g) == FOCUS_OK);
+    CHECK(near(g.mean, 127.5) && g.bright_level == 255 && g.accepted == 1);
+
+    /* Over the limit by one row, by one column, and with w and h so large that w * h would not
+     * fit in an int. *out is left alone. */
+    const int sizes[3][2] = {{2048, 1025}, {2049, 1024}, {2147483647, 2147483647}};
+    for (int i = 0; i < 3; i++) {
+        int sw = sizes[i][0], sh = sizes[i][1];
+        v = 123.0;
+        CHECK(focus_brenner(img, sw, sh, &v) == FOCUS_EINVAL);
+        CHECK(focus_tenengrad(img, sw, sh, &v) == FOCUS_EINVAL);
+        CHECK(focus_varlap(img, sw, sh, &v) == FOCUS_EINVAL);
+        CHECK(focus_normvar(img, sw, sh, &v) == FOCUS_EINVAL);
+        CHECK(focus_vollath4(img, sw, sh, &v) == FOCUS_EINVAL);
+        CHECK(v == 123.0);
+        for (int m = 0; m < FOCUS_N_METRICS; m++)
+            CHECK(focus_score((enum focus_metric)m, img, sw, sh, &v) == FOCUS_EINVAL);
+        CHECK(focus_guard(&p, img, sw, sh, &g) == FOCUS_EINVAL);
+    }
+    /* A long thin image at the limit is accepted too: the same buffer read as one row of 2^21. */
+    CHECK(focus_brenner(img, 1 << 21, 1, &v) == FOCUS_OK);
+    free(img);
+}
+
 static void test_params(void)
 {
     struct focus_params p;
@@ -846,6 +913,7 @@ int main(int argc, char **argv)
     test_metrics_image_a();
     test_metrics_flat_and_stripes();
     test_metrics_errors();
+    test_size_limit();
     test_params();
     test_guard();
     test_fit_exact_parabola();

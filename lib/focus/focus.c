@@ -22,6 +22,13 @@
 #include <math.h>
 #include <stddef.h>
 
+/* 1 if a w x h image (w, h >= 1) has more than FOCUS_MAX_PIXELS pixels. The product is taken in
+ * 64 bits, so it cannot overflow for any int w and h. */
+static int too_big(int w, int h)
+{
+    return (uint64_t)w * (uint64_t)h > FOCUS_MAX_PIXELS;
+}
+
 /* Pixel (r, c) of a w-wide image, as a signed 64-bit number so differences can be negative. */
 #define PX(img, w, r, c) ((int64_t)(img)[(size_t)(r) * (size_t)(w) + (size_t)(c)])
 
@@ -73,11 +80,12 @@ int focus_params_check(const struct focus_params *p)
  * No threshold. This is the same formula as tools/neighbour_check.py.
  * Source: J. F. Brenner et al., "An automated microscope for cytologic research: a preliminary
  * evaluation", Journal of Histochemistry and Cytochemistry 24(1), 100-111, 1976; as in [Sun04].
- * Largest value for 832 x 624: 255^2 * 830 * 624, about 3.4e10, fits in 64 bits.
+ * Largest value for 832 x 624: 255^2 * 830 * 624, about 3.4e10; for FOCUS_MAX_PIXELS (2^21):
+ * 255^2 * 2^21, about 1.4e11. Both fit in 64 bits.
  */
 int focus_brenner(const uint8_t *img, int w, int h, double *out)
 {
-    if (img == NULL || out == NULL || w < 3 || h < 1)
+    if (img == NULL || out == NULL || w < 3 || h < 1 || too_big(w, h))
         return FOCUS_EINVAL;
     uint64_t sum = 0;
     for (int r = 0; r < h; r++) {
@@ -100,11 +108,12 @@ int focus_brenner(const uint8_t *img, int w, int h, double *out)
  * Source: J. M. Tenenbaum, "Accommodation in computer vision", PhD thesis, Stanford, 1970;
  * E. Krotkov, "Focusing", International Journal of Computer Vision 1(3), 223-237, 1987; as in
  * [Sun04].
- * Largest value: |Gx|, |Gy| <= 4 * 255 = 1020, so 2 * 1020^2 * 830 * 622, about 1.1e12.
+ * Largest value: |Gx|, |Gy| <= 4 * 255 = 1020, so 2 * 1020^2 * 830 * 622, about 1.1e12, for a
+ * frame; 2 * 1020^2 * 2^21, about 4.4e12, for FOCUS_MAX_PIXELS.
  */
 int focus_tenengrad(const uint8_t *img, int w, int h, double *out)
 {
-    if (img == NULL || out == NULL || w < 3 || h < 3)
+    if (img == NULL || out == NULL || w < 3 || h < 3 || too_big(w, h))
         return FOCUS_EINVAL;
     uint64_t sum = 0;
     for (int r = 1; r <= h - 2; r++) {
@@ -130,12 +139,14 @@ int focus_tenengrad(const uint8_t *img, int w, int h, double *out)
  * Source: J. L. Pech-Pacheco, G. Cristobal, J. Chamorro-Martinez, J. Fernandez-Valdivia,
  * "Diatom autofocusing in brightfield microscopy: a comparative study", Proc. 15th
  * International Conference on Pattern Recognition (ICPR), vol. 3, 314-317, 2000.
- * Largest values: |L| <= 1020; M * sum L^2 <= 516,260 * 1020^2 * 516,260, about 2.8e17, below
- * 2^63 (about 9.2e18).
+ * Largest values: |L| <= 1020. For a frame (M = 830 * 622 = 516,260):
+ * M * sum L^2 <= 516,260 * 1020^2 * 516,260, about 2.8e17. For FOCUS_MAX_PIXELS (M <= 2^21):
+ * (sum L)^2 <= (1020 * 2^21)^2 and M * sum L^2 <= 2^21 * 1020^2 * 2^21, both about 4.6e18,
+ * below 2^63 - 1 (about 9.2e18). This is the sum that sets FOCUS_MAX_PIXELS (focus.h).
  */
 int focus_varlap(const uint8_t *img, int w, int h, double *out)
 {
-    if (img == NULL || out == NULL || w < 3 || h < 3)
+    if (img == NULL || out == NULL || w < 3 || h < 3 || too_big(w, h))
         return FOCUS_EINVAL;
     int64_t sum = 0;
     uint64_t sumsq = 0;
@@ -163,11 +174,12 @@ int focus_varlap(const uint8_t *img, int w, int h, double *out)
  * The numerator is computed exactly in 64-bit whole numbers. An all-black frame (S1 = 0) has
  * no mean to divide by; it scores 0.
  * Source: [Groen85]; as in [Sun04].
- * Largest values: N * S2 <= 519,168 * 519,168 * 255^2, about 1.8e16; S1^2 the same.
+ * Largest values: N * S2 <= 519,168 * 519,168 * 255^2, about 1.8e16, for a frame; for
+ * FOCUS_MAX_PIXELS, 2^21 * 2^21 * 255^2, about 2.9e17. S1^2 is the same in both cases.
  */
 int focus_normvar(const uint8_t *img, int w, int h, double *out)
 {
-    if (img == NULL || out == NULL || w < 1 || h < 1)
+    if (img == NULL || out == NULL || w < 1 || h < 1 || too_big(w, h))
         return FOCUS_EINVAL;
     uint64_t s1 = 0, s2 = 0;
     size_t n = (size_t)w * (size_t)h;
@@ -193,11 +205,12 @@ int focus_normvar(const uint8_t *img, int w, int h, double *out)
  * Rows only (the horizontal direction), like Brenner here. The value can be negative.
  * Source: D. Vollath, "Automatic focusing by correlative methods", Journal of Microscopy
  * 147(3), 279-288, 1987; as in [Sun04].
- * Largest value: each sum <= 255^2 * 831 * 624, about 3.4e10.
+ * Largest value: each sum <= 255^2 * 831 * 624, about 3.4e10, for a frame; 255^2 * 2^21, about
+ * 1.4e11, for FOCUS_MAX_PIXELS.
  */
 int focus_vollath4(const uint8_t *img, int w, int h, double *out)
 {
-    if (img == NULL || out == NULL || w < 3 || h < 1)
+    if (img == NULL || out == NULL || w < 3 || h < 1 || too_big(w, h))
         return FOCUS_EINVAL;
     int64_t s = 0;
     for (int r = 0; r < h; r++) {
@@ -271,7 +284,8 @@ const char *focus_reason_name(enum focus_reason r)
 int focus_guard(const struct focus_params *p, const uint8_t *img, int w, int h,
                 struct focus_guard_info *out)
 {
-    if (img == NULL || out == NULL || w < 1 || h < 1 || focus_params_check(p) != FOCUS_OK)
+    if (img == NULL || out == NULL || w < 1 || h < 1 || too_big(w, h) ||
+        focus_params_check(p) != FOCUS_OK)
         return FOCUS_EINVAL;
     uint64_t hist[256] = {0};
     uint64_t sum = 0;
