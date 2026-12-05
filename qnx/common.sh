@@ -84,6 +84,11 @@ guest_scp_to() {
     scp -r -p "${SSH_COMMON_OPTS[@]}" -P "$GUEST_SSH_PORT" "$@" "root@127.0.0.1:$dest"
 }
 
+# Copy one file from the guest to a host file or folder: guest_scp_from <guest path> <host path>.
+guest_scp_from() {
+    scp -p "${SSH_COMMON_OPTS[@]}" -P "$GUEST_SSH_PORT" "root@127.0.0.1:$1" "$2"
+}
+
 require_guest_up() {
     guest_pid >/dev/null || die "the guest is not running; start it with: make guest-start"
 }
