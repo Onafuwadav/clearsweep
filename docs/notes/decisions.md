@@ -43,6 +43,13 @@ file; only David changes it.
 - **The `superd` ping count reaches every CSV through a read-only shared-memory counter**, written
   as a closing stamp line after any sweep; no message is added to `focusd`. (m07 review)
 
+- **`results/m1-metrics.csv` is on the checker's exempt list.** It is a synthetic host test with no
+  QEMU facts to stamp; its header records the git commit and labels it synthetic. Approved in chat
+  when the m06 Builder asked. (m06)
+- **Peak fit additions accepted:** frames are added on a side of the best frame that has none above
+  the threshold; a fitted peak outside the frames' z range is EDGE; fewer than 3 frames passing the
+  dark-frame guard is LOW_SIGNAL. The plan's Flow A step 7 says so. (m06 review)
+
 ## Open
 - **The five focus metrics:** task 06 builds Brenner, Tenengrad, variance of the Laplacian,
   normalised variance and Vollath F4; David checks them against the handover's metric table.
