@@ -13,6 +13,7 @@ Also used by `make analysis-test`:
 """
 import io
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -223,7 +224,7 @@ def m3_simple(root, name, load, inh, base, waits, missed=0):
 # ---------------------------------------------------------------- measurement 4 runs
 
 # docs/notes/decisions.md, "Timing knobs": (cmd_delay_ms, ts_offset_ms, ts_jitter_ms).
-TIMING = {"none": (0, 0, 0), "moderate": (10, 10, 2), "large": (30, 30, 5)}
+TIMING = {"none": (0, 0, 0), "moderate": (10, 10, 2), "large": (30, 30, 5), "odd": (5, 2, 1)}
 
 
 def m4_run(root, name, method, accel, timing, base, repeat, sweeps):
@@ -246,9 +247,11 @@ def m4_simple(root, name, method, timing, base, per_repeat, accel=100):
 # ---------------------------------------------------------------- measurement 5 runs
 
 def m5_run(root, name, fault, base, repeat, resume_ms, lost=(), edge_at=None, faults=1,
-           repeats=None):
-    """A 20-tile scan with `faults` faults at position 10, each resumed after resume_ms; scan
-    positions in `lost` have no rows; `repeats` fault_repeat rows (default: one per fault)."""
+           repeats=None, repeat_at=10):
+    """A 20-tile scan with `faults` faults at position 10 (csctl.fault_scan_pos), each resumed
+    after resume_ms; scan positions in `lost` have no rows; `repeats` fault_repeat rows (default:
+    one per fault). With repeat_at other than 10, position 10 is finished by a 'resume' row and
+    the fault_repeat rows sit at position repeat_at instead."""
     repeats = faults if repeats is None else repeats
     tiles, scand_log, camd_logs = [], [], {}
     for pos in range(1, 21):
@@ -263,10 +266,17 @@ def m5_run(root, name, fault, base, repeat, resume_ms, lost=(), edge_at=None, fa
         elif pos == 10 and faults:
             tiles.append(dict(row, attempt=1, reason="first", status="camera_fault",
                               peak_z_um=None, sweep_id=None, tile_result="retry"))
-            for a in range(repeats):
-                tiles.append(dict(row, attempt=2 + a, reason="fault_repeat", tile_result="done"))
+            if repeat_at == 10:
+                for a in range(repeats):
+                    tiles.append(dict(row, attempt=2 + a, reason="fault_repeat",
+                                      tile_result="done"))
+            else:
+                tiles.append(dict(row, attempt=2, reason="resume", tile_result="done"))
         else:
             tiles.append(dict(row, attempt=1, reason="first", tile_result="done"))
+        if pos == repeat_at != 10 and faults:
+            for a in range(repeats):
+                tiles.append(dict(row, attempt=2 + a, reason="fault_repeat", tile_result="done"))
     for k in range(faults):
         t = (k + 1) * 10**10
         camd_logs[f"fault-log-camd-{k}"] = ("fault-log", [
@@ -277,7 +287,8 @@ def m5_run(root, name, fault, base, repeat, resume_ms, lost=(), edge_at=None, fa
                           "event": "scan_resumed", "scan_pos": 10})
     tables = {"scand-tile": ("scand-tile", tiles), "fault-log-scand": ("fault-log", scand_log)}
     tables.update(camd_logs)
-    write_run(root, "m5", name, {"csctl.fault": fault, "scand.tiles": 20}, base, repeat, tables)
+    write_run(root, "m5", name, {"csctl.fault": fault, "csctl.fault_scan_pos": 10,
+                                 "scand.tiles": 20}, base, repeat, tables)
 
 
 # ---------------------------------------------------------------- complete data sets
@@ -296,17 +307,27 @@ def write_claim_data(root, m2="met", m3="met", m4="met", m5="met"):
         m2_run(root, "m2-sg-on", "stopgo", 6.9, 2000, r, [(ms, 9, 1, -0.2)])
     for r in (1, 2, 3):   # backlash off: never part of the claim, even though it is fastest
         m2_run(root, "m2-cs-off", "clearsweep", 0, 3000, r, [(50, 5, 2, 0.0)])
-    # m3. Each repeat's p95 wait is its one capture's wait.
-    #   met:     load 1: off 10, 11, 12 vs on 2, 3, 4 (10 > 4); load 2: off 20, 21, 22 vs on 3,
-    #            4, 5 (20 > 5): 2 levels: MET.
-    #   not_met: load 2 off 4, 21, 22: 4 < 5, so only load 1 is above: 1 level: NOT MET.
+    # m3. Each repeat's p95 wait is its one capture's wait. All four load levels have on and off.
+    #   met:     off all above on at every level (0.5: 6-8 vs 1.5-2.5; 1: 10-12 vs 2-4; 2: 20-22
+    #            vs 3-5; 4: 40-42 vs 6-8): 4 of 4 levels: MET.
+    #   not_met: 0.5, 2 and 4 x T off start at 2, 4 and 7, below or among on: only load 1 is
+    #            above: 1 of 4: NOT MET.
     #   refused: load 2 on has 2 repeats.
-    m3_simple(root, "m3-none", 0, "on", 4000, [1, 1, 1])
+    #   missing: no 4 x T conditions at all: REFUSED before any level is judged.
+    # Cost with inheritance on (median over repeats of on p95 - no-inspectd p95, paired by
+    # run.repeat), no-inspectd 1, 1.5, 0.5: at 1 x T, on 2, 3, 4 -> 1, 1.5, 3.5 -> median 1.5.
+    nm = m3 == "not_met"
+    m3_simple(root, "m3-none", 0, "on", 4000, [1, 1.5, 0.5])
+    m3_simple(root, "m3-l05-off", 0.5, "off", 4500, [2, 7, 8] if nm else [6, 7, 8], missed=1)
+    m3_simple(root, "m3-l05-on", 0.5, "on", 4600, [1.5, 2, 2.5])
     m3_simple(root, "m3-l1-off", 1, "off", 4100, [10, 11, 12], missed=2)
     m3_simple(root, "m3-l1-on", 1, "on", 4200, [2, 3, 4])
-    m3_simple(root, "m3-l2-off", 2, "off", 4300, [4, 21, 22] if m3 == "not_met" else [20, 21, 22],
-              missed=5)
+    m3_simple(root, "m3-l2-off", 2, "off", 4300, [4, 21, 22] if nm else [20, 21, 22], missed=5)
     m3_simple(root, "m3-l2-on", 2, "on", 4400, [3, 4] if m3 == "refused" else [3, 4, 5], missed=1)
+    if m3 != "missing":
+        m3_simple(root, "m3-l4-off", 4, "off", 4700, [7, 41, 42] if nm else [40, 41, 42],
+                  missed=9)
+        m3_simple(root, "m3-l4-on", 4, "on", 4800, [6, 7, 8], missed=2)
     # m4, at the moderate timing setting and 100 um/s2 unless named.
     #   met:     z error p95: ClearSweep 0.1, 0.1, 0.2 vs Flow B 0.5, 0.6, 0.7 (0.2 < 0.5);
     #            usable frames: ClearSweep 6, 6, 7 vs ramps-dropped 3, 4, 4 (6 > 4): both MET.
@@ -321,9 +342,11 @@ def write_claim_data(root, m2="met", m3="met", m4="met", m5="met"):
     m4_simple(root, "m4-fb-mod", "flowb", "moderate", 5100, fb)
     m4_simple(root, "m4-fr-mod", "flowb_ramps", "moderate", 5200, fr_)
     # Other settings, never part of a claim: Flow B looking better at 25 um/s2 and timing none.
+    # No "large" runs: the claim must not need them.
     m4_simple(root, "m4-fb-mod-25", "flowb", "moderate", 5300, [(0.01, 9)] * 3, accel=25)
     m4_simple(root, "m4-cs-none", "clearsweep", "none", 5400, [(0.1, 6)] * 3)
-    m4_simple(root, "m4-cs-large", "clearsweep", "large", 5500, [(0.3, 5)] * 3)
+    if m4 == "odd_timing":   # a ClearSweep condition at a timing setting decisions.md never set
+        m4_simple(root, "m4-cs-odd", "clearsweep", "odd", 5600, [(0.1, 6)] * 3)
     # m5. met: every run has 0 lost tiles and 1 fault repeat for its 1 fault.
     #   not_met: hang_holding's 3rd run loses scan position 15.
     #   refused: hang_before has 2 runs.
@@ -335,11 +358,12 @@ def write_claim_data(root, m2="met", m3="met", m4="met", m5="met"):
 
 
 def write_test_data(folder):
-    """The data set `make analysis-test` analyses: every claim MET."""
+    """The data set `make analysis-test` analyses: every claim MET, plus large-timing m4 runs."""
     folder = Path(folder)
     write_frames(folder / "frames")
     write_reference(folder / "reference-focus.csv")
     write_claim_data(folder / "results")
+    m4_simple(folder / "results", "m4-cs-large", "clearsweep", "large", 5500, [(0.3, 5)] * 3)
 
 
 # ---------------------------------------------------------------- tests
@@ -427,27 +451,51 @@ class TestM2(Base):
     def test_statistics(self):
         # Sweeps (time ms, frames, tile, final error um):
         #   (100, 10, 0, +0.25) (120, 12, 1, -0.5) (110, 11, 2, +0.1) (140, 14, 0, -0.05)
-        #   (130, 13, 1, +0.3); plus one EDGE sweep (not ok) and one ok sweep with an
-        #   out-of-stack scored frame (dropped).
-        # Times sorted 100 110 120 130 140: median 120; p95 h = 4 * 0.95 = 3.8 -> 130 + 0.8 * 10
-        #   = 138.
-        # Frames 10..14: median 12.
-        # |error| sorted 0.05 0.1 0.25 0.3 0.5: median 0.25; p95 h = 3.8 -> 0.3 + 0.8 * 0.2 = 0.46.
+        #   (130, 13, 1, +0.3); plus one EDGE sweep (150 ms, 15 frames, not ok) and one ok sweep
+        #   with an out-of-stack scored frame (160 ms, 16 frames, dropped from final error only).
+        # Time and frames count every sweep (decisions.md, "Analysis rules"):
+        # Times sorted 100 110 120 130 140 150 160: median 130; p95 h = 6 * 0.95 = 5.7 ->
+        #   150 + 0.7 * 10 = 157.
+        # Frames 10..16: median 13.
+        # |error| (5 sweeps) sorted 0.05 0.1 0.25 0.3 0.5: median 0.25; p95 h = 3.8 ->
+        #   0.3 + 0.8 * 0.2 = 0.46.
         # The error is true_z_end - ref, with ref 50.5, 60.0, 71.0 for tiles 0, 1, 2: if tiles
         # were numbered x then y, tile 1 and 2's errors would be off by 11 um.
         m2_run(self.results, "m2", "clearsweep", 6.9, 10, 1,
                [(100, 10, 0, 0.25), (120, 12, 1, -0.5), (110, 11, 2, 0.1), (140, 14, 0, -0.05),
-                (130, 13, 1, 0.3), (999, 9, 0, 0.0, "edge"), (999, 9, 0, 9.0, "ok", 1)])
+                (130, 13, 1, 0.3), (150, 15, 0, 0.0, "edge"), (160, 16, 0, 9.0, "ok", 1)])
         conditions, _ = self.analyse()
         s = self.only(conditions, "m2")
-        self.assertEqual(s["sweeps_ok"], 5)
+        self.assertEqual(s["sweeps"], 7)
         self.assertEqual(s["sweeps_not_ok"], 1)
-        self.assertEqual(s["sweeps_dropped_out_of_stack"], 1)
-        self.assertAlmostEqual(s["time_to_focus_median_ms"], 120)
-        self.assertAlmostEqual(s["time_to_focus_p95_ms"], 138)
-        self.assertAlmostEqual(s["frames_to_focus_median"], 12)
+        self.assertEqual(s["sweeps_dropped_from_final_error_out_of_stack"], 1)
+        self.assertAlmostEqual(s["time_to_focus_median_ms"], 130)
+        self.assertAlmostEqual(s["time_to_focus_p95_ms"], 157)
+        self.assertAlmostEqual(s["frames_to_focus_median"], 13)
         self.assertAlmostEqual(s["abs_final_focus_error_median_um"], 0.25)
         self.assertAlmostEqual(s["abs_final_focus_error_p95_um"], 0.46)
+
+    def test_pooled_statistics(self):
+        # Repeat 1: times 100, 200 ms, errors +0.1, -0.3 (tile 0). Repeat 2: time 300, error 0.2.
+        # Per repeat: medians 150 and 300.
+        # Pooled (all repeats' values together): times 100 200 300: median 200; p95 h = 2 * 0.95
+        #   = 1.9 -> 200 + 0.9 * 100 = 290. |error| 0.1 0.2 0.3: median 0.2; p95 0.2 + 0.9 * 0.1
+        #   = 0.29. Sweeps 3. (Not the median of the repeat medians, which would be 225.)
+        m2_run(self.results, "m2", "clearsweep", 6.9, 10, 1, [(100, 5, 0, 0.1), (200, 5, 0, -0.3)])
+        m2_run(self.results, "m2", "clearsweep", 6.9, 10, 2, [(300, 5, 0, 0.2)])
+        conditions, _ = self.analyse()
+        c = conditions["m2"][0]
+        self.assertEqual(c.values("time_to_focus_median_ms"), [150, 300])
+        p = {k: v[0] for k, v in c.pooled.items()}
+        self.assertEqual(p["sweeps"], 3)
+        self.assertAlmostEqual(p["time_to_focus_median_ms"], 200)
+        self.assertAlmostEqual(p["time_to_focus_p95_ms"], 290)
+        self.assertAlmostEqual(p["abs_final_focus_error_median_um"], 0.2)
+        self.assertAlmostEqual(p["abs_final_focus_error_p95_um"], 0.29)
+        summary = (self.out / "summary.csv").read_text()
+        self.assertIn("m2,clearsweep; backlash on (6.9 um),all,time_to_focus_p95_ms,290.000,ms",
+                      summary)
+        self.assertIn("| **all 2 pooled** |", (self.out / "tables.md").read_text())
 
     def test_grouped_by_stamp_not_folder(self):
         # All files of two repeats written flat into one folder: still 2 runs of 1 condition.
@@ -519,7 +567,9 @@ class TestM4(Base):
         #   scored). Shift = mean = -0.3; remainders 0.1 -0.1 0. Usable 3. Peak 301.5, in_fit
         #   frames 2 and 3 with shifts 0.4 and 0.3 -> 0.35 at 301.5: 301.85 - 302 = -0.15.
         # Sweep 2: (305.0, 305.0) and (306.0, 305.6, out of stack), errors 0 and 0.4; shift 0.2;
-        #   remainders -0.2 0.2; usable 1; status edge, so no peak error.
+        #   remainders -0.2 0.2; usable 1. Its frames stay in z error (decisions.md); it is ok
+        #   with a peak, but holds an out-of-stack frame, so it is dropped from peak error:
+        #   dropped count 1.
         # |error| sorted 0 0.2 0.3 0.4 0.4: median 0.3; p95 h = 3.8 -> 0.4.
         # |shift| 0.3 0.2: median 0.25; p95 h = 0.95 -> 0.2 + 0.95 * 0.1 = 0.295.
         # |remainder| sorted 0 0.1 0.1 0.2 0.2: median 0.1; p95 0.2.
@@ -529,9 +579,9 @@ class TestM4(Base):
                        fr(1, z=302.0, true=302.3, naive=302.0, fit=1, plane=302.0),
                        fr(1, status="ramp", z=303.0, naive=303.0, true=303.0, plane=303.0)],
                    3, peak=301.5)
-        s2 = sweep(2, [fr(1, z=305.0, true=305.0, naive=305.0, plane=303.0),
-                       fr(1, z=306.0, true=305.6, naive=306.0, oos=1, plane=303.0)],
-                   3, status="edge")
+        s2 = sweep(2, [fr(1, z=305.0, true=305.0, naive=305.0, fit=1, plane=303.0),
+                       fr(1, z=306.0, true=305.6, naive=306.0, fit=1, oos=1, plane=303.0)],
+                   3, peak=305.5)
         m4_run(self.results, "m4", "clearsweep", 100, "moderate", 10, 1, [s1, s2])
         conditions, _ = self.analyse()
         s = self.only(conditions, "m4")
@@ -539,7 +589,8 @@ class TestM4(Base):
                   "abs_z_error_p95_um": 0.4, "abs_shift_median_um": 0.25,
                   "abs_shift_p95_um": 0.295, "abs_remainder_median_um": 0.1,
                   "abs_remainder_p95_um": 0.2, "abs_peak_error_median_um": 0.15,
-                  "abs_peak_error_p95_um": 0.15, "usable_frames_per_sweep_median": 2}
+                  "abs_peak_error_p95_um": 0.15, "usable_frames_per_sweep_median": 2,
+                  "sweeps_dropped_from_peak_error_out_of_stack": 1}
         for k, v in expect.items():
             self.assertAlmostEqual(s[k], v, msg=k)
 
@@ -550,20 +601,30 @@ class TestM4(Base):
         with self.assertRaisesRegex(analyse.AnalysisError, "tile numbering"):
             self.analyse()
 
-    def test_timing_names(self):
-        # none = all zero; of the other two, the one no larger in every knob is moderate.
+    def test_in_fit_frame_without_camd_row_stops(self):
+        # A late frame marked in_fit whose camd-frame row is missing: a clear AnalysisError.
+        s = sweep(1, [fr(1, z=301.0, true=301.0, naive=301.0, fit=1, plane=301.0),
+                      fr(1, status="late", z=302.0, naive=302.0, fit=1, plane=302.0)],
+                  3, peak=301.5)
+        s[2].pop()                      # drop the late frame's camd-frame row
+        m4_run(self.results, "m4", "clearsweep", 100, "moderate", 10, 1, [s])
+        with self.assertRaisesRegex(analyse.AnalysisError,
+                                    "sweep 1 capture 2 .* in_fit = 1 but no camd-frame row"):
+            self.analyse()
+
+    def test_timing_name(self):
+        # Names come from decisions.md's values, (cmd_delay_ms, ts_offset_ms, ts_jitter_ms):
+        # none (0, 0, 0), moderate (10, 10, 2), large (30, 30, 5); anything else is not decided.
         class C:
             def __init__(self, t):
                 self.t = dict(zip(analyse.TIMING_KEYS, t))
 
             def fnum(self, k):
                 return float(self.t[k])
-        names = analyse.timing_names([C(t) for t in TIMING.values()])
-        self.assertEqual(names[(10.0, 10.0, 2.0)], "moderate")
-        self.assertEqual(names[(30.0, 30.0, 5.0)], "large")
-        self.assertEqual(names[(0.0, 0.0, 0.0)], "none")
-        # Neither setting no larger than the other in every knob: cannot tell, so None.
-        self.assertIsNone(analyse.timing_names([C((5, 9, 1)), C((20, 8, 4))]))
+        self.assertEqual(analyse.timing_name(C((10, 10, 2))), "moderate")
+        self.assertEqual(analyse.timing_name(C((30, 30, 5))), "large")
+        self.assertEqual(analyse.timing_name(C((0, 0, 0))), "none")
+        self.assertEqual(analyse.timing_name(C((10, 2, 10))), "not a decided setting")
 
 
 class TestM5(Base):
@@ -583,10 +644,31 @@ class TestM5(Base):
         self.assertEqual(c.values("tiles_lost"), [0, 1])
         self.assertEqual(c.values("fault_repeats"), [1, 1])
         self.assertEqual(c.values("edge_retries"), [1, 0])
-        k = {n: v[0] for n, v in analyse.m5_kind_stats(c).items()}
+        k = {n: v[0] for n, v in c.pooled.items()}
         self.assertAlmostEqual(k["time_to_resume_median_ms"], 325)
         self.assertAlmostEqual(k["time_to_resume_max_ms"], 400)
-        self.assertEqual(k["tiles_lost_total"], 1)
+        self.assertEqual(k["tiles_lost"], 1)
+        self.assertEqual(k["fault_repeats"], 2)
+
+    def test_repeat_not_at_fault_position_fails(self):
+        # The fault is at position 10 (csctl.fault_scan_pos), but the fault_repeat row is at
+        # position 11: counted as 1 repeat not at the faulted position, and the run fails.
+        m5_run(self.results, "m5", "crash", 10, 1, 250, repeat_at=11)
+        conditions, _ = self.analyse()
+        c = conditions["m5"][0]
+        self.assertEqual(c.values("fault_repeats_not_at_fault_scan_pos"), [1])
+        self.assertEqual(c.values("tiles_lost"), [0])
+        self.assertFalse(analyse.run_passes_m5(c.stats[0]))
+
+    def test_duplicate_scan_pos_attempt_stops(self):
+        m5_run(self.results, "m5", "crash", 10, 1, 250)
+        p = self.results / "m5-r1" / "scand-tile.csv"
+        lines = p.read_text().split("\n")
+        row = next(l for l in lines if l.startswith("3,"))
+        lines.insert(lines.index(row), row)
+        p.write_text("\n".join(lines))
+        with self.assertRaisesRegex(analyse.AnalysisError, "scan_pos 3 attempt 1 twice"):
+            self.analyse()
 
 
 class TestClaims(Base):
@@ -607,6 +689,22 @@ class TestClaims(Base):
         c = self.check({}, "m2", "MET")[0]
         self.assertIn("[100.000, 110.000, 120.000]", c.numbers)
         self.assertIn("ClearSweep's are lower", c.note)
+        self.assertIn("Sweeps not ending ok, per repeat: ClearSweep [0, 0, 0], stop-and-go "
+                      "[0, 0, 0]", c.numbers)
+
+    def test_m2_not_ok_counted_and_timed(self):
+        # A 4th sweep, EDGE, of 500 ms in ClearSweep's repeat 3: it counts in time to focus, so
+        # repeat 3's times are 120 and 500: p95 h = 0.95 -> 120 + 0.95 * 380 = 481 > 200:
+        # overlap, NOT MET; and its not-ok count shows: ClearSweep [0, 0, 1].
+        write_claim_data(self.results)
+        shutil.rmtree(self.results / "m2-cs-on-r3")
+        m2_run(self.results, "m2-cs-on", "clearsweep", 6.9, 1000, 3,
+               [(120, 5, 0, 0.1), (500, 5, 0, 0.0, "edge")])
+        _, claims = self.analyse()
+        c = self.claim(claims, "m2")
+        self.assertEqual(c.outcome, "NOT MET")
+        self.assertIn("ClearSweep p95s [100.000, 110.000, 481.000]", c.numbers)
+        self.assertIn("ClearSweep [0, 0, 1]", c.numbers)
 
     def test_m2_not_met(self):
         self.check({"m2": "not_met"}, "m2", "NOT MET")
@@ -616,14 +714,39 @@ class TestClaims(Base):
 
     def test_m3_met(self):
         c = self.check({}, "m3", "MET")[0]
-        self.assertIn("2 of 2", c.numbers)
+        self.assertIn("4 of 4", c.numbers)
 
     def test_m3_not_met(self):
         c = self.check({"m3": "not_met"}, "m3", "NOT MET")[0]
-        self.assertIn("1 of 2", c.numbers)
+        self.assertIn("1 of 4", c.numbers)
 
     def test_m3_refused(self):
         self.check({"m3": "refused"}, "m3", "REFUSED")
+
+    def test_m3_missing_level_refused(self):
+        c = self.check({"m3": "missing"}, "m3", "REFUSED")[0]
+        self.assertIn("Found 0 conditions for load 4.000 x T, inheritance off", c.note)
+
+    def test_m3_cost_and_capture_flag(self):
+        # Cost at 1 x T: see write_claim_data: median(1, 1.5, 3.5) = 1.5 ms. At 0.5 x T:
+        # on 1.5, 2, 2.5 - none 1, 1.5, 0.5 = 0.5, 0.5, 2 -> median 0.5.
+        # Every test repeat has 1 capture, under 1,000: 9 conditions x 3 = 27 flagged.
+        write_claim_data(self.results)
+        conditions, _ = self.analyse()
+        costs = {load: cost for load, cost, _ in analyse.m3_costs(conditions["m3"])}
+        self.assertAlmostEqual(costs[1.0], 1.5)
+        self.assertAlmostEqual(costs[0.5], 0.5)
+        text = (self.out / "tables.md").read_text()
+        self.assertIn("| 1.000 x T | 1.500 | – |", text)
+        self.assertIn("FLAG: 27 repeats have fewer than 1,000 captures", text)
+        self.assertIn("m3,inspectd 1.000 x T,all,cost_with_inheritance_on_p95_ms,1.500,ms",
+                      (self.out / "summary.csv").read_text())
+
+    def test_m3_1000_captures_not_flagged(self):
+        s = sweep(1, [fr(1, z=50.5, naive=50.5, true=50.5, fit=1)] * 1000, 0, peak=50.5)
+        m3_run(self.results, "m3", 1, "on", 10, 1, [s])
+        conditions, _ = self.analyse()
+        self.assertEqual(analyse.m3_low_captures(conditions["m3"]), [])
 
     def test_m4_met(self):
         z, u = self.check({}, "m4", "MET")
@@ -637,6 +760,15 @@ class TestClaims(Base):
 
     def test_m4_refused(self):
         self.check({"m4": "refused"}, "m4", "REFUSED")
+
+    def test_m4_claim_names_statistic(self):
+        z, _ = self.check({}, "m4", "MET")
+        self.assertIn("p95 of the total absolute per-frame z error", z.line())
+
+    def test_m4_undecided_timing_refused(self):
+        # A condition at (5, 2, 1), none of decisions.md's settings: both m4 claims REFUSED.
+        z, u = self.check({"m4": "odd_timing"}, "m4", "REFUSED")
+        self.assertIn("(5, 2, 1)", z.note)
 
     def test_m5_met(self):
         self.check({}, "m5", "MET")
@@ -662,8 +794,9 @@ class TestOutput(Base):
         self.assertTrue(all("MET" in l for l in tables if "**Claim (" in l))
         self.assertTrue(any("plane spacing (0.500" in l for l in tables))
         self.assertIn(f"reference file: {self.reference}", tables)
-        self.assertTrue(any(l.startswith("WARNING: 204 of 204 input files are labelled 'TEST DATA'")
-                            for l in tables))
+        n = len(files)
+        self.assertTrue(any(l.startswith(f"WARNING: {n} of {n} input files are labelled "
+                                         "'TEST DATA'") for l in tables))
         summary = (self.out / "summary.csv").read_text().splitlines()
         self.assertEqual(summary[0], f"# git_commit: {FAKE_COMMIT}")
         self.assertIn("measurement,condition,repeat_seed,statistic,value,unit", summary)
@@ -694,23 +827,68 @@ class TestOutput(Base):
 
 
 class TestRefusals(Base):
-    def test_duplicate_file_refused_naming_both(self):
-        # A copy of one run's focusd-sweep file in another folder: same config, seed, format and
-        # writer. Refused, both paths named, nothing written.
-        write_claim_data(self.results)
-        src = self.results / "m2-cs-on-r1" / "focusd-sweep.csv"
-        copy = self.results / "rerun" / "focusd-sweep.csv"
-        copy.parent.mkdir()
-        copy.write_text(src.read_text())
+    def stop_message(self):
+        """Run main(); return (exit code, stderr text)."""
         err = io.StringIO()
         with redirect_stderr(err), redirect_stdout(io.StringIO()):
             code = analyse.main(["--results", str(self.results), "--frames", str(self.frames),
                                  "--reference", str(self.reference), "--out", str(self.out)])
+        return code, err.getvalue()
+
+    def test_identical_copy_refused_naming_both(self):
+        # An m2 run folder and an m5 run folder each copied whole into rerun/: every copied file
+        # has the same config, seed and contents as its original. Refused, both paths named.
+        write_claim_data(self.results)
+        for name in ("m2-cs-on-r1", "m5-crash-r1"):
+            shutil.copytree(self.results / name, self.results / "rerun" / name)
+        code, err = self.stop_message()
         self.assertEqual(code, 1)
-        self.assertIn(f"{src} and {copy}", err.getvalue())
-        self.assertIn("1 pairs of files have the same config, seed, format and writer",
-                      err.getvalue())
+        for name, f in (("m2-cs-on-r1", "focusd-sweep.csv"), ("m5-crash-r1", "scand-tile.csv")):
+            self.assertIn(f"{self.results / name / f} and {self.results / 'rerun' / name / f}",
+                          err)
+        self.assertIn("have identical contents", err)
         self.assertFalse(self.out.exists())
+
+    def renamed_copy(self, name):
+        """Copy run folder `name` to renamed/, with its config file renamed in every stamp."""
+        src = self.results / name
+        dst = self.results / "renamed" / name
+        dst.mkdir(parents=True)
+        for f in src.iterdir():
+            (dst / f.name).write_text(f.read_text().replace(
+                f"# config_file: {name}.conf", f"# config_file: {name}-copy.conf"))
+
+    def test_renamed_copy_refused_m2(self):
+        # m2-cs-on repeat 3 replaced by a renamed copy of repeat 1: still 3 runs, but two share
+        # seed 1001 and run.repeat 1. Refused, both config files named.
+        write_claim_data(self.results)
+        shutil.rmtree(self.results / "m2-cs-on-r3")
+        self.renamed_copy("m2-cs-on-r1")
+        code, err = self.stop_message()
+        self.assertEqual(code, 1)
+        self.assertIn("m2-cs-on-r1.conf and m2-cs-on-r1-copy.conf (seed 1001 and 1001, "
+                      "run.repeat 1 and 1)", err)
+        self.assertFalse(self.out.exists())
+
+    def test_renamed_copy_refused_m5(self):
+        write_claim_data(self.results)
+        self.renamed_copy("m5-hang_before-r2")
+        code, err = self.stop_message()
+        self.assertEqual(code, 1)
+        self.assertIn("m5-hang_before-r2.conf and m5-hang_before-r2-copy.conf", err)
+
+    def test_stop_removes_old_output(self):
+        # A good run writes out/; then a broken input stops the next run, which removes the old
+        # output files and says so.
+        write_claim_data(self.results)
+        self.analyse()
+        self.assertTrue((self.out / "tables.md").exists())
+        bad = next(self.results.rglob("focusd-sweep.csv"))
+        bad.write_text(bad.read_text().replace("# pings: 0\n", ""))
+        code, err = self.stop_message()
+        self.assertEqual(code, 1)
+        self.assertIn("output files of an earlier run", err)
+        self.assertEqual([p.name for p in self.out.iterdir()], [])
 
     def test_two_camd_instances_are_one_run(self):
         # camd restarted: its frames are in two files with different names (start times). Both
@@ -729,7 +907,8 @@ class TestRefusals(Base):
         twin = self.results / "copy" / "camd-frame-111.csv"
         twin.parent.mkdir()
         twin.write_text((self.results / "m3-r1" / "camd-frame-111.csv").read_text())
-        with self.assertRaisesRegex(analyse.AnalysisError, "camd-frame-111.csv and "):
+        with self.assertRaisesRegex(analyse.AnalysisError, "identical contents.*\\n.*"
+                                    "camd-frame-111.csv and "):
             self.analyse()
 
     def test_four_repeats_refused(self):

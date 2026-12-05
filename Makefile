@@ -20,8 +20,8 @@
 #                       results/reference-focus.csv, from task 19; if missing, peak and final
 #                       focus errors are skipped); writes nothing under results/
 #   make analysis-test  the same on made-up TEST DATA that tools/test_analyse.py writes into
-#                       build/analysis-test/ (CSVs, index.txt, reference table), into
-#                       build/analysis/
+#                       build/analysis-test/ (CSVs, index.txt, reference table), into its own
+#                       folder build/analysis-test/out/, never build/analysis/
 #
 # QNX (settings for the guest are all in qnx/config.sh):
 #   make qnx            cross-compile every program under src/ and bench/, and the QNX test
@@ -132,7 +132,7 @@ analysis-test:
 	python3 tools/test_analyse.py --write $(BUILD)/analysis-test
 	python3 tools/analyse.py --results $(BUILD)/analysis-test/results \
 	    --frames $(BUILD)/analysis-test/frames \
-	    --reference $(BUILD)/analysis-test/reference-focus.csv --out $(BUILD)/analysis
+	    --reference $(BUILD)/analysis-test/reference-focus.csv --out $(BUILD)/analysis-test/out
 
 # ---- QNX side ----------------------------------------------------------------------------
 # qnx/qcc.sh runs the SDP's qcc with the SDP environment loaded. qcc is documented in the SDP
