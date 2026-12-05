@@ -43,6 +43,24 @@ file; only the owner changes it.
 - **The `superd` ping count reaches every CSV through a read-only shared-memory counter**, written
   as a closing stamp line after any sweep; no message is added to `focusd`. (m07 review)
 
+- **`results/m1-metrics.csv` is on the checker's exempt list.** It is a synthetic host test with no
+  QEMU facts to stamp; its header records the git commit and labels it synthetic. Approved in chat
+  when the m06 Builder asked. (m06)
+- **Peak fit additions accepted:** frames are added on a side of the best frame that has none above
+  the threshold; a fitted peak outside the frames' z range is EDGE; fewer than 3 frames passing the
+  dark-frame guard is LOW_SIGNAL. The plan's Flow A step 7 says so. (m06 review)
+
+- **The focus metrics: Brenner, Tenengrad, normalised variance, OpenFlexure's Laplacian and JPEG
+  size.** This changes the handover's table, which had threshold pixel count and JPEG size in
+  place of the Laplacian. The Laplacian is OpenFlexure's own stop-and-go metric (paper p. 5,
+  eq. 1: squared and averaged, no mean subtracted); the handover dropped it for false peaks at
+  full resolution, but the paper finds it works at 832 × 624, the size of every ClearSweep frame.
+  Threshold pixel count is left out because it needs a brightness threshold set per sample.
+  Vollath F4 (built in m06, in no agreed list) is removed. `lib/focus` holds the four C metrics
+  (task 16). JPEG size is computed only in measurement 6, on the host from the grey frames, and
+  labelled as an approximation of OpenFlexure's colour hardware encoder; it has no C version and
+  no QNX timing. This is a different use from the Flow B run dropped at m02, which stays dropped.
+  The loop still uses only Brenner. (m06 follow-up)
+
 ## Open
-- **The five focus metrics:** task 06 builds Brenner, Tenengrad, variance of the Laplacian,
-  normalised variance and Vollath F4; the owner checks them against the handover's metric table.
+- None.
