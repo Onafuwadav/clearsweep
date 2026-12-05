@@ -76,7 +76,7 @@ by hand. It is built and tested now on made-up test CSVs, before any real run ex
       value in a comment.
 - [ ] Each claim rule has a MET test and a NOT MET test, and refuses a condition with fewer than
       3 repeats.
-- [ ] `make analysis-test` writes `build/analysis/tables.md` from the test CSVs. A test shows it
+- [ ] `make analysis-test` writes `build/analysis-test/out/tables.md` from the test CSVs. A test shows it
       stops with a clear message, and writes nothing, if `check_results.py` fails on any input.
 - [ ] `tables.md` starts with the git commit and lists its input files.
 - [ ] `grep -rn "results/" tools/analyse.py` shows no path that writes under `results/`.

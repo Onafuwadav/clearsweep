@@ -113,7 +113,12 @@ file; only David changes it.
     shift and remainder are reported separately.
   - m4 out-of-stack frames: kept in per-frame z error (it is about position, not the image);
     sweeps containing one are dropped from peak error, and the number dropped is reported.
+  - m3 out-of-stack frames: as for m4, sweeps containing one stay in the wait, missed-frame and
+    ping statistics (they are about timing, not the image) and are dropped only from peak error,
+    with the number dropped shown in the m3 table. (m17 fix 1 review)
   - Statistics are given per repeat and per condition (all repeats pooled).
+  - `make analysis-test` writes to its own folder, `build/analysis-test/out/`, so test tables can
+    never sit beside real ones in `build/analysis/`.
 - **Every `TimerTimeout()` return value is checked.** On -1 the caller reports `errno` and treats
   the request as an error; it never sends without a deadline. This applies to tasks 11 to 14 and
   the codelab, which also fixes `bench/`'s unchecked calls. (m09 review)
