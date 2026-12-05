@@ -247,7 +247,7 @@ def m4_simple(root, name, method, timing, base, per_repeat, accel=100):
 # ---------------------------------------------------------------- measurement 5 runs
 
 def m5_run(root, name, fault, base, repeat, resume_ms, lost=(), edge_at=None, faults=1,
-           repeats=None, repeat_at=10):
+           repeats=None, repeat_at=10, resumed=True):
     """A 20-tile scan with `faults` faults at position 10 (csctl.fault_scan_pos), each resumed
     after resume_ms; scan positions in `lost` have no rows; `repeats` fault_repeat rows (default:
     one per fault). With repeat_at other than 10, position 10 is finished by a 'resume' row and
@@ -283,8 +283,9 @@ def m5_run(root, name, fault, base, repeat, resume_ms, lost=(), edge_at=None, fa
             {"t_ns": t, "process": "camd", "event": "fault_start", "detail": fault}])
         scand_log.append({"t_ns": t + 5, "process": "scand", "event": "camera_fault",
                           "scan_pos": 10})
-        scand_log.append({"t_ns": t + int(round(resume_ms * 1e6)), "process": "scand",
-                          "event": "scan_resumed", "scan_pos": 10})
+        if resumed:
+            scand_log.append({"t_ns": t + int(round(resume_ms * 1e6)), "process": "scand",
+                              "event": "scan_resumed", "scan_pos": 10})
     tables = {"scand-tile": ("scand-tile", tiles), "fault-log-scand": ("fault-log", scand_log)}
     tables.update(camd_logs)
     write_run(root, "m5", name, {"csctl.fault": fault, "csctl.fault_scan_pos": 10,
@@ -555,9 +556,34 @@ class TestM3(Base):
                   "abs_z_error_camera_timestamp_median_um": 0.15,
                   "abs_z_error_camera_timestamp_p95_um": 0.45,
                   "abs_z_error_naive_median_um": 0.25, "abs_z_error_naive_p95_um": 0.5,
-                  "inspectd_burst_mean_ms": 15, "sweeps_dropped_out_of_stack": 0}
+                  "inspectd_burst_mean_ms": 15,
+                  "sweeps_dropped_from_peak_error_out_of_stack": 0}
         for k, v in expect.items():
             self.assertAlmostEqual(s[k], v, msg=k)
+
+
+    def test_out_of_stack_sweep_kept_for_timing(self):
+        # Sweep 1: one scored frame, wait 1 ms, missed 0, pings 1, peak 50.5 with z_est = true
+        #   = 50.5 -> peak error 50.5 - ref 50.5 = 0.
+        # Sweep 2: one scored frame out of stack, wait 9 ms, missed 2, pings 4, peak 51.0 (true
+        #   51.4 -> error 0.9 if it were used). It stays in wait, missed and pings and is left
+        #   out of peak error only (decisions.md, "m3 out-of-stack frames").
+        # -> sweeps 2, captures 2, max wait 9, mean missed (0 + 2) / 2 = 1, pings 1 + 4 = 5,
+        #   dropped from peak error 1, peak error median 0.
+        s1 = sweep(1, [fr(1, z=50.5, true=50.5, naive=50.5, fit=1)], 0, peak=50.5, pings=1)
+        s2 = sweep(2, [fr(9, missed=2, z=51.0, true=51.4, naive=51.0, fit=1, oos=1)], 0,
+                   peak=51.0, pings=4)
+        m3_run(self.results, "m3", 2, "off", 10, 1, [s1, s2])
+        conditions, _ = self.analyse()
+        s = self.only(conditions, "m3")
+        expect = {"sweeps": 2, "captures": 2, "wait_max_ms": 9, "missed_per_sweep_mean": 1,
+                  "superd_pings_during_sweeps": 5,
+                  "sweeps_dropped_from_peak_error_out_of_stack": 1,
+                  "abs_peak_error_median_um": 0}
+        for k, v in expect.items():
+            self.assertAlmostEqual(s[k], v, msg=k)
+        self.assertIn("| dropped from peak error, out of stack |",
+                      (self.out / "tables.md").read_text())
 
 
 class TestM4(Base):
@@ -657,6 +683,16 @@ class TestM5(Base):
         conditions, _ = self.analyse()
         c = conditions["m5"][0]
         self.assertEqual(c.values("fault_repeats_not_at_fault_scan_pos"), [1])
+        self.assertEqual(c.values("tiles_lost"), [0])
+        self.assertFalse(analyse.run_passes_m5(c.stats[0]))
+
+    def test_fault_without_resume_fails(self):
+        # One fault_start and no scan_resumed: faults 1, resumes 0, so the run fails even
+        # though no tile is lost and the fault repeat is in place.
+        m5_run(self.results, "m5", "crash", 10, 1, 250, resumed=False)
+        conditions, _ = self.analyse()
+        c = conditions["m5"][0]
+        self.assertEqual((c.values("faults"), c.values("resumes")), ([1], [0]))
         self.assertEqual(c.values("tiles_lost"), [0])
         self.assertFalse(analyse.run_passes_m5(c.stats[0]))
 
@@ -848,6 +884,47 @@ class TestRefusals(Base):
                           err)
         self.assertIn("have identical contents", err)
         self.assertFalse(self.out.exists())
+
+    def test_rerun_with_different_contents_refused_naming_both(self):
+        # m2-cs-on repeat 1 run again into rerun/: same config and seed, same file names, but
+        # focusd-sweep.csv differs (another time). Both focusd-sweep paths are named as a rerun.
+        write_claim_data(self.results)
+        src = self.results / "m2-cs-on-r1"
+        dst = self.results / "rerun" / "m2-cs-on-r1"
+        shutil.copytree(src, dst)
+        p = dst / "focusd-sweep.csv"
+        lines = p.read_text().split("\n")
+        cols = lines[[l.startswith("sweep_id,") for l in lines].index(True)].split(",")
+        i = cols.index("t_reply_ns")
+        for n, l in enumerate(lines):
+            if l.startswith("1,"):
+                f = l.split(",")
+                f[i] = str(int(f[i]) + 1)
+                lines[n] = ",".join(f)
+        p.write_text("\n".join(lines))
+        code, err = self.stop_message()
+        self.assertEqual(code, 1)
+        self.assertIn("same format and file name but different contents", err)
+        self.assertIn(f"{src / 'focusd-sweep.csv'} and {p}", err)
+        self.assertFalse(self.out.exists())
+
+    def test_non_numeric_field_stops_and_removes_old_output(self):
+        # A good run writes out/; then pings in one focusd-sweep row is "x" (check_results counts
+        # fields, not numbers). AnalysisError naming the run and its files; old output removed.
+        write_claim_data(self.results)
+        self.analyse()
+        p = self.results / "m3-l1-on-r1" / "focusd-sweep.csv"
+        lines = p.read_text().split("\n")
+        n = next(k for k, l in enumerate(lines) if l.startswith("1,"))
+        lines[n] = lines[n].rsplit(",", 1)[0] + ",x"
+        p.write_text("\n".join(lines))
+        code, err = self.stop_message()
+        self.assertEqual(code, 1)
+        self.assertIn("run m3-l1-on-r1.conf (seed 4201) (m3): a field could not be read "
+                      "(ValueError", err)
+        self.assertIn(str(p), err)
+        self.assertIn("output files of an earlier run", err)
+        self.assertEqual([x.name for x in self.out.iterdir()], [])
 
     def renamed_copy(self, name):
         """Copy run folder `name` to renamed/, with its config file renamed in every stamp."""

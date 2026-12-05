@@ -102,6 +102,9 @@ CLAIM_ACCEL = 100.0            # plan, measurement 4: claims only at 100 um/s^2
 LOAD_FOR_HISTOGRAM = 2.0       # task 17: wait histogram at 2 x T
 FAULT_KINDS = ["crash", "hang_before", "hang_holding"]
 MEASUREMENT_LINE = re.compile(r"^#\s*(m[2-5])\s*:")
+# camd names each instance's files by its start time (docs/results-format.md, "Files and names"),
+# so one run may hold several of them; every other file name appears once per run.
+TIME_NAMED = re.compile(r"^(camd-frame|fault-log-camd)-[0-9]+\.csv$")
 
 PLOT_FILES = ["m3-missed-vs-load.png", "m3-wait-histogram-2T.png", "m4-z-error.png",
               "m5-time-to-resume.png"]
@@ -198,8 +201,11 @@ def load_runs(results_dir):
     for path in sorted(p for p in results_dir.rglob("*.csv") if p.is_file()):
         if path.relative_to(results_dir).as_posix() in check_results.EXEMPT:
             continue          # host-analysis files with their own header, not run output
-        files.append(read_stamped(path))
-    runs, seen, dupes = {}, {}, []
+        try:
+            files.append(read_stamped(path))
+        except (ValueError, KeyError, IndexError) as e:
+            raise AnalysisError(f"{path}: cannot be read ({type(e).__name__}: {e})") from None
+    runs, seen, named, dupes, reruns = {}, {}, {}, [], []
     for f in files:
         key = (f["stamp"]["config_file"], f["stamp"]["seed"], tuple(f["config"]))
         same = key + (f["stamp"]["format"], f["text"])
@@ -207,13 +213,26 @@ def load_runs(results_dir):
             dupes.append(f"{seen[same]} and {f['path']}")
             continue
         seen[same] = f["path"]
+        name = Path(f["path"]).name
+        if not TIME_NAMED.match(name):
+            nkey = key + (f["stamp"]["format"], name)
+            if nkey in named:
+                reruns.append(f"{named[nkey]} and {f['path']}")
+                continue
+            named[nkey] = f["path"]
         if key not in runs:
             runs[key] = Run(f)
         runs[key].add(f)
+    problems = []
     if dupes:
-        raise AnalysisError(
-            f"{len(dupes)} pairs of files of one run (same config and seed) have identical "
-            "contents (a rerun or a copy?); remove one of each pair:\n  " + "\n  ".join(dupes))
+        problems.append(f"{len(dupes)} pairs of files of one run (same config and seed) have "
+                        "identical contents (a copy?):\n  " + "\n  ".join(dupes))
+    if reruns:
+        problems.append(f"{len(reruns)} pairs of files of one run (same config and seed) have the "
+                        "same format and file name but different contents (a rerun?):\n  "
+                        + "\n  ".join(reruns))
+    if problems:
+        raise AnalysisError("\n".join(problems) + "\nRemove one file of each pair.")
     return list(runs.values()), files
 
 
@@ -492,15 +511,14 @@ def summarise_m2(raw):
 
 
 def raw_m3(run, refs):
-    """Measurement 3, one repeat: wait per capture, missed frames, peak error, pings."""
+    """Measurement 3, one repeat: wait per capture, missed frames, peak error, pings. A sweep with
+    an out-of-stack scored frame stays in every statistic but peak error, and is counted
+    (docs/notes/decisions.md, "Analysis rules": m3 out-of-stack frames)."""
     j = Joined(run, refs)
     raw = {k: [] for k in ("waits", "naive", "est", "missed", "late", "timeouts", "peak_err",
                            "pings", "bursts", "pings_total")}
     raw["dropped"] = [0]
     for sid, s in sorted(j.sweeps.items()):
-        if j.out_of_stack(sid):
-            raw["dropped"][0] += 1
-            continue
         frames = j.frames[sid]
         raw["waits"] += [(int(f["t_reply_ns"]) - int(f["t_send_ns"])) / 1e6 for f in frames]
         raw["missed"].append(sum(int(f["camd_missed"]) for f in frames if f["camd_missed"] != ""))
@@ -511,6 +529,9 @@ def raw_m3(run, refs):
             true_z = float(f["camd"]["true_z_um"])
             raw["naive"].append(float(f["z_naive_um"]) - true_z)
             raw["est"].append(float(f["z_est_um"]) - true_z)
+        if j.out_of_stack(sid):           # kept for timing; left out of peak error only
+            raw["dropped"][0] += 1
+            continue
         e = j.peak_error(sid, refs)
         if e is not None:
             raw["peak_err"].append(e)
@@ -527,7 +548,7 @@ def summarise_m3(raw):
     ape, an, ae = absl(raw["peak_err"]), absl(raw["naive"]), absl(raw["est"])
     return {
         "sweeps": (len(raw["missed"]), ""),
-        "sweeps_dropped_out_of_stack": (sum(raw["dropped"]), ""),
+        "sweeps_dropped_from_peak_error_out_of_stack": (sum(raw["dropped"]), ""),
         "captures": (len(waits), ""),
         "wait_median_ms": (median(waits), "ms"),
         "wait_p95_ms": (pct(waits, 95), "ms"),
@@ -735,7 +756,13 @@ def build_conditions(runs, refs):
     for (m, _), rs in sorted(groups.items(), key=lambda kv: kv[0]):
         c = Condition(m, rs[0].settings)
         for run in sorted(rs, key=lambda r: r.seed):
-            raw = RAW[m](run, refs)
+            try:
+                raw = RAW[m](run, refs)
+            except (ValueError, KeyError, IndexError) as e:
+                raise AnalysisError(
+                    f"run {run_label(run)} ({m}): a field could not be read "
+                    f"({type(e).__name__}: {e}); its files: "
+                    + ", ".join(f["path"] for f in run.files)) from None
             c.runs.append(run)
             c.lists.append(raw)
             c.stats.append(SUMMARISE[m](raw))
@@ -943,16 +970,18 @@ def claim_m4(conds):
 
 
 def run_passes_m5(st):
-    """0 lost tiles, at least 1 fault, one fault repeat per fault, all at csctl.fault_scan_pos."""
+    """0 lost tiles, at least 1 fault, one resume per fault, one fault repeat per fault, all at
+    csctl.fault_scan_pos."""
     faults = st["faults"][0]
-    return (st["tiles_lost"][0] == 0 and faults >= 1 and st["fault_repeats"][0] == faults
+    return (st["tiles_lost"][0] == 0 and faults >= 1 and st["resumes"][0] == faults
+            and st["fault_repeats"][0] == faults
             and st["fault_repeats_not_at_fault_scan_pos"][0] == 0)
 
 
 def claim_m5(conds):
     """Every run finishes with 0 lost tiles and exactly 1 fault repeat per fault."""
-    rule = ("Every run finishes with 0 lost tiles and exactly 1 fault repeat per fault, at the "
-            "faulted scan position, for each of crash, hang before receive and hang while "
+    rule = ("Every run finishes with 0 lost tiles, one resume and exactly 1 fault repeat per "
+            "fault, at the faulted scan position, for each of crash, hang before receive and hang while "
             "holding a request.")
     parts, failed = [], 0
     for kind in FAULT_KINDS:
@@ -962,7 +991,8 @@ def claim_m5(conds):
         bad = sum(1 for st in c.stats if not run_passes_m5(st))
         failed += bad
         parts.append(f"{kind}: lost {fmt_list(c.values('tiles_lost'))}, faults "
-                     f"{fmt_list(c.values('faults'))}, fault repeats "
+                     f"{fmt_list(c.values('faults'))}, resumes {fmt_list(c.values('resumes'))}, "
+                     f"fault repeats "
                      f"{fmt_list(c.values('fault_repeats'))}, of them not at the faulted "
                      f"position {fmt_list(c.values('fault_repeats_not_at_fault_scan_pos'))} "
                      f"({bad} runs fail)")
@@ -1098,7 +1128,9 @@ def tables_lines(head, conditions, claims, unused, refs, plots_note):
          "with no out-of-stack scored frame. It is limited by the plane spacing and reported, "
          "not compared."),
         ("m3", "Measurement 3: focusd's wait per capture under inspectd load",
-         [("captures", "captures"), ("median wait", "wait_median_ms"),
+         [("sweeps", "sweeps"),
+          ("dropped from peak error, out of stack", "sweeps_dropped_from_peak_error_out_of_stack"),
+          ("captures", "captures"), ("median wait", "wait_median_ms"),
           ("p95 wait", "wait_p95_ms"), ("p99 wait", "wait_p99_ms"), ("max wait", "wait_max_ms"),
           ("mean missed / sweep", "missed_per_sweep_mean"),
           ("mean late / sweep", "late_per_sweep_mean"),
@@ -1111,7 +1143,9 @@ def tables_lines(head, conditions, claims, unused, refs, plots_note):
           ("p95 abs z error, naive tagging (µm)", "abs_z_error_naive_p95_um"),
           ("mean inspectd burst (ms)", "inspectd_burst_mean_ms")],
          "Missed = sum of camd's missed count over the sweep's frames; late frames and timeouts "
-         "apart. Peak error's shift comes from the matched camd-frame rows."),
+         "apart. Sweeps with an out-of-stack scored frame stay in wait, missed-frame and ping "
+         "statistics, are left out of peak error, and are counted. Peak error's shift comes "
+         "from the matched camd-frame rows."),
         ("m4", "Measurement 4: z error and usable frames (zea)",
          [("scored frames", "scored_frames"),
           ("median abs z error", "abs_z_error_median_um"), ("p95 abs z error", "abs_z_error_p95_um"),
@@ -1263,7 +1297,13 @@ def run(results_dir, out_dir=DEFAULT_OUT, frames_dir=DEFAULT_FRAMES, commit=None
         raise AnalysisError(f"--out {out_dir} is inside the repository's results folder; "
                             "this tool never writes there")
     try:
-        return analyse_and_write(results_dir, out_dir, frames_dir, commit, reference)
+        try:
+            return analyse_and_write(results_dir, out_dir, frames_dir, commit, reference)
+        except (ValueError, KeyError, IndexError) as e:
+            # Anything not already caught and named above: index.txt, the reference file or a
+            # bug. Named by type and message; the old output is removed below all the same.
+            raise AnalysisError(f"stopped on {type(e).__name__}: {e} (input under {results_dir}, "
+                                f"{frames_dir}/index.txt or {reference})") from None
     except AnalysisError as e:
         removed = remove_outputs(out_dir)
         if removed:
