@@ -86,6 +86,19 @@ file; only David changes it.
   seeded. All are ASSUMPTIONS with no source. At 10 µm/s, moderate shifts z by about 0.2 µm and
   large by about 0.6 µm, so a blood-tile sweep's end frames stay inside the 4 µm stack.
   Measurements 2, 3 and 5 run at moderate; measurement 4 runs all three.
+- **Priority inheritance shows a clear difference** in the micro-benchmark (`results/bench/`), so
+  the plan's centrepiece stands; `make bench-summary` gives the numbers. (m09)
+- **`open()` on `/dev/cam0` is bounded by `superd`, not by `TimerTimeout()`.** The check showed
+  the deadline is used up by `open()`'s first kernel call (the path lookup). Accepted, not worked
+  around: the bound is ping interval + ping deadline + restart, `open()` never happens mid-sweep,
+  and the plan and README say so. Tasks 11 to 14 still set `TimerTimeout()` before every other
+  message to `camd`. (m09 review)
+- **The micro-benchmark's inheritance switch is a config key (`bench.inheritance`)**, not a
+  command-line flag, because the config is copied into every CSV's stamp. (m09)
+- **`bench-request` gets a `server_prio` column** (the priority the server reports it ran at), so
+  the evidence that inheritance happened is in the results files, not only in a console log.
+  Approved change to `docs/results-format.md` and `lib/stamp`; `results/bench/` is rerun. (m09
+  review)
 
 ## Open
 - None.
