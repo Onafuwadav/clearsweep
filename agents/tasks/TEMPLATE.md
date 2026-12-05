@@ -17,3 +17,5 @@ One or two sentences.
 
 ## Done when
 - [ ] Each line is something the Reviewer can check by running a command or reading a file.
+- [ ] (Only if the task writes a results file.) It follows CLAUDE.md rule 8: nothing is written
+      under `results/` when a check fails, and `make <name>` reruns it into `build/`.

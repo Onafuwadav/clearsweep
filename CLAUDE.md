@@ -36,6 +36,15 @@ plain words, in code comments and in what you write to him.
    `agents/handoff/NN.md`.
 7. Git: work only on your milestone branch. Never commit to, merge into, rebase or push `main`.
    Commit messages say what changed, not why.
+8. Results files come only from passing runs, and the Reviewer can rerun them:
+   - A program or script that writes a results file writes nothing under `results/` if any of
+     its own checks failed. It prints how many failed and exits non-zero.
+   - Every results file has a make target that writes a fresh copy under `build/`, never
+     `results/`, so the Reviewer can rerun it with `make` alone.
+   - If the file comes from fixed seeds and no timing, that target also compares the fresh copy
+     with the committed one, ignoring the `git_commit` line, as `make m1-check` does. If it
+     depends on timing, the target runs the checker on the fresh copy instead
+     (`make check-results RESULTS=build/<folder>`).
 
 ## Build and test
 
