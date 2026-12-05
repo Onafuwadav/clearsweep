@@ -26,22 +26,23 @@ STAMP = """# stamp: 1
 # config: run.base_seed = 1
 # config: run.repeat = 0
 # config: bench.inheritance  = {inh}   # a comment
-seq,t_send_ns,t_reply_ns,outcome,err
+seq,t_send_ns,t_reply_ns,outcome,err,server_prio
 """
 
 
-def make_csv(name, inh, waits_ms, timeouts=0, errors=0):
-    """A bench-request CSV whose ok rows have the given waits (ms), then timeouts and errors."""
+def make_csv(name, inh, waits_ms, timeouts=0, errors=0, prio=50):
+    """A bench-request CSV whose ok rows have the given waits (ms) and server priority, then
+    timeouts and errors."""
     rows = []
     t = 1000
     for w in waits_ms:
-        rows.append(f"{len(rows) + 1},{t},{t + int(round(w * 1e6))},ok,")
+        rows.append(f"{len(rows) + 1},{t},{t + int(round(w * 1e6))},ok,,{prio}")
         t += 10**8
     for _ in range(timeouts):
-        rows.append(f"{len(rows) + 1},{t},{t + 66700000},timeout,ETIMEDOUT")
+        rows.append(f"{len(rows) + 1},{t},{t + 66700000},timeout,ETIMEDOUT,")
         t += 10**8
     for _ in range(errors):
-        rows.append(f"{len(rows) + 1},{t},{t + 5},error,ESRCH")
+        rows.append(f"{len(rows) + 1},{t},{t + 5},error,ESRCH,")
         t += 10**8
     return STAMP.format(name=name, inh=inh) + "\n".join(rows) + "\n# pings: none\n"
 
@@ -66,17 +67,25 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((s["requests"], s["ok"], s["timeout"], s["error"]), (7, 4, 2, 1))
         self.assertAlmostEqual(s["median"], 2.0)
         self.assertAlmostEqual(s["max"], 4.0)
+        self.assertEqual(s["server_prio"], {"50": 4})   # answered requests only
 
     def test_no_answered_requests(self):
         s = bench_summary.summarise(make_csv("off.conf", "off", [], timeouts=3))
         self.assertEqual(s["ok"], 0)
         self.assertIsNone(s["median"])
         self.assertIsNone(s["max"])
+        self.assertEqual(s["server_prio"], {})
+
+    def test_fmt_prios(self):
+        self.assertEqual(bench_summary.fmt_prios({}), "-")
+        self.assertEqual(bench_summary.fmt_prios({"50": 1000}), "50:1000")
+        self.assertEqual(bench_summary.fmt_prios({"50": 3, "10": 997}), "10:997 50:3")
 
     def test_main_prints_one_line_per_file(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "bench-request-a.csv").write_text(make_csv("a.conf", "on", [0.1] * 10))
-            Path(d, "bench-request-b.csv").write_text(make_csv("b.conf", "off", [5.0] * 10))
+            Path(d, "bench-request-b.csv").write_text(make_csv("b.conf", "off", [5.0] * 10,
+                                                               prio=10))
             out = io.StringIO()
             with redirect_stdout(out):
                 rc = bench_summary.main([d])
@@ -85,6 +94,8 @@ class SummaryTests(unittest.TestCase):
             self.assertIn("bench-request-a.csv", text)
             self.assertIn("bench-request-b.csv", text)
             self.assertIn("5.000", text)
+            self.assertIn("50:10", text)
+            self.assertIn("10:10", text)
 
     def test_main_refuses_a_broken_file(self):
         with tempfile.TemporaryDirectory() as d:
