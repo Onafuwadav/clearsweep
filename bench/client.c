@@ -10,7 +10,9 @@
  *
  * Rows stay in memory while requests are being sent (nothing touches the disk mid-run). After
  * the last request it writes them as a stamped CSV in the `bench-request` format
- * (docs/results-format.md), through a temporary file renamed into place.
+ * (docs/results-format.md), through a temporary file renamed into place. The `server_prio`
+ * column is the priority the server's reply says it ran at while working (answered requests
+ * only), so the CSV itself shows whether inheritance happened.
  *
  * Its own checks: no row's reply time is before its send time, and no request ended in an error other than a
  * timeout (an error means the server is gone, so the run is broken). If any check fails it
@@ -86,9 +88,12 @@ static int write_csv(const char *path, const struct row *rows, long n)
     int rc = stamp_write(f, STAMP_BENCH_REQUEST, "bench-client", &cfg, &ri, err, sizeof err);
     for (long i = 0; rc == STAMP_OK && i < n; i++) {
         const struct row *r = &rows[i];
-        if (fprintf(f, "%ld,%lld,%lld,%s,%s\n", i + 1, (long long)r->t_send_ns,
+        char prio[16] = "";   /* server_prio: only for answered requests */
+        if (r->outcome == 0)
+            snprintf(prio, sizeof prio, "%d", r->server_prio);
+        if (fprintf(f, "%ld,%lld,%lld,%s,%s,%s\n", i + 1, (long long)r->t_send_ns,
                     (long long)r->t_reply_ns, outcome_name[r->outcome],
-                    r->outcome == 0 ? "" : bench_errname(r->err)) < 0) {
+                    r->outcome == 0 ? "" : bench_errname(r->err), prio) < 0) {
             snprintf(err, sizeof err, "write failed");
             rc = STAMP_EIO;
         }

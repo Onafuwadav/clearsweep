@@ -3,7 +3,7 @@
 
 Usage:
     python3 tools/bench_summary.py [FOLDER]      (default: results/bench)
-    make bench-summary                           (RESULTS=FOLDER to change it)
+    make bench-summary                           (BENCH_RESULTS=FOLDER to change it)
 
 Reads every `bench-request` CSV in FOLDER (bench/run.sh writes one per run: inheritance on and
 off). Each file is first checked with tools/check_results.py's rules; a file that fails is
@@ -15,6 +15,9 @@ requests in milliseconds: median, p95, p99 and max. The wait is t_reply_ns - t_s
 the send until the send returned). Percentiles use the nearest-rank method: the p-th percentile
 of n sorted waits is the value at rank ceil(p/100 * n), counting from 1; the median is p50.
 Timed-out requests are counted, not included in the wait figures (their wait is the deadline).
+Last, it prints the server priorities seen: from the server_prio column of the answered
+requests, each priority with how many requests the server ran at it (for example "50:1000"),
+which shows whether priority inheritance happened.
 
 Exits 1 if a file fails the check or the folder holds no bench-request CSV, 2 if the folder
 cannot be read, 0 otherwise.
@@ -62,11 +65,25 @@ def summarise(text):
     for name, p in (("median", 50), ("p95", 95), ("p99", 99)):
         s[name] = percentile(waits, p) if waits else None
     s["max"] = waits[-1] if waits else None
+    prios = {}
+    for r in rows:
+        if r[3] == "ok":
+            prios[r[5]] = prios.get(r[5], 0) + 1
+    s["server_prio"] = prios   # {priority text: answered requests}
     return s
 
 
 def fmt_ms(v):
     return "-" if v is None else f"{v:.3f}"
+
+
+def fmt_prios(prios):
+    """{"50": 1000} -> "50:1000"; several are sorted by priority; none -> "-"."""
+    if not prios:
+        return "-"
+    def key(p):
+        return (0, int(p)) if p.lstrip("-").isdigit() else (1, p)
+    return " ".join(f"{p or '(empty)'}:{n}" for p, n in sorted(prios.items(), key=lambda x: key(x[0])))
 
 
 def main(argv=None):
@@ -99,13 +116,15 @@ def main(argv=None):
         return 1
 
     head = (f"{'file':<34} {'inheritance':>11} {'requests':>8} {'ok':>6} {'timeouts':>8} "
-            f"{'errors':>6} {'median ms':>10} {'p95 ms':>9} {'p99 ms':>9} {'max ms':>9}")
+            f"{'errors':>6} {'median ms':>10} {'p95 ms':>9} {'p99 ms':>9} {'max ms':>9}  "
+            f"server prio:requests")
     print(head)
     for path, text in files:
         s = summarise(text)
         print(f"{path.name:<34} {s['inheritance']:>11} {s['requests']:>8} {s['ok']:>6} "
               f"{s['timeout']:>8} {s['error']:>6} {fmt_ms(s['median']):>10} "
-              f"{fmt_ms(s['p95']):>9} {fmt_ms(s['p99']):>9} {fmt_ms(s['max']):>9}")
+              f"{fmt_ms(s['p95']):>9} {fmt_ms(s['p99']):>9} {fmt_ms(s['max']):>9}  "
+              f"{fmt_prios(s['server_prio'])}")
     print("wait = t_reply_ns - t_send_ns of answered (ok) requests; percentiles by nearest rank")
     return 0
 

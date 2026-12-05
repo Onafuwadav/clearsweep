@@ -19,7 +19,7 @@
 # config: camd.inheritance = off
 # config: inspectd.load_t  = 2.0
 # config: staged.accel_um_s2 = 100
-seq,t_send_ns,t_reply_ns,outcome,err
-1,2,3,4,5
-,,,,
+seq,t_send_ns,t_reply_ns,outcome,err,server_prio
+1,2,3,4,5,6
+,,,,,
 # pings: none

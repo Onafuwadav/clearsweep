@@ -28,8 +28,9 @@ What should happen:
 - **Inheritance off.** The server stays at 10. If the hog is busy, the server cannot run until
   the hog sleeps, so the client waits up to the hog's busy time plus the work.
 
-Each reply also says which priority the server ran at, and the client prints a count of them.
-That shows inheritance happening (or not), apart from the timings.
+Each reply also says which priority the server ran at. The client stores it in the CSV's
+`server_prio` column and `make bench-summary` counts it, so the results files show inheritance
+happening (or not), apart from the timings.
 
 ## The QNX calls, in plain words
 

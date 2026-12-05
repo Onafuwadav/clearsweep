@@ -72,7 +72,7 @@
 #define STAMP_COLS_INSPECTD_BURST "seq,t_start_ns,t_end_ns"
 
 #define STAMP_BENCH_REQUEST  "bench-request"
-#define STAMP_COLS_BENCH_REQUEST "seq,t_send_ns,t_reply_ns,outcome,err"
+#define STAMP_COLS_BENCH_REQUEST "seq,t_send_ns,t_reply_ns,outcome,err,server_prio"
 
 /* Every format name, NULL-terminated, in the order above. */
 extern const char *const stamp_formats[];
