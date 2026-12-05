@@ -1,0 +1,23 @@
+# Made-up index for the tile-numbering tests (tests/test_tiles.c, tools/test_tile_numbering.py,
+# tests/qnx/test_staged.c). Same columns as the index tools/convert.py writes; not real data.
+# Rows are in the converter's order (x, then y), and USAF/11 comes before zea/8, so the tests
+# see the numbering sort them. tile_x and tile_y are chosen so that sorting them as text would
+# give a different order than sorting them as numbers.
+# columns: stack tile_x tile_y plane z_steps z_um width height file
+tile_example -4000 800 0 -1662 -83.1000 832 624 tile_example/-4000_800/-1662.raw
+tile_example -4000 800 1 -1652 -82.6000 832 624 tile_example/-4000_800/-1652.raw
+tile_example -4000 1000 0 -1584 -79.2000 832 624 tile_example/-4000_1000/-1584.raw
+tile_example -4000 1000 1 -1574 -78.7000 832 624 tile_example/-4000_1000/-1574.raw
+tile_example 500 800 0 -1200 -60.0000 832 624 tile_example/500_800/-1200.raw
+tile_example 500 800 1 -1190 -59.5000 832 624 tile_example/500_800/-1190.raw
+tile_example 500 1000 1 -1100 -55.0000 832 624 tile_example/500_1000/-1100.raw
+tile_example 500 1000 0 -1110 -55.5000 832 624 tile_example/500_1000/-1110.raw
+tile_example 1000 800 0 -900 -45.0000 832 624 tile_example/1000_800/-900.raw
+tile_example 1000 800 1 -890 -44.5000 832 624 tile_example/1000_800/-890.raw
+tile_example 1000 1000 0 -1000 -50.0000 832 624 tile_example/1000_1000/-1000.raw
+tile_example 1000 1000 1 -990 -49.5000 832 624 tile_example/1000_1000/-990.raw
+USAF/11 0 0 0 1134 56.7000 832 624 USAF/11/1134.raw
+USAF/11 0 0 1 1184 59.2000 832 624 USAF/11/1184.raw
+zea/8 0 0 0 6895 344.7500 832 624 zea/8/6895.raw
+zea/8 0 0 1 6915 345.7500 832 624 zea/8/6915.raw
+zea/8 0 0 2 6935 346.7500 832 624 zea/8/6935.raw

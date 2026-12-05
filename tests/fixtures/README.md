@@ -10,3 +10,8 @@ Inputs for the host tests. None of these are results.
   `tools/test_check_results.py` checks them, then breaks copies of them to test that
   `tools/check_results.py` rejects each problem. `make check-results RESULTS=tests/fixtures/results`
   checks them directly.
+- `tiles/index.txt`: a made-up frames index (8 tiles) for the tile numbering. Expected tile
+  numbers, from 0: blood tiles by y then x: (-4000, 800) 0, (500, 800) 1, (1000, 800) 2,
+  (-4000, 1000) 3, (500, 1000) 4, (1000, 1000) 5; zea/8 6; USAF/11 7. `tests/test_tiles.c`
+  checks `lib/tiles`, `tools/test_tile_numbering.py` checks `tools/analyse.py`, and
+  `tests/qnx/test_staged.c` uses it as `staged`'s tile list.
