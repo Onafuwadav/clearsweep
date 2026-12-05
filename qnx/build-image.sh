@@ -13,13 +13,17 @@
 #            a reboot of the guest. GUEST_DATA_MB (qnx/config.sh) sets its extra size.
 #   sshd     started at boot; root may log in with the public key passed to --ssh-ident.
 #
-# Building again replaces the whole disk, /data included.
+# Building again replaces the whole disk, /data included, so if the disk already exists this
+# script refuses unless FORCE=1 is set (make image FORCE=1).
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
 guest_lock
 if guest_pid >/dev/null; then
     die "the guest is running; stop it first with: make guest-stop"
+fi
+if [ -e "$GUEST_IMAGE_DIR/output/disk-qemu" ] && [ "${FORCE:-}" != 1 ]; then
+    die "the guest disk already exists ($GUEST_IMAGE_DIR/output/disk-qemu); rebuilding wipes /data. To rebuild anyway: make image FORCE=1"
 fi
 load_sdp_env
 command -v mkqnximage >/dev/null || die "mkqnximage not found after sourcing $QNX_ENV"

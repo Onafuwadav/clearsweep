@@ -99,6 +99,46 @@ class GuestScriptTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("not running", r.stderr)
 
+    def make_fake_disk(self):
+        out = os.path.join(self.tmp.name, "image", "output")
+        os.makedirs(out)
+        disk = os.path.join(out, "disk-qemu")
+        with open(disk, "w") as f:
+            f.write("existing disk")
+        return disk
+
+    def test_image_refuses_when_disk_exists(self):
+        disk = self.make_fake_disk()
+        for force in (None, "", "0", "yes"):
+            if force is None:
+                self.env.pop("FORCE", None)
+            else:
+                self.env["FORCE"] = force
+            r = self.run_script("build-image.sh")
+            self.assertEqual(r.returncode, 1, (force, r.stderr))
+            self.assertIn("FORCE=1", r.stderr)
+            with open(disk) as f:
+                self.assertEqual(f.read(), "existing disk")
+
+    def test_image_force_gets_past_the_refusal(self):
+        # With FORCE=1 the script goes on to the SDP step; an SDP path that does not exist
+        # stops it there, so nothing is built and the fake disk is untouched.
+        disk = self.make_fake_disk()
+        self.env.update(FORCE="1", QNX_ENV=os.path.join(self.tmp.name, "no-sdp-env.sh"))
+        r = self.run_script("build-image.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("already exists", r.stderr)
+        self.assertIn("environment script not found", r.stderr)
+        with open(disk) as f:
+            self.assertEqual(f.read(), "existing disk")
+
+    def test_make_image_refuses_when_disk_exists(self):
+        self.make_fake_disk()
+        r = subprocess.run(["make", "-s", "-C", REPO, "image"], env=self.env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FORCE=1", r.stderr)
+
     def test_start_refuses_without_image(self):
         r = self.run_script("start-guest.sh")
         self.assertEqual(r.returncode, 1)

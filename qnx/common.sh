@@ -58,12 +58,23 @@ SSH_COMMON_OPTS=(
     -o UserKnownHostsFile=/dev/null
     -o LogLevel=ERROR
     -o ConnectTimeout=5
+    # Send a keep-alive every 5 s; give up after 3 unanswered (about 15 s), so a guest that
+    # stops answering mid-command cannot leave SSH waiting forever.
+    -o ServerAliveInterval=5
+    -o ServerAliveCountMax=3
 )
 
 # Run a command line in the guest as root, through SSH. Prints the command's output; returns
 # its exit code, or 255 if SSH itself failed.
 guest_ssh() {
     ssh "${SSH_COMMON_OPTS[@]}" -p "$GUEST_SSH_PORT" root@127.0.0.1 "$@"
+}
+
+# Same as guest_ssh, but give up after $1 seconds (timeout ends SSH; exit code 124).
+guest_ssh_within() {
+    local seconds=$1
+    shift
+    timeout "$seconds" ssh "${SSH_COMMON_OPTS[@]}" -p "$GUEST_SSH_PORT" root@127.0.0.1 "$@"
 }
 
 # Copy host files or folders into a guest folder.
