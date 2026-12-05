@@ -15,6 +15,7 @@ A task can start once everything in its "Needs" line is merged into `main`.
 | 12 `focusd` | m05, m06, m11 | QNX guest |
 | 13 `scand`, `superd`, faults | m03, m12 | QNX guest |
 | 14 `inspectd`, run matrix | m09, m13 | QNX guest |
+| 15 measurement 1 follow-ups (from the m06 review) | m06 | host |
 
 Not written yet, because they depend on results: analysis plots and README tables, the README,
 the codelab, `httpd` and the dashboard, secpol, measurements 6 and 7.
