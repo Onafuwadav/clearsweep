@@ -175,7 +175,8 @@ $(Q_LIB): $(Q_LIB_OBJ)
 	$(QCC) -Vgcc_ntox86_64 -A $@ $^
 
 # Keep these objects (make would otherwise delete them as in-between files and relink each time).
-.SECONDARY: $(addsuffix .o,$(Q_BENCH_BIN) $(Q_TEST_BIN))
+.SECONDARY: $(addsuffix .o,$(Q_BENCH_BIN) $(Q_TEST_BIN)) \
+            $(patsubst %.c,$(QBUILD)/%.o,$(wildcard src/*/*.c))
 
 $(QBUILD)/bench/%: $(QBUILD)/bench/%.o $(Q_LIB)
 	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
