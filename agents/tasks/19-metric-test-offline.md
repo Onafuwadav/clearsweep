@@ -67,7 +67,9 @@ inside the sweep) is a later task.
     `focus_fit` over each of the 20 stacks' planes in z order and reports the status (OK, EDGE
     or LOW_SIGNAL) and the fitted peak against the by-eye pick, in planes. It is written to
     `m6-fit.csv`.
-  - **Reference focus table:** `reference-focus.csv`, one row per stack in `index.txt`, with
+  - **Reference focus table:** `reference-focus.csv`, in the layout `tools/analyse.py` (task 17)
+    reads: a `# git_commit:` header line, then the columns `stack, tile_x, tile_y, z_um, rule`.
+    One row per stack in `index.txt`, with
     the rule from `decisions.md` ("Reference focus"): the by-eye pick for zea/8 and USAF/11, and
     the four-metric consensus for every blood tile. Each row says which rule it used.
   - It refuses to run, and writes nothing, if the picks file is missing, has fewer than 20

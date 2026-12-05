@@ -21,8 +21,10 @@ run every measurement condition overnight without anyone watching.
   runmask pinning `focusd`, `camd` and `inspectd` to core 0.
 - `tools/make_configs.py`: writes one config per condition for measurements 2 to 5 into
   `configs/`, with the repeats' seeds, exactly as the "Measurements" table lists them.
-  Make target: `make configs`. Accelerations, speed and settle time come from
-  `docs/notes/decisions.md`.
+  Make target: `make configs`. Accelerations, speed, settle time and the timing-knob values come
+  from `docs/notes/decisions.md`. Every config's first line is `# mN: <condition>` (N = the
+  measurement), and every key that names its condition is written out in full, never left to a
+  default, because `tools/analyse.py` (task 17) reads both.
 - `tools/run_matrix`: a shell script run in the guest. Before each config, check every key in the
   whole file is known, so a typo under a process that is not started still fails. For each config: restart all processes,
   run the sweeps or scan, stamp and collect the CSVs; kill and log a config that runs past its

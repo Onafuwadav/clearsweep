@@ -21,7 +21,9 @@ first version of `include/clearsweep.h` with the stage's commands.
   GET_POS and MOVE_XY on `/dev/focus`, and POS_AT on `/dev/focus_sim`. Times in nanoseconds as
   64-bit integers from CLOCK_MONOTONIC; z in µm as `double` with the step size stated. A tile is
   identified by its number in the tile list sorted by y, then x; zea/8 and USAF/11 each count as one
-  tile. Say so in a comment.
+  tile, numbered after the blood tiles, zea/8 before USAF/11. Use exactly the numbering in
+  `tools/analyse.py` (task 17), including whether it counts from 0 or 1; if they differ, stop and
+  ask. Say so in a comment.
 - `src/staged/`: a resource manager registering `/dev/focus` (moves; replies with the commanded
   plan or reported z) and `/dev/focus_sim` (true z and tile at time t). Base priority 10, runs at
   its caller's priority. MOVE_XY sets the tile and waits a fixed delay (parameter, ASSUMPTION).
