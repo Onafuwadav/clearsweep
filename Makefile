@@ -25,6 +25,17 @@
 #   make guest CMD='<command>'   run one command in the guest; prints output and exit code
 #   make run-info       write build/qnx/run-info.txt from the running guest (clean worktree,
 #                       after make qnx), then check it with the same parser the guest uses
+#
+# Priority micro-benchmark (task 09; guest running, after make qnx and make run-info from a
+# clean commit):
+#   make bench          run bench/run.sh: inheritance on and off in the guest, stamped CSVs
+#                       into results/bench/ (nothing written there if a run or check fails)
+#   make bench-checks   run bench/checks/run.sh: the QNX behaviour checks, stamped output into
+#                       results/bench/checks.txt (nothing written there if a check fails)
+#   make bench-summary  print median, p95, p99, max wait and timeouts for each bench CSV in
+#                       BENCH_RESULTS (default results/bench)
+#   make bench-rerun    both runs again into build/bench/ (never results/), then
+#                       make check-results and the summary on that copy, for the Reviewer
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -44,6 +55,7 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
 .PHONY: all test clean check-results neighbour-check m1 m1-check
 .PHONY: qnx qnx-test image guest-start guest-stop guest run-info
+.PHONY: bench bench-checks bench-summary bench-rerun
 
 all: $(LIB_OBJ) $(TEST_BIN)
 
@@ -180,6 +192,25 @@ $(BUILD)/tests/check_run_info: tests/check_run_info.c $(LIB_OBJ)
 run-info: $(BUILD)/tests/check_run_info
 	qnx/run-info.sh $(QBUILD)/run-info.txt
 	$(BUILD)/tests/check_run_info $(QBUILD)/run-info.txt
+
+# ---- Priority micro-benchmark (task 09) ---------------------------------------------------
+BENCH_RESULTS ?= results/bench
+
+bench:
+	bench/run.sh results/bench
+
+bench-checks:
+	bench/checks/run.sh results/bench
+
+bench-summary:
+	python3 tools/bench_summary.py $(BENCH_RESULTS)
+
+# The benchmark depends on timing, so a rerun is checked, not compared with the committed files.
+bench-rerun:
+	bench/run.sh $(BUILD)/bench
+	bench/checks/run.sh $(BUILD)/bench
+	python3 tools/check_results.py $(BUILD)/bench
+	python3 tools/bench_summary.py $(BUILD)/bench
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
