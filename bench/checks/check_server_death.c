@@ -25,6 +25,7 @@
  *   TimerTimeout()    t/timertimeout.html: the 5 s deadline on each devctl() (one message).
  *   open(), close()   o/open.html, c/close.html.
  *   kill(pid, SIGKILL)  k/kill.html: end the server at once; it cannot catch SIGKILL.
+ *   pause()           p/pause.html: wait until a signal arrives; here, forever (the hang).
  *   pthread_self()    p/pthread_self.html: the calling thread's ID, to look up its state.
  */
 #include <devctl.h>

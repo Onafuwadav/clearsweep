@@ -31,6 +31,9 @@
  *                    received the message via MsgReceive*() and has specified _NTO_CHF_UNBLOCK".
  *   MsgReceive()     m/msgreceive.html: returns 0 for a pulse, which fills a struct _pulse.
  *   MsgReply()       m/msgreply.html: ESRCH if the client "is no longer REPLY-blocked".
+ *   ConnectDetach(coid), ChannelDestroy(chid)
+ *                          c/connectdetach.html, c/channeldestroy.html: close the connection and
+ *                          remove the channel once a case is done.
  *   pthread_create(), pthread_join()  p/pthread_create.html, p/pthread_join.html.
  */
 #include "checks.h"
