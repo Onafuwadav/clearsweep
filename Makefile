@@ -183,9 +183,10 @@ $(QBUILD)/bench/%: $(QBUILD)/bench/%.o $(Q_LIB)
 $(QBUILD)/tests/qnx/%: $(QBUILD)/tests/qnx/%.o $(Q_LIB)
 	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
 
-# .SECONDEXPANSION lets a program's prerequisites name its own folder's .c files.
+# .SECONDEXPANSION lets a program's prerequisites name its own folder's .c files. (No `%` may
+# appear inside the function calls: in a pattern rule make would replace it with the stem.)
 .SECONDEXPANSION:
-$(QBUILD)/bin/%: $$(patsubst %.c,$(QBUILD)/%.o,$$(wildcard src/$$*/*.c)) $(Q_LIB)
+$(QBUILD)/bin/%: $$(foreach f,$$(wildcard src/$$*/*.c),$(QBUILD)/$$(basename $$f).o) $(Q_LIB)
 	@mkdir -p $(dir $@)
 	$(QCC) $(QCFLAGS) $(filter %.o,$^) $(Q_LIB) -o $@ $(QLDLIBS)
 
