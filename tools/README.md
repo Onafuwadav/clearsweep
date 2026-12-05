@@ -23,3 +23,19 @@ data from `test_analyse.py`, into its own folder `build/analysis-test/out/`.
   missing, peak and final focus errors are skipped and `tables.md` says so.
 - Shift sources: measurement 2's final focus error uses `staged-move` (no shift); measurements 3
   and 4's peak error use the matched `camd-frame` rows of the sweep's in-fit frames.
+
+## m6_sheet.py, m6_offline.py, focuslib.py (measurement 6, offline half; task 19)
+
+- `make m6-sheets FRAMES=<dir>`: `m6_sheet.py` writes `build/m6/sheets/<stack>.html` for the 20
+  test stacks (zea/8, USAF/11, 18 blood tiles drawn with seed 19), each plane labelled only with
+  its plane number and z, and `build/m6/picks-template.csv`. the owner fills the template in and
+  commits it as `docs/notes/by-eye-picks.csv`.
+- `make m6-offline FRAMES=<dir>`: `m6_offline.py` into `build/m6/`. It refuses, and writes
+  nothing, without a complete picks file. The four C metrics come from `build/libfocus.so`
+  (built by `make`) through `focuslib.py` (ctypes); JPEG size is Pillow at quality 75, labelled
+  as an approximation of OpenFlexure's colour hardware encoder. Sun et al.'s criteria, the
+  SYNTHETIC conditions and every ASSUMPTION are described at the top of `m6_offline.py`.
+- `make m6-results FRAMES=<dir>`: the same into `results/`, only from a clean worktree with the
+  picks file committed, and only if every check passed.
+- `make m6-check FRAMES=<dir>`: reruns into `build/m6/` and compares with `results/`, leaving out
+  the `git_commit` line and the lines marked `[host timing, not QNX]`.
