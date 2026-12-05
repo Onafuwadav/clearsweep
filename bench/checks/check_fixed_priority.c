@@ -21,6 +21,9 @@
  *                          the thread that sent the message." _NTO_CHF_FIXED_PRIORITY: "Receiving
  *                          threads won't change their priorities to those of the sending threads."
  *   ConnectAttach(), MsgSend(), MsgReceive(), MsgReply()  as in bench/client.c and server.c.
+ *   ConnectDetach(coid), ChannelDestroy(chid)
+ *                          c/connectdetach.html, c/channeldestroy.html: close the connection and
+ *                          remove the channel once a case is done.
  *   pthread_attr_setinheritsched(PTHREAD_EXPLICIT_SCHED), pthread_attr_setschedpolicy(),
  *   pthread_attr_setschedparam(), pthread_create(), pthread_join()
  *                          p/pthread_attr_setinheritsched.html, p/pthread_attr_setschedpolicy.html,
