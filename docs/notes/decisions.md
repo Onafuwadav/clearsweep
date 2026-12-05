@@ -66,6 +66,26 @@ file; only the owner changes it.
   `docs/results-format.md`'s "full command line" is read with this exception. (m08 review)
 - **QEMU's built-in (user-mode) networking, not bridge networking.** It needs no `sudo`, and only
   this computer can reach the guest. `httpd`'s port will be forwarded the same way as SSH. (m08)
+- **The loop's metric is chosen by the offline test, before `focusd` is built, by this rule
+  (fixed before any result exists).** Another C metric (Tenengrad, normalised variance or
+  OpenFlexure's Laplacian) replaces Brenner only if it beats Brenner on all three:
+  1. closer to the owner's by-eye pick on more of the 20 stacks than Brenner is (ties count for
+     Brenner);
+  2. fooled by the near-black, dimmed or noisy frames no more often than Brenner;
+  3. host time per frame at most 3 × Brenner's.
+  Otherwise Brenner stays. JPEG size cannot win (no C version). If more than one metric passes,
+  the one closer on more stacks wins. The QNX timing in measurement 6's later half is reported
+  only. (Task 19 applies the rule; the result is recorded here by the owner.)
+- **Reference focus for the analysis:** zea/8 and USAF/11 use the owner's by-eye pick. Blood tiles use
+  the consensus of the four C metrics: the median of their sharpest-plane z values, rounded to
+  the nearest plane (the lower plane on a tie). Neither depends on the loop's own metric. Task 19
+  writes the table (`results/reference-focus.csv`); task 17 reads it. Task 19's files
+  under `results/` go on the checker's exempt list, like `m1-metrics.csv`.
+- **Timing knobs** (`camd.ts_offset_ms` / `camd.ts_jitter_ms` / `staged.cmd_delay_ms`): none
+  0 / 0 / 0; moderate 10 / ±2 / 10; large 30 / ±5 / 30. Jitter is uniform within ± that size,
+  seeded. All are ASSUMPTIONS with no source. At 10 µm/s, moderate shifts z by about 0.2 µm and
+  large by about 0.6 µm, so a blood-tile sweep's end frames stay inside the 4 µm stack.
+  Measurements 2, 3 and 5 run at moderate; measurement 4 runs all three.
 
 ## Open
 - None.
