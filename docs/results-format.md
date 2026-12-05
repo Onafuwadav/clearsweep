@@ -432,6 +432,7 @@ Written by the priority micro-benchmark's client: one row per request.
 | `t_reply_ns` | ns | when the send returned | benchmark: wait |
 | `outcome` | – | `ok`, `timeout` or `error` | benchmark: timeouts |
 | `err` | – | the error name (for example `ETIMEDOUT`); empty if `ok` | benchmark: which error |
+| `server_prio` | – | the priority the server reports it ran at while doing the request's work; empty unless `ok` | benchmark: inheritance happened (the client's 50) or not (the server's own 10) |
 
 ## What each measurement needs
 
