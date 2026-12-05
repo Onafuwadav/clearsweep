@@ -9,8 +9,10 @@
  * plane. They are not microscope images. One synthetic sharp pattern (dark round "cells" with a
  * darker rim on a bright, finely speckled background) is made here, and each plane of a sweep
  * is that pattern blurred by an amount that grows with the plane's distance from the best
- * plane. Each of the five metrics scores every frame, and the peak fit gives a peak z. The check
- * is that every metric's peak is within 1 frame of the best on every sweep. Sweeps 1, 3, 5, ...
+ * plane. Each of the four metrics in lib/focus (Brenner, Tenengrad, the Laplacian and
+ * normalised variance) scores every frame, and the peak fit gives a peak z. JPEG size, the fifth
+ * metric in measurement 6, is computed on the host and is not tested here. The check is that
+ * every metric's peak is within 1 frame of the best on every sweep. Sweeps 1, 3, 5, ...
  * (half of them) show each plane in 1 or 2 frames, as a sweep across a blood tile does, so the
  * fit is tested on frames that score exactly the same; none of them may be called EDGE.
  * This is done twice: the "tuning" group (the 20 sweeps fit_fraction was chosen on) and the
@@ -73,12 +75,35 @@ static void test_metrics_image_a(void)
      *   T = 6400 + 400 = 6800 */
     CHECK(focus_tenengrad(img_a, 4, 3, &v) == FOCUS_OK && near(v, 6800.0));
 
-    /* Variance of the Laplacian, at (1,1) and (1,2):
-     *   L(1,1) = 20 + 20 + 10 + 30 - 4*50 =  80 - 200 = -120
-     *   L(1,2) = 30 + 30 + 50 + 40 - 4*30 = 150 - 120 =   30
-     *   mean = (-120 + 30)/2 = -45; deviations -75 and +75
-     *   V = (75^2 + 75^2)/2 = 5625 */
-    CHECK(focus_varlap(img_a, 4, 3, &v) == FOCUS_OK && near(v, 5625.0));
+    /* OpenFlexure's Laplacian, at the pixels with all 4 neighbours, (1,1) and (1,2):
+     *   L(1,1) = up + down + left + right - 4*centre = 20 + 20 + 10 + 30 - 4*50 =  80 - 200 = -120
+     *   L(1,2) =                                       30 + 30 + 50 + 40 - 4*30 = 150 - 120 =   30
+     *   squared: 14400 and 900; averaged over the 2 pixels: (14400 + 900)/2 = 7650.
+     * No mean is subtracted. (The variance would be 5625: the mean is -45, and
+     * ((-75)^2 + 75^2)/2 = 5625. So this image tells the two forms apart.) */
+    CHECK(focus_laplacian(img_a, 4, 3, &v) == FOCUS_OK && near(v, 7650.0));
+
+    /* Image B, 3 x 3, one bright pixel in the middle on black:
+     *   0   0   0
+     *   0  10   0
+     *   0   0   0
+     * Only (1,1) has all 4 neighbours: L = 0 + 0 + 0 + 0 - 4*10 = -40, squared 1600, averaged
+     * over 1 pixel: 1600. The edge pixels are not scored (the ASSUMPTION in focus.c). */
+    const uint8_t img_b[9] = {0, 0, 0, 0, 10, 0, 0, 0, 0};
+    CHECK(focus_laplacian(img_b, 3, 3, &v) == FOCUS_OK && near(v, 1600.0));
+
+    /* Image C, 3 x 4 (3 wide, 4 high), a ramp down the rows:
+     *   r=0:  0  0  0
+     *   r=1: 10 10 10
+     *   r=2: 30 30 30
+     *   r=3: 60 60 60
+     * Inner pixels (1,1) and (2,1):
+     *   L(1,1) = 0 + 30 + 10 + 10 - 4*10 = 50 - 40 = 10
+     *   L(2,1) = 10 + 60 + 30 + 30 - 4*30 = 130 - 120 = 10
+     *   squared 100 and 100, averaged: 100. Both L are 10, so the variance would be 0: a
+     *   form that subtracted the mean would score this 0. */
+    const uint8_t img_c[12] = {0, 0, 0, 10, 10, 10, 30, 30, 30, 60, 60, 60};
+    CHECK(focus_laplacian(img_c, 3, 4, &v) == FOCUS_OK && near(v, 100.0));
 
     /* Normalised variance, N = 12:
      *   sum I  = 100 + 130 + 100 = 330, so mu = 330/12 = 27.5
@@ -88,19 +113,11 @@ static void test_metrics_image_a(void)
      *   NV = 2025 / (12 * 27.5) = 2025 / 330 */
     CHECK(focus_normvar(img_a, 4, 3, &v) == FOCUS_OK && near(v, 2025.0 / 330.0));
 
-    /* Vollath F4, row by row: sum I(c)I(c+1) for c = 0..2, minus sum I(c)I(c+2) for c = 0..1.
-     *   r=0: (200 + 600 + 1200) - (300 + 800)  = 2000 - 1100 = 900
-     *   r=1: (500 + 1500 + 1200) - (300 + 2000) = 3200 - 2300 = 900
-     *   r=2: same as r=0                        = 900
-     *   F4 = 2700 */
-    CHECK(focus_vollath4(img_a, 4, 3, &v) == FOCUS_OK && near(v, 2700.0));
-
     /* focus_score picks the same functions. */
     CHECK(focus_score(FOCUS_BRENNER, img_a, 4, 3, &v) == FOCUS_OK && near(v, 2100.0));
     CHECK(focus_score(FOCUS_TENENGRAD, img_a, 4, 3, &v) == FOCUS_OK && near(v, 6800.0));
-    CHECK(focus_score(FOCUS_VARLAP, img_a, 4, 3, &v) == FOCUS_OK && near(v, 5625.0));
+    CHECK(focus_score(FOCUS_LAPLACIAN, img_a, 4, 3, &v) == FOCUS_OK && near(v, 7650.0));
     CHECK(focus_score(FOCUS_NORMVAR, img_a, 4, 3, &v) == FOCUS_OK && near(v, 2025.0 / 330.0));
-    CHECK(focus_score(FOCUS_VOLLATH4, img_a, 4, 3, &v) == FOCUS_OK && near(v, 2700.0));
 }
 
 static void test_metrics_flat_and_stripes(void)
@@ -111,32 +128,24 @@ static void test_metrics_flat_and_stripes(void)
     memset(black, 0, sizeof black);
 
     /* A flat 4 x 3 image at 100: every difference, gradient and Laplacian is 0, and the
-     * variance is 0, so Brenner, Tenengrad, variance of the Laplacian and normalised variance
-     * are all 0. Vollath F4 is not 0 on a flat image: each row gives
-     *   3 * 100*100 - 2 * 100*100 = 10000, so 3 rows give 30000. */
+     * variance is 0, so Brenner, Tenengrad, the Laplacian and normalised variance are all 0. */
     CHECK(focus_brenner(flat, 4, 3, &v) == FOCUS_OK && v == 0.0);
     CHECK(focus_tenengrad(flat, 4, 3, &v) == FOCUS_OK && v == 0.0);
-    CHECK(focus_varlap(flat, 4, 3, &v) == FOCUS_OK && v == 0.0);
+    CHECK(focus_laplacian(flat, 4, 3, &v) == FOCUS_OK && v == 0.0);
     CHECK(focus_normvar(flat, 4, 3, &v) == FOCUS_OK && v == 0.0);
-    CHECK(focus_vollath4(flat, 4, 3, &v) == FOCUS_OK && near(v, 30000.0));
 
     /* All black: no mean to divide by, so normalised variance is defined as 0. */
     CHECK(focus_normvar(black, 4, 3, &v) == FOCUS_OK && v == 0.0);
 
     /* One row 255, 0, 255 (3 wide, 1 high).
-     *   Brenner: c = 0 only: (255 - 255)^2 = 0. (Brenner cannot see a 2-pixel period.)
-     *   Vollath F4: (255*0 + 0*255) - (255*255) = -65025, a negative score. */
+     *   Brenner: c = 0 only: (255 - 255)^2 = 0. (Brenner cannot see a 2-pixel period.) */
     const uint8_t stripe[3] = {255, 0, 255};
     CHECK(focus_brenner(stripe, 3, 1, &v) == FOCUS_OK && v == 0.0);
-    CHECK(focus_vollath4(stripe, 3, 1, &v) == FOCUS_OK && near(v, -65025.0));
-
-    /* One row 0, 255, 0: Vollath F4 = (0 + 0) - (0*0) = 0. */
-    const uint8_t spike[3] = {0, 255, 0};
-    CHECK(focus_vollath4(spike, 3, 1, &v) == FOCUS_OK && v == 0.0);
 
     /* Normalised variance of one row 0, 255, 0 (N = 3):
      *   sum I = 255, mu = 85; sum (I - mu)^2 = 85^2 + 170^2 + 85^2 = 7225 + 28900 + 7225 = 43350
      *   NV = 43350 / (3 * 85) = 43350 / 255 = 170 */
+    const uint8_t spike[3] = {0, 255, 0};
     CHECK(focus_normvar(spike, 3, 1, &v) == FOCUS_OK && near(v, 170.0));
 }
 
@@ -144,12 +153,12 @@ static void test_metrics_errors(void)
 {
     double v = 123.0;
     uint8_t tiny[9] = {0};
-    /* Too small for the metric: Brenner and Vollath need 3 columns; Tenengrad and the
-     * Laplacian need 3 x 3; normalised variance needs 1 pixel. *out is left alone. */
+    /* Too small for the metric: Brenner needs 3 columns; Tenengrad and the Laplacian need
+     * 3 x 3; normalised variance needs 1 pixel. *out is left alone. */
     CHECK(focus_brenner(tiny, 2, 4, &v) == FOCUS_EINVAL && v == 123.0);
-    CHECK(focus_vollath4(tiny, 2, 4, &v) == FOCUS_EINVAL);
     CHECK(focus_tenengrad(tiny, 3, 2, &v) == FOCUS_EINVAL);
-    CHECK(focus_varlap(tiny, 2, 3, &v) == FOCUS_EINVAL);
+    CHECK(focus_laplacian(tiny, 2, 3, &v) == FOCUS_EINVAL);
+    CHECK(focus_laplacian(tiny, 3, 2, &v) == FOCUS_EINVAL && v == 123.0);
     CHECK(focus_normvar(tiny, 0, 1, &v) == FOCUS_EINVAL);
     CHECK(focus_brenner(NULL, 3, 3, &v) == FOCUS_EINVAL);
     CHECK(focus_brenner(tiny, 3, 3, NULL) == FOCUS_EINVAL);
@@ -157,10 +166,14 @@ static void test_metrics_errors(void)
     CHECK(focus_score((enum focus_metric)-1, tiny, 3, 3, &v) == FOCUS_EINVAL);
     /* The smallest size Tenengrad and the Laplacian accept, 3 x 3, all black: both score 0. */
     CHECK(focus_tenengrad(tiny, 3, 3, &v) == FOCUS_OK && v == 0.0);
-    CHECK(focus_varlap(tiny, 3, 3, &v) == FOCUS_OK && v == 0.0);
+    CHECK(focus_laplacian(tiny, 3, 3, &v) == FOCUS_OK && v == 0.0);
 
+    /* The four metrics, in order, and their CSV names. */
+    CHECK(FOCUS_N_METRICS == 4);
     CHECK(strcmp(focus_metric_name(FOCUS_BRENNER), "brenner") == 0);
-    CHECK(strcmp(focus_metric_name(FOCUS_VOLLATH4), "vollath4") == 0);
+    CHECK(strcmp(focus_metric_name(FOCUS_TENENGRAD), "tenengrad") == 0);
+    CHECK(strcmp(focus_metric_name(FOCUS_LAPLACIAN), "laplacian") == 0);
+    CHECK(strcmp(focus_metric_name(FOCUS_NORMVAR), "normvar") == 0);
     CHECK(focus_metric_name(FOCUS_N_METRICS) == NULL);
     CHECK(strcmp(focus_status_name(FOCUS_STATUS_LOW_SIGNAL), "low_signal") == 0);
     CHECK(strcmp(focus_reason_name(FOCUS_REASON_PEAK_OUTSIDE), "peak_outside") == 0);
@@ -172,17 +185,14 @@ static void test_metrics_errors(void)
  *   Brenner: I(r, c+2) has the same colour as I(r, c), so every difference is 0: B = 0.
  *   Tenengrad: in Gx, I(r-1,c+1) and I(r-1,c-1) have the same colour, and so do I(r,c+1) and
  *     I(r,c-1), and I(r+1,c+1) and I(r+1,c-1); each pair cancels, so Gx = 0. Gy the same: T = 0.
- *   Variance of the Laplacian: all 4 neighbours have the other colour, so L = 4*255 - 0 = 1020
- *     at a 0 pixel and 0 - 4*255 = -1020 at a 255 pixel. Rows 1..1022, columns 1..2046: each row
- *     holds 2046 values alternating in sign, 1023 of each, so the mean is 0 and
- *     V = 1020^2 = 1,040,400. Here M * sum L^2 = M^2 * 1020^2 with M = 2046 * 1022 = 2,091,012,
- *     about 4.55e18: close to the bound the limit was set by.
+ *   Laplacian: all 4 neighbours have the other colour, so L = 4*255 - 0 = 1020 at a 0 pixel and
+ *     0 - 4*255 = -1020 at a 255 pixel. Every L squared is 1020^2, so the average over the
+ *     M = 2046 * 1022 = 2,091,012 inner pixels is 1020^2 = 1,040,400. Here sum L^2 =
+ *     2,091,012 * 1,040,400, about 2.2e12: close to the bound in its comment.
  *   Normalised variance: N = 2^21, half the pixels 255: S1 = 255 * 2^20, S2 = 255^2 * 2^20,
  *     N * S2 - S1^2 = 255^2 * 2^41 - 255^2 * 2^40 = 255^2 * 2^40; divided by
- *     N * S1 = 255 * 2^41 gives 255/2 = 127.5.
- *   Vollath F4, per row: every I(c) I(c+1) has a 0 in it, so the first sum is 0; I(c) I(c+2) is
- *     255^2 where I(c) = 255, which is 1023 of c = 0..2045. So each row gives -1023 * 65025, and
- *     1024 rows give -1024 * 1023 * 65025 = -1,047,552 * 65,025 = -68,117,068,800.
+ *     N * S1 = 255 * 2^41 gives 255/2 = 127.5. Here N * S2 = 255^2 * 2^41, about 1.4e17: half the
+ *     bound that is the tightest one in focus.h (all pixels 255 would reach it).
  *   Guard: mean 127.5; the brightest 1 % (k = ceil(0.01 * 2^21) = 20,972 pixels) are all 255,
  *     so the bright level is 255; accepted.
  * One row more (2048 x 1025) is over the limit: every metric and the guard return FOCUS_EINVAL
@@ -206,9 +216,8 @@ static void test_size_limit(void)
     focus_params_default(&p);
     CHECK(focus_brenner(img, w, h, &v) == FOCUS_OK && v == 0.0);
     CHECK(focus_tenengrad(img, w, h, &v) == FOCUS_OK && v == 0.0);
-    CHECK(focus_varlap(img, w, h, &v) == FOCUS_OK && near(v, 1040400.0));
+    CHECK(focus_laplacian(img, w, h, &v) == FOCUS_OK && near(v, 1040400.0));
     CHECK(focus_normvar(img, w, h, &v) == FOCUS_OK && near(v, 127.5));
-    CHECK(focus_vollath4(img, w, h, &v) == FOCUS_OK && near(v, -68117068800.0));
     CHECK(focus_guard(&p, img, w, h, &g) == FOCUS_OK);
     CHECK(near(g.mean, 127.5) && g.bright_level == 255 && g.accepted == 1);
 
@@ -220,9 +229,8 @@ static void test_size_limit(void)
         v = 123.0;
         CHECK(focus_brenner(img, sw, sh, &v) == FOCUS_EINVAL);
         CHECK(focus_tenengrad(img, sw, sh, &v) == FOCUS_EINVAL);
-        CHECK(focus_varlap(img, sw, sh, &v) == FOCUS_EINVAL);
+        CHECK(focus_laplacian(img, sw, sh, &v) == FOCUS_EINVAL);
         CHECK(focus_normvar(img, sw, sh, &v) == FOCUS_EINVAL);
-        CHECK(focus_vollath4(img, sw, sh, &v) == FOCUS_EINVAL);
         CHECK(v == 123.0);
         for (int m = 0; m < FOCUS_N_METRICS; m++)
             CHECK(focus_score((enum focus_metric)m, img, sw, sh, &v) == FOCUS_EINVAL);
