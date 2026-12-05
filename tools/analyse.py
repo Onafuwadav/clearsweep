@@ -13,14 +13,17 @@ needs", "Peak error and final focus error"):
     the problems, writes nothing and exits 1.
  2. Reads every stamped CSV under --results, at any depth, and groups the files by their stamp,
     never by folder names:
-      - a RUN is all files with the same config_file, seed and "# config:" lines;
+      - a RUN is all files with the same config_file, seed and "# config:" lines. Two files of
+        one run with the same format and writer (and, for camd, the same file name) are refused,
+        both named: a rerun or a copy would otherwise be counted twice;
       - a CONDITION is all runs whose config settings are the same apart from run.repeat;
       - the MEASUREMENT is read from the config file's first line, which starts "# m2:", "# m3:",
         "# m4:" or "# m5:" (the layout of docs/results-format.md's example config). Runs whose
         first config line does not start that way are listed as not used.
  3. Works out every statistic of the plan's measurement table, rows 2 to 5, per repeat.
  4. Applies each measurement's claim rule to the one named comparison: MET, NOT MET, or REFUSED
-    when a condition it needs does not have the plan's number of repeats (3; 5 runs for m5).
+    when a condition it needs does not have exactly the plan's number of repeats (3; 5 runs per
+    fault kind for m5). Fewer or more is refused (docs/notes/decisions.md).
  5. Writes summary.csv, tables.md and, if matplotlib can be imported, four PNG plots to --out
     (default build/analysis/). It refuses an --out inside the repository's results folder.
 
@@ -189,13 +192,33 @@ def load_runs(results_dir):
         if path.relative_to(results_dir).as_posix() in check_results.EXEMPT:
             continue          # host-analysis files with their own header, not run output
         files.append(read_stamped(path))
-    runs = {}
+    runs, seen, dupes = {}, {}, []
     for f in files:
         key = (f["stamp"]["config_file"], f["stamp"]["seed"], tuple(f["config"]))
+        same = key + file_identity(f)
+        if same in seen:
+            dupes.append(f"{seen[same]} and {f['path']}")
+            continue
+        seen[same] = f["path"]
         if key not in runs:
             runs[key] = Run(f)
         runs[key].add(f)
+    if dupes:
+        raise AnalysisError(
+            f"{len(dupes)} pairs of files have the same config, seed, format and writer (a rerun "
+            "or a copy?); remove one of each pair. Nothing was written:\n  " + "\n  ".join(dupes))
     return list(runs.values()), files
+
+
+def file_identity(f):
+    """What tells apart the files of one run: format and writer, plus, for camd, the file name.
+
+    Each camd instance writes new files named by its start time (docs/results-format.md, "Files
+    and names"), so a run can hold several camd files of one format. Every other writer writes
+    one file per format per run. Two files of one run with the same identity are a duplicate.
+    """
+    fmt, writer = f["stamp"]["format"], f["stamp"]["writer"]
+    return (fmt, writer, Path(f["path"]).name if writer == "camd" else "")
 
 
 # ================================================================ reference focus

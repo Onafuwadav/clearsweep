@@ -80,10 +80,19 @@ def write_reference(path, rows=None):
 
 # ---------------------------------------------------------------- stamped CSVs
 
-def stamped(fmt, config_file, config, seed, rows, pings=0):
+WRITER = {"focusd-frame": "focusd", "focusd-sweep": "focusd", "scand-tile": "scand",
+          "camd-frame": "camd", "staged-move": "staged", "inspectd-burst": "inspectd"}
+
+
+def writer_of(stem, fmt):
+    """The process that writes a file: by format, or for fault-log by the stem fault-log-<p>-..."""
+    return stem.split("-")[2] if fmt == "fault-log" else WRITER[fmt]
+
+
+def stamped(fmt, config_file, config, seed, rows, pings=0, writer="test_analyse"):
     """A stamped CSV's text, with the columns of docs/results-format.md; absent fields empty."""
     cols = FORMATS[fmt]
-    out = ["# stamp: 1", f"# format: {fmt}", "# writer: test_analyse", f"# git_commit: {FAKE_COMMIT}",
+    out = ["# stamp: 1", f"# format: {fmt}", f"# writer: {writer}", f"# git_commit: {FAKE_COMMIT}",
            f"# config_file: {config_file}", f"# seed: {seed}", "# qemu_version: test",
            "# qemu_args: test", "# host_cpu: test", "# kvm: on", "# vcpus: 2",
            "# guest_ram_mb: 2048", f"# config_lines: {len(config)}"]
@@ -107,7 +116,8 @@ def write_run(root, measurement, name, settings, base, repeat, tables, flat=Fals
     folder.mkdir(parents=True, exist_ok=True)
     for stem, (fmt, rows) in tables.items():
         fname = f"{name}-r{repeat}-{stem}.csv" if flat else f"{stem}.csv"
-        (folder / fname).write_text(stamped(fmt, config_file, config, base + repeat, rows))
+        (folder / fname).write_text(stamped(fmt, config_file, config, base + repeat, rows,
+                                            writer=writer_of(stem, fmt)))
 
 
 T0 = 5          # camd's clock_t0_ns in every test run
@@ -684,6 +694,59 @@ class TestOutput(Base):
 
 
 class TestRefusals(Base):
+    def test_duplicate_file_refused_naming_both(self):
+        # A copy of one run's focusd-sweep file in another folder: same config, seed, format and
+        # writer. Refused, both paths named, nothing written.
+        write_claim_data(self.results)
+        src = self.results / "m2-cs-on-r1" / "focusd-sweep.csv"
+        copy = self.results / "rerun" / "focusd-sweep.csv"
+        copy.parent.mkdir()
+        copy.write_text(src.read_text())
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = analyse.main(["--results", str(self.results), "--frames", str(self.frames),
+                                 "--reference", str(self.reference), "--out", str(self.out)])
+        self.assertEqual(code, 1)
+        self.assertIn(f"{src} and {copy}", err.getvalue())
+        self.assertIn("1 pairs of files have the same config, seed, format and writer",
+                      err.getvalue())
+        self.assertFalse(self.out.exists())
+
+    def test_two_camd_instances_are_one_run(self):
+        # camd restarted: its frames are in two files with different names (start times). Both
+        # belong to the run; nothing is refused, and both files' frames are joined.
+        s = sweep(1, [fr(1, z=50.0, true=50.0, naive=50.0, fit=1),
+                      fr(1, z=51.0, true=51.0, naive=51.0, fit=1)], 0, peak=50.5)
+        t = tables_of([s])
+        rows = t.pop(f"camd-frame-{T0}")[1]
+        t["camd-frame-111"] = ("camd-frame", rows[:1])
+        t["camd-frame-222"] = ("camd-frame", rows[1:])
+        write_run(self.results, "m3", "m3", {"inspectd.load_t": 1, "camd.inheritance": "on"},
+                  10, 1, t)
+        conditions, _ = self.analyse()
+        self.assertEqual(conditions["m3"][0].values("captures"), [2])
+        # The same camd file name twice in one run is a copy: refused.
+        twin = self.results / "copy" / "camd-frame-111.csv"
+        twin.parent.mkdir()
+        twin.write_text((self.results / "m3-r1" / "camd-frame-111.csv").read_text())
+        with self.assertRaisesRegex(analyse.AnalysisError, "camd-frame-111.csv and "):
+            self.analyse()
+
+    def test_four_repeats_refused(self):
+        # A 4th repeat of ClearSweep, backlash on: exactly 3 are needed, so m2 is REFUSED.
+        write_claim_data(self.results)
+        m2_run(self.results, "m2-cs-on", "clearsweep", 6.9, 1000, 4, [(105, 5, 0, 0.1)])
+        _, claims = self.analyse()
+        c = self.claim(claims, "m2")
+        self.assertEqual(c.outcome, "REFUSED")
+        self.assertIn("has 4 repeats; the plan needs 3", c.note)
+
+    def test_six_runs_refused_m5(self):
+        write_claim_data(self.results)
+        m5_run(self.results, "m5-crash", "crash", 6000, 6, 250)
+        _, claims = self.analyse()
+        self.assertEqual(self.claim(claims, "m5").outcome, "REFUSED")
+
     def test_failed_check_writes_nothing(self):
         write_claim_data(self.results)
         bad = next(self.results.rglob("focusd-sweep.csv"))
