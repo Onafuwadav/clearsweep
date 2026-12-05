@@ -61,6 +61,11 @@ file; only David changes it.
   labelled as an approximation of OpenFlexure's colour hardware encoder; it has no C version and
   no QNX timing. This is a different use from the Flow B run dropped at m02, which stays dropped.
   The loop still uses only Brenner. (m06 follow-up)
+- **`qemu_args` in `run-info.txt` writes the home folder as `~`.** This keeps the username and
+  home path out of a public repo. Every other character is QEMU's command line exactly as run;
+  `docs/results-format.md`'s "full command line" is read with this exception. (m08 review)
+- **QEMU's built-in (user-mode) networking, not bridge networking.** It needs no `sudo`, and only
+  this computer can reach the guest. `httpd`'s port will be forwarded the same way as SSH. (m08)
 
 ## Open
 - None.
