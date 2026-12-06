@@ -1,0 +1,92 @@
+# ClearSweep measurement 6, offline half: peak fit (focus_params defaults) on the 20 stacks, written by tools/m6_offline.py
+# git_commit: 12e3d5815452fa1e0d7b6d1ae6aded6a508a2211
+# seeds: stacks=19 noise=1902 dark_frame=1903
+# jpeg_quality: 75 (source: OpenFlexure server v2.10.1, openflexure_microscope/camera/pi.py line 96 (self.mjpeg_quality: int = 75) used for the MJPEG stream at line 419, with bitrate control off (line 97: mjpeg_bitrate = -1; line 420); read only, not copied. The v3.0.0-beta1 server states no quality: its low-resolution stream uses MJPEGEncoder(100000000), a bitrate of 100 Mbit/s (things/camera/picamera.py line 510))
+# jpeg_size: an approximation of OpenFlexure's colour hardware encoder; computed on grey frames (Pillow, in memory, quality 75)
+# picks_file: docs/notes/by-eye-picks.csv git_hash bc450e09a54f1138ee9ccb462c351c47c9979cb6
+# frames: index.txt of the --frames folder
+# libfocus: build/libfocus.so built from lib/focus/focus.c
+# versions: python 3.12.3, numpy 1.26.4, Pillow 10.2.0, Pillow libjpeg 8.0
+# synthetic: dimmed x0.5 (ASSUMPTION); noisy sigma 5.0 (ASSUMPTION); dark_frame mean 10.0 sigma 2.0 (ASSUMPTION). SYNTHETIC: the conditions dimmed, noisy and dark_frame are made-up changes of the real stacks (seeded), not real frames
+# for_david: yes when the status is not ok and the by-eye pick is not an end plane
+stack,metric,status,reason,rejected,n_fit,best_z_steps,peak_z_um,pick_z_um,peak_minus_pick_planes,pick_at_end,for_david
+zea/8,brenner,ok,none,0,7,7835,391.7023,392.7500,-1.0477,no,no
+zea/8,tenengrad,ok,none,0,8,7835,391.4606,392.7500,-1.2894,no,no
+zea/8,laplacian,ok,none,0,6,7835,392.3637,392.7500,-0.3863,no,no
+zea/8,normvar,ok,none,0,8,7815,390.7432,392.7500,-2.0068,no,no
+USAF/11,brenner,ok,none,0,3,1834,91.3996,91.7000,-0.1202,no,no
+USAF/11,tenengrad,ok,none,0,3,1834,91.6585,91.7000,-0.0166,no,no
+USAF/11,laplacian,edge,best_at_end,0,0,2084,,91.7000,,no,yes
+USAF/11,normvar,ok,none,0,8,1784,88.4479,91.7000,-1.3008,no,no
+tile_example/-1000_1400,brenner,ok,none,0,3,-1312,-65.6215,-66.1000,0.9570,no,no
+tile_example/-1000_1400,tenengrad,ok,none,0,3,-1312,-65.6090,-66.1000,0.9820,no,no
+tile_example/-1000_1400,laplacian,ok,none,0,3,-1312,-65.7720,-66.1000,0.6560,no,no
+tile_example/-1000_1400,normvar,ok,none,0,4,-1302,-65.2171,-66.1000,1.7658,no,no
+tile_example/-2000_-2600,brenner,ok,none,0,4,-1615,-80.4620,-80.7500,0.5759,no,no
+tile_example/-2000_-2600,tenengrad,ok,none,0,4,-1615,-80.4474,-80.7500,0.6051,no,no
+tile_example/-2000_-2600,laplacian,ok,none,0,3,-1615,-80.6740,-80.7500,0.1521,no,no
+tile_example/-2000_-2600,normvar,ok,none,0,5,-1605,-79.8625,-80.7500,1.7751,no,no
+tile_example/-2000_1400,brenner,ok,none,0,4,-1277,-63.5721,-63.8500,0.5559,no,no
+tile_example/-2000_1400,tenengrad,ok,none,0,4,-1277,-63.5566,-63.8500,0.5867,no,no
+tile_example/-2000_1400,laplacian,ok,none,0,3,-1277,-63.8109,-63.8500,0.0783,no,no
+tile_example/-2000_1400,normvar,ok,none,0,5,-1267,-62.9082,-63.8500,1.8835,no,no
+tile_example/-2000_3800,brenner,ok,none,0,4,-1052,-52.5965,-53.1000,1.0070,no,no
+tile_example/-2000_3800,tenengrad,ok,none,0,4,-1052,-52.5658,-53.1000,1.0684,no,no
+tile_example/-2000_3800,laplacian,ok,none,0,4,-1062,-52.7871,-53.1000,0.6258,no,no
+tile_example/-2000_3800,normvar,ok,none,0,6,-1042,-51.7214,-53.1000,2.7572,no,no
+tile_example/-3000_1400,brenner,ok,none,0,5,-1200,-60.0466,-60.5000,0.9068,no,no
+tile_example/-3000_1400,tenengrad,ok,none,0,5,-1200,-60.0075,-60.5000,0.9850,no,no
+tile_example/-3000_1400,laplacian,ok,none,0,3,-1210,-60.4300,-60.5000,0.1400,no,no
+tile_example/-3000_1400,normvar,ok,none,0,5,-1190,-59.2013,-60.5000,2.5973,no,no
+tile_example/-4000_-2600,brenner,ok,none,0,5,-1544,-76.7399,-77.2000,0.9201,no,no
+tile_example/-4000_-2600,tenengrad,ok,none,0,5,-1544,-76.7174,-77.2000,0.9651,no,no
+tile_example/-4000_-2600,laplacian,ok,none,0,3,-1544,-77.1018,-77.2000,0.1964,no,no
+tile_example/-4000_-2600,normvar,ok,none,0,5,-1524,-75.8086,-77.2000,2.7827,no,no
+tile_example/-4000_-3400,brenner,ok,none,0,4,-1622,-80.8863,-81.1000,0.4275,no,no
+tile_example/-4000_-3400,tenengrad,ok,none,0,4,-1622,-80.8621,-81.1000,0.4758,no,no
+tile_example/-4000_-3400,laplacian,ok,none,0,3,-1622,-81.1029,-81.1000,-0.0059,no,no
+tile_example/-4000_-3400,normvar,ok,none,0,5,-1612,-80.3194,-81.1000,1.5613,no,no
+tile_example/-4000_3000,brenner,ok,none,0,3,-1021,-50.9301,-51.0500,0.2397,no,no
+tile_example/-4000_3000,tenengrad,ok,none,0,3,-1021,-50.8966,-51.0500,0.3067,no,no
+tile_example/-4000_3000,laplacian,ok,none,0,3,-1021,-51.1907,-51.0500,-0.2813,no,no
+tile_example/-4000_3000,normvar,ok,none,0,4,-1011,-50.3801,-51.0500,1.3397,no,no
+tile_example/0_-1800,brenner,ok,none,0,3,-1666,-83.2964,-83.3000,0.0071,no,no
+tile_example/0_-1800,tenengrad,ok,none,0,3,-1666,-83.2838,-83.3000,0.0324,no,no
+tile_example/0_-1800,laplacian,ok,none,0,3,-1666,-83.4674,-83.3000,-0.3348,no,no
+tile_example/0_-1800,normvar,ok,none,0,6,-1656,-82.4121,-83.3000,1.7759,no,no
+tile_example/0_-3400,brenner,ok,none,0,4,-1813,-90.3622,-90.6500,0.5757,no,no
+tile_example/0_-3400,tenengrad,ok,none,0,4,-1813,-90.3493,-90.6500,0.6015,no,no
+tile_example/0_-3400,laplacian,ok,none,0,3,-1813,-90.6179,-90.6500,0.0642,no,no
+tile_example/0_-3400,normvar,ok,none,0,5,-1803,-89.7017,-90.6500,1.8966,no,no
+tile_example/1000_-1000,brenner,ok,none,0,3,-1666,-83.3030,-83.3000,-0.0060,no,no
+tile_example/1000_-1000,tenengrad,ok,none,0,3,-1666,-83.2869,-83.3000,0.0262,no,no
+tile_example/1000_-1000,laplacian,ok,none,0,3,-1666,-83.4405,-83.3000,-0.2810,no,no
+tile_example/1000_-1000,normvar,ok,none,0,5,-1656,-82.6654,-83.3000,1.2692,no,no
+tile_example/1000_-200,brenner,ok,none,0,4,-1594,-79.5654,-79.7000,0.2692,no,no
+tile_example/1000_-200,tenengrad,ok,none,0,4,-1594,-79.5525,-79.7000,0.2950,no,no
+tile_example/1000_-200,laplacian,ok,none,0,3,-1594,-79.8058,-79.7000,-0.2116,no,no
+tile_example/1000_-200,normvar,ok,none,0,6,-1584,-78.7763,-79.7000,1.8474,no,no
+tile_example/2000_1400,brenner,ok,none,0,3,-1487,-74.4129,-74.8500,0.8742,no,no
+tile_example/2000_1400,tenengrad,ok,none,0,3,-1487,-74.3895,-74.8500,0.9210,no,no
+tile_example/2000_1400,laplacian,ok,none,0,3,-1497,-74.6426,-74.8500,0.4149,no,no
+tile_example/2000_1400,normvar,ok,none,0,5,-1477,-73.6456,-74.8500,2.4088,no,no
+tile_example/2000_2200,brenner,ok,none,0,4,-1423,-70.9038,-71.1500,0.4923,no,no
+tile_example/2000_2200,tenengrad,ok,none,0,4,-1423,-70.8944,-71.1500,0.5112,no,no
+tile_example/2000_2200,laplacian,ok,none,0,3,-1423,-71.1777,-71.1500,-0.0554,no,no
+tile_example/2000_2200,normvar,ok,none,0,5,-1403,-70.1071,-71.1500,2.0859,no,no
+tile_example/2000_3000,brenner,ok,none,0,4,-1351,-67.4704,-67.5500,0.1593,no,no
+tile_example/2000_3000,tenengrad,ok,none,0,4,-1351,-67.4430,-67.5500,0.2140,no,no
+tile_example/2000_3000,laplacian,ok,none,0,3,-1351,-67.6762,-67.5500,-0.2525,no,no
+tile_example/2000_3000,normvar,ok,none,0,6,-1331,-66.6369,-67.5500,1.8262,no,no
+tile_example/3000_-3400,brenner,ok,none,0,4,-1989,-99.3040,-99.4500,0.2920,no,no
+tile_example/3000_-3400,tenengrad,ok,none,0,4,-1989,-99.2810,-99.4500,0.3381,no,no
+tile_example/3000_-3400,laplacian,ok,none,0,3,-1989,-99.5173,-99.4500,-0.1346,no,no
+tile_example/3000_-3400,normvar,ok,none,0,6,-1979,-98.6157,-99.4500,1.6686,no,no
+tile_example/3000_2200,brenner,ok,none,0,3,-1482,-74.1559,-74.6000,0.8882,no,no
+tile_example/3000_2200,tenengrad,ok,none,0,3,-1482,-74.1301,-74.6000,0.9398,no,no
+tile_example/3000_2200,laplacian,ok,none,0,3,-1492,-74.4341,-74.6000,0.3317,no,no
+tile_example/3000_2200,normvar,ok,none,0,5,-1472,-73.3710,-74.6000,2.4581,no,no
+tile_example/4000_2200,brenner,ok,none,0,3,-1583,-79.2260,-79.6500,0.8479,no,no
+tile_example/4000_2200,tenengrad,ok,none,0,4,-1583,-79.2224,-79.6500,0.8551,no,no
+tile_example/4000_2200,laplacian,ok,none,0,3,-1593,-79.4352,-79.6500,0.4296,no,no
+tile_example/4000_2200,normvar,ok,none,0,5,-1573,-78.4809,-79.6500,2.3382,no,no

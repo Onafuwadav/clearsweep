@@ -1,0 +1,114 @@
+# ClearSweep measurement 6, offline half: reference focus per stack (docs/notes/decisions.md, "Reference focus for the analysis"), written by tools/m6_offline.py; read by tools/analyse.py
+# git_commit: 12e3d5815452fa1e0d7b6d1ae6aded6a508a2211
+# seeds: stacks=19 noise=1902 dark_frame=1903
+# jpeg_quality: 75 (source: OpenFlexure server v2.10.1, openflexure_microscope/camera/pi.py line 96 (self.mjpeg_quality: int = 75) used for the MJPEG stream at line 419, with bitrate control off (line 97: mjpeg_bitrate = -1; line 420); read only, not copied. The v3.0.0-beta1 server states no quality: its low-resolution stream uses MJPEGEncoder(100000000), a bitrate of 100 Mbit/s (things/camera/picamera.py line 510))
+# jpeg_size: an approximation of OpenFlexure's colour hardware encoder; computed on grey frames (Pillow, in memory, quality 75)
+# picks_file: docs/notes/by-eye-picks.csv git_hash bc450e09a54f1138ee9ccb462c351c47c9979cb6
+# frames: index.txt of the --frames folder
+# libfocus: build/libfocus.so built from lib/focus/focus.c
+# versions: python 3.12.3, numpy 1.26.4, Pillow 10.2.0, Pillow libjpeg 8.0
+# synthetic: dimmed x0.5 (ASSUMPTION); noisy sigma 5.0 (ASSUMPTION); dark_frame mean 10.0 sigma 2.0 (ASSUMPTION). SYNTHETIC: the conditions dimmed, noisy and dark_frame are made-up changes of the real stacks (seeded), not real frames
+# rule: by_eye_pick = the owner's pick (zea/8, USAF/11); four_metric_consensus = median of the four C metrics' sharpest-plane z, rounded to the nearest plane (lower on a tie)
+stack,tile_x,tile_y,z_um,rule
+USAF/11,0,0,91.7000,by_eye_pick
+zea/8,0,0,392.7500,by_eye_pick
+tile_example,-1000,-1000,-76.2000,four_metric_consensus
+tile_example,-1000,-1800,-79.4000,four_metric_consensus
+tile_example,-1000,-200,-71.7000,four_metric_consensus
+tile_example,-1000,-2600,-83.1000,four_metric_consensus
+tile_example,-1000,-3400,-86.9500,four_metric_consensus
+tile_example,-1000,1400,-65.6000,four_metric_consensus
+tile_example,-1000,2200,-63.4000,four_metric_consensus
+tile_example,-1000,3000,-60.8500,four_metric_consensus
+tile_example,-1000,3800,-56.5500,four_metric_consensus
+tile_example,-1000,600,-68.8000,four_metric_consensus
+tile_example,-2000,-1000,-73.4500,four_metric_consensus
+tile_example,-2000,-1800,-76.5500,four_metric_consensus
+tile_example,-2000,-200,-69.3500,four_metric_consensus
+tile_example,-2000,-2600,-80.7500,four_metric_consensus
+tile_example,-2000,-3400,-83.2500,four_metric_consensus
+tile_example,-2000,1400,-63.8500,four_metric_consensus
+tile_example,-2000,2200,-60.1000,four_metric_consensus
+tile_example,-2000,3000,-56.7000,four_metric_consensus
+tile_example,-2000,3800,-52.6000,four_metric_consensus
+tile_example,-2000,600,-65.5500,four_metric_consensus
+tile_example,-3000,-1000,-67.4500,four_metric_consensus
+tile_example,-3000,-1800,-70.2000,four_metric_consensus
+tile_example,-3000,-200,-64.2500,four_metric_consensus
+tile_example,-3000,-2600,-74.9500,four_metric_consensus
+tile_example,-3000,-3400,-78.9000,four_metric_consensus
+tile_example,-3000,1400,-60.0000,four_metric_consensus
+tile_example,-3000,2200,-56.0000,four_metric_consensus
+tile_example,-3000,3000,-52.8000,four_metric_consensus
+tile_example,-3000,3800,-48.9000,four_metric_consensus
+tile_example,-3000,600,-60.2000,four_metric_consensus
+tile_example,-4000,-1000,-68.4500,four_metric_consensus
+tile_example,-4000,-1800,-72.3000,four_metric_consensus
+tile_example,-4000,-200,-64.5500,four_metric_consensus
+tile_example,-4000,-2600,-77.2000,four_metric_consensus
+tile_example,-4000,-3400,-81.1000,four_metric_consensus
+tile_example,-4000,1400,-57.6000,four_metric_consensus
+tile_example,-4000,2200,-53.7500,four_metric_consensus
+tile_example,-4000,3000,-51.0500,four_metric_consensus
+tile_example,-4000,3800,-47.8500,four_metric_consensus
+tile_example,-4000,600,-61.5500,four_metric_consensus
+tile_example,0,-1000,-79.9500,four_metric_consensus
+tile_example,0,-1800,-83.3000,four_metric_consensus
+tile_example,0,-200,-76.5500,four_metric_consensus
+tile_example,0,-2600,-88.0000,four_metric_consensus
+tile_example,0,-3400,-90.6500,four_metric_consensus
+tile_example,0,1400,-68.8000,four_metric_consensus
+tile_example,0,2200,-65.5500,four_metric_consensus
+tile_example,0,3000,-62.9000,four_metric_consensus
+tile_example,0,3800,-59.6000,four_metric_consensus
+tile_example,0,600,-72.2000,four_metric_consensus
+tile_example,1000,-1000,-83.3000,four_metric_consensus
+tile_example,1000,-1800,-86.3500,four_metric_consensus
+tile_example,1000,-200,-79.7000,four_metric_consensus
+tile_example,1000,-2600,-90.3500,four_metric_consensus
+tile_example,1000,-3400,-93.8000,four_metric_consensus
+tile_example,1000,1400,-71.3000,four_metric_consensus
+tile_example,1000,2200,-68.0000,four_metric_consensus
+tile_example,1000,3000,-65.1000,four_metric_consensus
+tile_example,1000,3800,-62.1000,four_metric_consensus
+tile_example,1000,600,-75.2500,four_metric_consensus
+tile_example,2000,-1000,-85.4000,four_metric_consensus
+tile_example,2000,-1800,-89.6500,four_metric_consensus
+tile_example,2000,-200,-81.8000,four_metric_consensus
+tile_example,2000,-2600,-92.9500,four_metric_consensus
+tile_example,2000,-3400,-97.2000,four_metric_consensus
+tile_example,2000,1400,-74.3500,four_metric_consensus
+tile_example,2000,2200,-71.1500,four_metric_consensus
+tile_example,2000,3000,-67.5500,four_metric_consensus
+tile_example,2000,3800,-64.7500,four_metric_consensus
+tile_example,2000,600,-78.5000,four_metric_consensus
+tile_example,3000,-1000,-88.7000,four_metric_consensus
+tile_example,3000,-1800,-91.8500,four_metric_consensus
+tile_example,3000,-200,-84.5000,four_metric_consensus
+tile_example,3000,-2600,-96.2500,four_metric_consensus
+tile_example,3000,-3400,-99.4500,four_metric_consensus
+tile_example,3000,1400,-77.7500,four_metric_consensus
+tile_example,3000,2200,-74.1000,four_metric_consensus
+tile_example,3000,3000,-70.5500,four_metric_consensus
+tile_example,3000,3800,-67.3500,four_metric_consensus
+tile_example,3000,600,-81.5000,four_metric_consensus
+tile_example,4000,-1000,-93.6500,four_metric_consensus
+tile_example,4000,-1800,-97.5500,four_metric_consensus
+tile_example,4000,-200,-89.8500,four_metric_consensus
+tile_example,4000,-2600,-100.6000,four_metric_consensus
+tile_example,4000,-3400,-103.1500,four_metric_consensus
+tile_example,4000,1400,-82.4500,four_metric_consensus
+tile_example,4000,2200,-79.1500,four_metric_consensus
+tile_example,4000,3000,-75.6000,four_metric_consensus
+tile_example,4000,3800,-72.4000,four_metric_consensus
+tile_example,4000,600,-85.8500,four_metric_consensus
+tile_example,5000,-1000,-98.1500,four_metric_consensus
+tile_example,5000,-1800,-100.7000,four_metric_consensus
+tile_example,5000,-200,-93.5000,four_metric_consensus
+tile_example,5000,-2600,-103.9000,four_metric_consensus
+tile_example,5000,-3400,-107.4500,four_metric_consensus
+tile_example,5000,1400,-86.4500,four_metric_consensus
+tile_example,5000,2200,-83.1000,four_metric_consensus
+tile_example,5000,3000,-80.6500,four_metric_consensus
+tile_example,5000,3800,-76.7500,four_metric_consensus
+tile_example,5000,600,-90.1000,four_metric_consensus
