@@ -9,12 +9,10 @@
  * room to spare (each is noted below).
  *
  * Sources. The formulas follow the comparison papers below; the original paper for each metric
- * is named next to it. On 2026-12-05 every citation in this file except Knapper et al. (the
- * Laplacian's, added in task 16 from docs/notes/stop-and-go.md) was checked against publisher
- * and library index records (authors, title, where it was published, volume, pages, year); all
- * matched. Not yet checked: that each formula here matches the papers' own text (the plan checks
- * that before the README uses it). One note: some indexes date Krotkov's paper 1988, but the
- * issue is October 1987.
+ * is named next to it. Which record was checked for each citation, and which claims its own
+ * text confirms, is in docs/notes/citations.md (task 18). In short: the Laplacian matches its
+ * source; the normalised variance does not match [Groen85]'s text (see that metric); the
+ * Brenner and Tenengrad sources could not be read, so those formulas are unchecked.
  *   [Sun04]   Y. Sun, S. Duthaler, B. J. Nelson, "Autofocusing in computer microscopy: selecting
  *             the optimal focus algorithm", Microscopy Research and Technique 65(3), 139-149,
  *             2004.
@@ -110,7 +108,8 @@ int focus_brenner(const uint8_t *img, int w, int h, double *out)
  * [Sun04] also allows a threshold below which a gradient is not counted; here it is 0 (every
  * pixel counts), so the metric has no extra parameter.
  * Source: J. M. Tenenbaum, "Accommodation in computer vision", PhD thesis, Stanford, 1970;
- * E. Krotkov, "Focusing", International Journal of Computer Vision 1(3), 223-237, 1987; as in
+ * E. Krotkov, "Focusing", International Journal of Computer Vision 1(3), 223-237, 1988 (the
+ * publisher's Crossref record dates the issue October 1988); as in
  * [Sun04].
  * Largest value: |Gx|, |Gy| <= 4 * 255 = 1020, so 2 * 1020^2 * 830 * 622, about 1.1e12, for a
  * frame; 2 * 1020^2 * 2^21, about 4.4e12, for FOCUS_MAX_PIXELS.
@@ -181,7 +180,9 @@ int focus_laplacian(const uint8_t *img, int w, int h, double *out)
  *     NV = ( N * S2 - S1^2 ) / ( N * S1 )
  * The numerator is computed exactly in 64-bit whole numbers. An all-black frame (S1 = 0) has
  * no mean to divide by; it scores 0.
- * Source: [Groen85]; as in [Sun04].
+ * Source: [Groen85]; as in [Sun04]. NOTE (task 18, docs/notes/citations.md): [Groen85]'s own
+ * text (p. 85) divides the variance by the squared mean, not the mean as here. Whether [Sun04]
+ * uses the form here could not be checked.
  * Largest values: N * S2 <= 519,168 * 519,168 * 255^2, about 1.8e16, for a frame; for
  * FOCUS_MAX_PIXELS, 2^21 * 2^21 * 255^2, about 2.9e17. S1^2 is the same in both cases.
  */
