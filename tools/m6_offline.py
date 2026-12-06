@@ -22,13 +22,19 @@ What it does, in order (agents/tasks/19-metric-test-offline.md):
 
 Outputs, all in --out (default build/m6/): m6-offline.csv, m6-offline.md, m6-rule.md,
 m6-guard.csv, m6-fit.csv, reference-focus.csv. Each starts with the same header: git commit,
-seeds, JPEG quality and its source, the JPEG-size label, and the picks file's git hash.
+seeds, JPEG quality and its source, the JPEG-size label, the picks file's git hash, and the
+Python, numpy, Pillow and libjpeg versions.
 Nothing is written if any of the program's own checks fails (CLAUDE.md rule 8); it then prints
 how many failed and exits with code 1. --results (used by make m6-results) also refuses unless the
 worktree is clean and the picks file is committed, so the stamped commit really made the files.
 
 Lines of the .md files that hold a host timing number carry TIMING_MARK, so make m6-check can
 leave them out when it compares a rerun with the committed files (timing differs run to run).
+m6-rule.md also stores the four timings the rule used, at full precision, on one line starting
+RULE_TIMINGS_PREFIX. make m6-check passes the committed m6-rule.md with --rule-timings-from, so
+the rerun applies the rule's time test to those stored timings, not to its own; everything
+else is then compared exactly (docs/notes/decisions.md, "make m6-check and the rule's time
+test"). The program still times every frame on that rerun and reports it, marked as above.
 
 ---------------------------------------------------------------------------------------------
 Sun et al.'s criteria. The task names Y. Sun, S. Duthaler, B. J. Nelson, Microscopy Research and
@@ -97,6 +103,7 @@ import argparse
 import ctypes
 import io
 import os
+import platform
 import random
 import re
 import statistics
@@ -143,6 +150,7 @@ JPEG_LABEL = ("jpeg_size: an approximation of OpenFlexure's colour hardware enco
 SYNTHETIC_LABEL = ("SYNTHETIC: the conditions dimmed, noisy and dark_frame are made-up changes of "
                    "the real stacks (seeded), not real frames")
 TIMING_MARK = "[host timing, not QNX]"
+RULE_TIMINGS_PREFIX = "Rule timings, ms per frame, full precision:"
 
 C_METRICS = list(focuslib.METRICS)                  # brenner, tenengrad, laplacian, normvar
 METRICS = C_METRICS + ["jpeg_size"]
@@ -445,6 +453,26 @@ def dark_frame(frame, stack_no):
 
 # ================================================================ the rule
 
+def read_rule_timings(path):
+    """The four timings stored in an m6-rule.md (the RULE_TIMINGS_PREFIX line), as
+    {C metric: ms}. Raises M6Error if the file or the line is missing or incomplete."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as e:
+        raise M6Error(f"cannot read the rule timings file {path}: {e}") from e
+    for line in text.splitlines():
+        if line.startswith(RULE_TIMINGS_PREFIX):
+            got = dict(re.findall(r"(\w+)=([0-9.eE+-]+)", line[len(RULE_TIMINGS_PREFIX):]))
+            try:
+                ms = {m: float(got[m]) for m in C_METRICS}
+            except (KeyError, ValueError) as e:
+                raise M6Error(f"{path}: the rule timings line lacks a valid {e}") from e
+            if any(not np.isfinite(v) or v <= 0 for v in ms.values()):
+                raise M6Error(f"{path}: a rule timing is not a positive number")
+            return ms
+    raise M6Error(f"{path} has no line starting \"{RULE_TIMINGS_PREFIX}\"")
+
+
 def apply_rule(errors, fooled, time_ms, n_stacks):
     """The rule of docs/notes/decisions.md ("The loop's metric is chosen by the offline test").
 
@@ -540,6 +568,19 @@ def fmt(x, nd=4):
     return f"{x:.{nd}f}"
 
 
+def library_versions():
+    """Python, numpy, Pillow and Pillow's libjpeg versions: the JPEG sizes and the seeded noise
+    (numpy's Generator.normal) can change between versions, so every output records them."""
+    import PIL
+    try:
+        from PIL import features
+        jpeg = features.version("jpg") or "unknown"
+    except Exception:              # older Pillow without features.version
+        jpeg = "unknown"
+    return (f"versions: python {platform.python_version()}, numpy {np.__version__}, "
+            f"Pillow {PIL.__version__}, Pillow libjpeg {jpeg}")
+
+
 def header_lines(info):
     """The shared header (without comment markers)."""
     return [
@@ -550,6 +591,7 @@ def header_lines(info):
         f"picks_file: {info['picks_path']} git_hash {info['picks_hash']}",
         f"frames: {info['frames']}",
         f"libfocus: build/libfocus.so built from lib/focus/focus.c",
+        library_versions(),
         f"synthetic: dimmed x{DIM_FACTOR} (ASSUMPTION); noisy sigma {NOISE_SIGMA} (ASSUMPTION); "
         f"dark_frame mean {DARK_MEAN} sigma {DARK_SIGMA} (ASSUMPTION). " + SYNTHETIC_LABEL,
     ]
@@ -569,9 +611,14 @@ def md_header(title, info):
 
 # ================================================================ the measurement
 
-def run(frames, picks_path, results_mode=False, lib=None, log=print):
+def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timings_from=None):
     """Does the whole measurement in memory. Returns ({file name: text}, [failed checks], rule
-    line). Raises PicksError or M6Error before any work if the input is unusable."""
+    line). Raises PicksError or M6Error before any work if the input is unusable.
+    rule_timings_from: an m6-rule.md whose stored timings the rule's time test uses instead of
+    this run's (make m6-check); never with results_mode."""
+    if rule_timings_from is not None and results_mode:
+        raise M6Error("--rule-timings-from is for checking a rerun only, not with --results")
+    stored_ms = read_rule_timings(rule_timings_from) if rule_timings_from is not None else None
     um_per_step, stacks = read_index(frames)
     chosen = choose_stacks(stacks)
     picks = read_picks(picks_path, chosen, stacks)        # refuses before any scoring
@@ -734,16 +781,20 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print):
         failed.append(f"reference focus has {len(ref_rows)} rows for {len(stacks)} stacks")
 
     # ---- the rule
-    rule_rows, winner, note = apply_rule(acc_err, fooled, time_ms, len(chosen))
+    rule_ms = stored_ms if stored_ms is not None else time_ms
+    rule_rows, winner, note = apply_rule(acc_err, fooled, rule_ms, len(chosen))
     rule_line = f"Loop metric by the rule: {winner}"
+    rule_ms_source = (f"read from {rule_timings_from}" if stored_ms is not None
+                      else "measured on this run")
 
     files = render(info, chosen, offline_rows, fooled_by_cond, fooled, time_ms, n_timed,
-                   rule_rows, rule_line, note, guard_rows, fit_rows, ref_rows)
+                   rule_rows, rule_line, note, guard_rows, fit_rows, ref_rows,
+                   rule_ms, rule_ms_source)
     return files, failed, rule_line
 
 
 def render(info, chosen, offline_rows, fooled_by_cond, fooled, time_ms, n_timed, rule_rows,
-           rule_line, note, guard_rows, fit_rows, ref_rows):
+           rule_line, note, guard_rows, fit_rows, ref_rows, rule_ms, rule_ms_source):
     files = {}
     cpu = cpu_model()
     title = "ClearSweep measurement 6, offline half"
@@ -818,7 +869,10 @@ def render(info, chosen, offline_rows, fooled_by_cond, fooled, time_ms, n_timed,
                f"{r['time_brenner']:.4f} ms; ratio {r['time_ratio']:.3f} (limit "
                f"{RULE_TIME_FACTOR:g}): {pf(r['test3'])} {TIMING_MARK}",
                f"- All three: {pf(r['passes'])}", ""]
-    rd += [f"Host CPU: {cpu} {TIMING_MARK}", "", f"Reached: {note}.", "", rule_line]
+    rd += [f"Host CPU: {cpu} {TIMING_MARK}", "",
+           RULE_TIMINGS_PREFIX + " " + " ".join(f"{m}={rule_ms[m]!r}" for m in C_METRICS)
+           + f" ({rule_ms_source}) {TIMING_MARK}", "",
+           f"Reached: {note}.", "", rule_line]
     files["m6-rule.md"] = "\n".join(rd) + "\n"
 
     files["m6-guard.csv"] = csv_text(
@@ -856,9 +910,13 @@ def main(argv=None):
     ap.add_argument("--results", action="store_true",
                     help="results mode: refuse unless the worktree is clean and the picks "
                          "file committed")
+    ap.add_argument("--rule-timings-from", metavar="M6_RULE_MD",
+                    help="apply the rule's time test to the timings stored in this m6-rule.md "
+                         "instead of this run's (make m6-check)")
     a = ap.parse_args(argv)
     try:
-        files, failed, rule_line = run(a.frames, a.picks, results_mode=a.results)
+        files, failed, rule_line = run(a.frames, a.picks, results_mode=a.results,
+                                       rule_timings_from=a.rule_timings_from)
     except PicksError as e:
         print(f"m6_offline: refused, nothing written: {e}", file=sys.stderr)
         return 1

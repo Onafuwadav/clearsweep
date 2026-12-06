@@ -12,6 +12,7 @@ import re
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -354,6 +355,8 @@ class WholeRun(Fixture):
             self.assertIn("git_hash", text, name)
             self.assertRegex(text, r"git_commit: [0-9a-f]{40}", name)
             self.assertIn("SYNTHETIC", text, name)
+            self.assertRegex(text, r"versions: python \d+\.\d+\.\d+, numpy \S+, Pillow \S+, "
+                                   r"Pillow libjpeg \S+", name)
 
     def test_offline_rows(self):
         rows = self.rows("m6-offline.csv")
@@ -379,7 +382,47 @@ class WholeRun(Fixture):
         for r in self.rows("m6-offline.csv"):
             if r["condition"] == "dark_frame":
                 self.assertEqual(r["frames"], "6")
-                self.assertIn(r["fooled"], ("0", "1"))
+
+    def test_fooled_counts(self):
+        # Hand-worked, for each metric and condition, over the 20 TEST DATA stacks:
+        # - dimmed (x0.5, rounded half up): base 100 -> 50 and 100+a -> 50 + a/2 exactly for
+        #   a = 0, 40, 80, 120, so every plane's contrast halves and the order of the planes is
+        #   kept; tile 0_0's all-5 plane becomes all 3 (flat, score 0). Same sharpest plane:
+        #   0 fooled for every metric.
+        # - noisy (sigma 5) for the C metrics: the sharpest plane's contrast 120 against 80 at
+        #   the next plane; Brenner per pixel pair 14400 against 6400, while sigma-5 noise adds
+        #   about 2 x 25 = 50 per pair; the gap is far beyond the noise for all four: 0 fooled.
+        # - dark_frame: the inserted frame is a copy scaled to mean 10 (+ sigma 2 noise). The
+        #   largest copy contrast is the contrast-120 plane's: 120 x 10/160 = 7.5, far below
+        #   120, and normalised variance (3.75^2 + 2^2)/10 = 1.8 against 60^2/160 = 22.5; JPEG
+        #   size of a near-flat frame is smaller than of a 120-contrast stripe: 0 fooled.
+        # - noisy for jpeg_size is NOT hand-worked: noise changes the JPEG file size as much
+        #   as the stripes do, so the count depends on Pillow's encoder. It is checked against
+        #   the rows themselves: fooled exactly when the noisy sharpest plane differs from the
+        #   original one.
+        rows = self.rows("m6-offline.csv")
+        count = {(m, c): sum(r["fooled"] == "1" for r in rows
+                             if r["metric"] == m and r["condition"] == c)
+                 for m in m6.METRICS for c in m6.CONDITIONS[1:]}
+        for m in m6.METRICS:
+            for c in m6.CONDITIONS[1:]:
+                if (m, c) == ("jpeg_size", "noisy"):
+                    continue
+                self.assertEqual(count[(m, c)], 0, (m, c))
+        orig = {r["stack"]: r["sharpest_z_steps"] for r in rows
+                if r["metric"] == "jpeg_size" and r["condition"] == "original"}
+        moved = sum(1 for r in rows if r["metric"] == "jpeg_size" and r["condition"] == "noisy"
+                    and r["sharpest_z_steps"] != orig[r["stack"]])
+        self.assertEqual(count[("jpeg_size", "noisy")], moved)
+        # The original rows carry no fooled value.
+        self.assertTrue(all(r["fooled"] == "" for r in rows if r["condition"] == "original"))
+        # The summary table and the rule's totals: 0 for the four C metrics.
+        md = self.files["m6-offline.md"]
+        for m in m6.C_METRICS:
+            self.assertIn(f"| {m} | 0 | 0 | 0 | 0 |", md)
+        self.assertIn(f"| jpeg_size | 0 | {moved} | 0 | {moved} |", md)
+        self.assertEqual(self.files["m6-rule.md"].count(
+            "(near-black, dimmed, noisy; SYNTHETIC): 0 times; Brenner 0: PASS"), 3)
 
     def test_rule_file(self):
         text = self.files["m6-rule.md"]
@@ -457,6 +500,120 @@ class WholeRun(Fixture):
 
 
 # ---------------------------------------------------------------- the blind sheets
+
+class InsertedFrameIsSharpest(Fixture):
+    """The dark_frame condition when the inserted frame is the sharpest: dark_frame is stubbed
+    to return a stripe of contrast 150 (more than any TEST DATA plane's 120) for stack 0 of the
+    chosen list (zea/8), and the real near-black frame for every other stack."""
+
+    def test_fooled_is_counted(self):
+        write_picks(self.picks, self.stacks, self.chosen)
+        m6.MIN_TIMED_FRAMES = 1
+        real = m6.dark_frame
+
+        def stub(frame, stack_no):
+            return stripe_frame(150) if stack_no == 0 else real(frame, stack_no)
+
+        with mock.patch.object(m6, "dark_frame", stub):
+            files, failed, rule_line = m6.run(self.frames, self.picks, log=lambda *a: None)
+        # The stub frame (mean 100 + 150/2 = 175) passes the guard, so the program's own check
+        # fails for zea/8 only; main() would then write nothing (rule 8).
+        self.assertEqual(len(failed), 1, failed)
+        self.assertIn("zea/8: the inserted dark frame", failed[0])
+        text = files["m6-offline.csv"]
+        lines = [l for l in text.splitlines() if l and not l.startswith("#")]
+        rows = [dict(zip(lines[0].split(","), l.split(","))) for l in lines[1:]]
+        # zea/8's plan is (source 1, gap 2): inserted between planes 2 and 3, at index 3 of 6,
+        # z (6935 + 6955) / 2 = 6945 steps. Every metric grows with stripe contrast, and 150 >
+        # 120, so the inserted frame is the sharpest for all four C metrics: fooled == 1.
+        self.assertEqual(m6.dark_frame_plan(0, PLANES), (1, 2))
+        for m in m6.C_METRICS:
+            r = next(r for r in rows if r["stack"] == "zea/8" and r["metric"] == m
+                     and r["condition"] == "dark_frame")
+            self.assertEqual((r["fooled"], r["sharpest_z_steps"]), ("1", "6945.0"), m)
+            others = [r for r in rows if r["stack"] != "zea/8" and r["metric"] == m
+                      and r["condition"] == "dark_frame"]
+            self.assertEqual(len(others), 19)
+            self.assertTrue(all(r["fooled"] == "0" for r in others), m)
+            self.assertIn(f"| {m} | 0 | 0 | 1 | 1 |", files["m6-offline.md"])
+        # The rule's test 2 totals count it: each challenger fooled once, Brenner once.
+        self.assertEqual(files["m6-rule.md"].count(
+            "(near-black, dimmed, noisy; SYNTHETIC): 1 times; Brenner 1: PASS"), 3)
+
+
+class RuleTimingsFromFile(Fixture):
+    """make m6-check: the rule's time test uses the timings stored in the committed
+    m6-rule.md (docs/notes/decisions.md, "make m6-check and the rule's time test")."""
+
+    def setUp(self):
+        super().setUp()
+        write_picks(self.picks, self.stacks, self.chosen)
+        m6.MIN_TIMED_FRAMES = 1
+        rc, err = self.main()
+        self.assertEqual(rc, 0, err)
+        self.first = {n: (self.out / n).read_text() for n in m6.OUTPUT_FILES}
+        self.stored = self.tmp / "committed-m6-rule.md"
+        self.stored.write_text(self.first["m6-rule.md"])
+
+    @staticmethod
+    def compared(text):
+        return [l for l in text.splitlines() if "git_commit:" not in l and m6.TIMING_MARK not in l]
+
+    def test_stored_line_round_trips(self):
+        ms = m6.read_rule_timings(self.stored)
+        self.assertEqual(sorted(ms), sorted(m6.C_METRICS))
+        line = next(l for l in self.first["m6-rule.md"].splitlines()
+                    if l.startswith(m6.RULE_TIMINGS_PREFIX))
+        self.assertIn("(measured on this run)", line)
+        self.assertIn(m6.TIMING_MARK, line)
+
+    def test_rerun_matches_apart_from_timing_lines(self):
+        shutil.rmtree(self.out)
+        rc, err = self.main("--rule-timings-from", str(self.stored))
+        self.assertEqual(rc, 0, err)
+        for n in m6.OUTPUT_FILES:
+            self.assertEqual(self.compared((self.out / n).read_text()),
+                             self.compared(self.first[n]), n)
+        self.assertIn(f"(read from {self.stored})", (self.out / "m6-rule.md").read_text())
+
+    def test_stored_timings_decide_the_time_test(self):
+        # Stored: Brenner 1 ms, Tenengrad 2.5 (ratio 2.5, PASS), Laplacian 3 (exactly the
+        # limit, PASS), normvar 3.5 (ratio 3.5, FAIL), whatever this run measures.
+        text = "\n".join(m6.RULE_TIMINGS_PREFIX + " brenner=1.0 tenengrad=2.5 laplacian=3.0 "
+                         "normvar=3.5 (measured on this run)" if l.startswith(
+                             m6.RULE_TIMINGS_PREFIX) else l
+                         for l in self.first["m6-rule.md"].splitlines())
+        self.stored.write_text(text + "\n")
+        shutil.rmtree(self.out)
+        rc, err = self.main("--rule-timings-from", str(self.stored))
+        self.assertEqual(rc, 0, err)
+        rule = (self.out / "m6-rule.md").read_text()
+        self.assertIn("2.5000 ms; Brenner 1.0000 ms; ratio 2.500 (limit 3): PASS", rule)
+        self.assertIn("3.0000 ms; Brenner 1.0000 ms; ratio 3.000 (limit 3): PASS", rule)
+        self.assertIn("3.5000 ms; Brenner 1.0000 ms; ratio 3.500 (limit 3): FAIL", rule)
+        self.assertIn("brenner=1.0 tenengrad=2.5 laplacian=3.0 normvar=3.5", rule)
+
+    def test_missing_or_bad_timings_refuse(self):
+        for body in ("no timings here\n",
+                     m6.RULE_TIMINGS_PREFIX + " brenner=1.0 tenengrad=2.0 laplacian=3.0\n",
+                     m6.RULE_TIMINGS_PREFIX + " brenner=0 tenengrad=2.0 laplacian=3.0 "
+                     "normvar=1.0\n"):
+            self.stored.write_text(body)
+            shutil.rmtree(self.out, ignore_errors=True)
+            rc, err = self.main("--rule-timings-from", str(self.stored))
+            self.assertEqual(rc, 1, body)
+            self.assertIn("nothing written", err)
+            self.assertFalse(self.out.exists(), body)
+        shutil.rmtree(self.out, ignore_errors=True)
+        rc, err = self.main("--rule-timings-from", str(self.tmp / "absent.md"))
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.out.exists())
+
+    def test_not_with_results(self):
+        with self.assertRaises(m6.M6Error):
+            m6.run(self.frames, self.picks, results_mode=True, log=lambda *a: None,
+                   rule_timings_from=self.stored)
+
 
 class Sheets(Fixture):
     def test_sheets_have_no_scores(self):

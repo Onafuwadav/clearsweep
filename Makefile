@@ -147,7 +147,10 @@ analysis-test:
 # m6-results  the same into results/ (clean worktree, picks file committed; nothing written
 #             there if any check fails)
 # m6-check    rerun into build/m6/ and compare with the committed results, leaving out the
-#             git_commit line and the host-timing lines (marked "[host timing, not QNX]")
+#             git_commit line and the host-timing lines (marked "[host timing, not QNX]").
+#             The rerun's rule takes its time test from the timings stored in the committed
+#             results/m6-rule.md (--rule-timings-from), so a slower machine cannot flip it;
+#             every other line, the rule's result included, must match exactly.
 M6_FILES := m6-offline.csv m6-offline.md m6-rule.md m6-guard.csv m6-fit.csv reference-focus.csv
 .PHONY: m6-sheets m6-offline m6-results m6-check
 
@@ -161,7 +164,12 @@ m6-offline: $(BUILD)/libfocus.so
 m6-results: $(BUILD)/libfocus.so
 	python3 tools/m6_offline.py --frames $(FRAMES) --out results --results
 
-m6-check: m6-offline
+m6-check: $(BUILD)/libfocus.so
+	@if [ ! -f results/m6-rule.md ]; then echo "m6-check: results/m6-rule.md is missing"; exit 1; fi
+	@mkdir -p $(BUILD)/m6 && cd $(BUILD)/m6 && rm -f $(M6_FILES)
+	python3 tools/m6_offline.py --frames $(FRAMES) --out $(BUILD)/m6 \
+	    --rule-timings-from results/m6-rule.md
+	@echo "m6-check: the rule's time test used the timings stored in results/m6-rule.md"
 	@set -e; bad=0; for f in $(M6_FILES); do \
 	    if [ ! -f results/$$f ]; then echo "m6-check: results/$$f is missing"; bad=1; continue; fi; \
 	    grep -v -e 'git_commit:' -e '\[host timing, not QNX\]' results/$$f > $(BUILD)/m6/committed-$$f.txt; \
