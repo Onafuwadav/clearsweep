@@ -38,9 +38,12 @@
 /* Every stage parameter, in one place. motion_params_default() fills in the values below. */
 struct motion_params {
     double  speed_um_s;   /* top speed of a move.            Default 10 um/s.   ASSUMPTION */
-    double  accel_um_s2;  /* acceleration and deceleration.  Default 100 um/s^2. ASSUMPTION */
-    double  step_um;      /* one motor step.                 Default 0.05 um.   ASSUMPTION
-                             (the plan's figure, not yet confirmed) */
+    double  accel_um_s2;  /* acceleration and deceleration.  Default 100 um/s^2. ASSUMPTION
+                             (docs/notes/decisions.md). 0 means "no ramp": full speed from
+                             the first step to the last, the firmware's default
+                             (docs/notes/camera-and-stage.md, "Acceleration"). */
+    double  step_um;      /* one motor step.                 Default 0.05 um, confirmed
+                             (50.06 +- 1.51 nm per step, docs/notes/camera-and-stage.md) */
     double  backlash_um;  /* gap taken up on reversal.       Default 6.9 um, from the
                              OpenFlexure paper (docs/plan.md) */
     double  drift_um_s;   /* size of the steady drift of true z. Default 0.001 um/s. ASSUMPTION.
@@ -73,13 +76,15 @@ double motion_drift_rate(const struct motion_params *p);
  * One move plan. Fill it with motion_move_plan(); the fields after the first five are worked out
  * from them. The speed profile is a trapezoid (speed up at `accel`, cruise at `speed`, slow down
  * at `accel`), or a triangle when the move is too short to reach full speed.
+ * With accel 0 ("no ramp") the stage runs at `speed` from the start to the end: t_ramp_s is 0,
+ * the whole move is cruise, and z changes in a straight line from z0 to z1.
  */
 struct motion_move {
     int64_t t0_ns;        /* when the move was commanded (and, in the plan, when it starts) */
     double  z0_um;        /* start z */
     double  z1_um;        /* target z */
     double  speed_um_s;   /* top speed asked for */
-    double  accel_um_s2;  /* acceleration asked for */
+    double  accel_um_s2;  /* acceleration asked for; 0 = no ramp */
 
     double  t_ramp_s;     /* time spent speeding up; the same time is spent slowing down */
     double  t_cruise_s;   /* time spent at top speed (0 for a triangle) */
@@ -88,7 +93,8 @@ struct motion_move {
     int64_t t_end_ns;     /* t0_ns + duration_ns */
 };
 
-/* Plan a move. Returns MOTION_OK, MOTION_EINVAL or MOTION_EOVERFLOW (end time too large). */
+/* Plan a move. speed must be above 0 and accel 0 (no ramp) or above.
+ * Returns MOTION_OK, MOTION_EINVAL or MOTION_EOVERFLOW (end time too large). */
 int motion_move_plan(struct motion_move *m, int64_t t0_ns, double z0_um, double z1_um,
                      double speed_um_s, double accel_um_s2);
 

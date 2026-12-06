@@ -16,8 +16,8 @@
 void motion_params_default(struct motion_params *p)
 {
     p->speed_um_s   = 10.0;   /* ASSUMPTION: the plan's rough sweep speed (about 10 um/s) */
-    p->accel_um_s2  = 100.0;  /* ASSUMPTION: reaches 10 um/s in 0.1 s */
-    p->step_um      = 0.05;   /* ASSUMPTION: the plan's figure, not yet confirmed */
+    p->accel_um_s2  = 100.0;  /* ASSUMPTION: reaches 10 um/s in 0.1 s (decisions.md) */
+    p->step_um      = 0.05;   /* confirmed: 50.06 +- 1.51 nm per step (decisions.md) */
     p->backlash_um  = 6.9;    /* from the OpenFlexure paper, as the plan states */
     p->drift_um_s   = 0.001;  /* ASSUMPTION: 3.6 um per hour */
     p->drift_seed   = 0;      /* no draw: the rate is exactly drift_um_s */
@@ -70,7 +70,7 @@ int motion_move_plan(struct motion_move *m, int64_t t0_ns, double z0_um, double 
                      double speed_um_s, double accel_um_s2)
 {
     if (!isfinite(z0_um) || !isfinite(z1_um) || !isfinite(speed_um_s) ||
-        !isfinite(accel_um_s2) || speed_um_s <= 0.0 || accel_um_s2 <= 0.0)
+        !isfinite(accel_um_s2) || speed_um_s <= 0.0 || accel_um_s2 < 0.0)
         return MOTION_EINVAL;
 
     struct motion_move n;
@@ -82,7 +82,12 @@ int motion_move_plan(struct motion_move *m, int64_t t0_ns, double z0_um, double 
     n.accel_um_s2 = accel_um_s2;
 
     double dist = fabs(z1_um - z0_um);
-    if (dist > 0.0) {
+    if (dist > 0.0 && accel_um_s2 == 0.0) {
+        /* No ramp: full speed for the whole move. */
+        n.t_ramp_s = 0.0;
+        n.v_peak_um_s = speed_um_s;
+        n.t_cruise_s = dist / speed_um_s;
+    } else if (dist > 0.0) {
         /* Distance covered while speeding up from 0 to full speed: v^2 / (2a).
          * The same distance is covered again while slowing down. */
         double ramp_dist = speed_um_s * speed_um_s / (2.0 * accel_um_s2);
@@ -127,7 +132,11 @@ double motion_move_z_at(const struct motion_move *m, int64_t t_ns)
     double dist = fabs(m->z1_um - m->z0_um);
     double s;   /* distance travelled so far */
 
-    if (tau < tr) {
+    if (a == 0.0) {
+        s = m->v_peak_um_s * tau;                              /* no ramp: constant speed */
+        if (s > dist)
+            s = dist;   /* the end time was rounded to a whole ns */
+    } else if (tau < tr) {
         s = 0.5 * a * tau * tau;                               /* speeding up */
     } else if (tau < tr + tc) {
         s = 0.5 * a * tr * tr + m->v_peak_um_s * (tau - tr);  /* cruising */
@@ -159,7 +168,7 @@ int motion_stage_init(struct motion_stage *s, const struct motion_params *p,
                       int64_t t_ns, double z_um)
 {
     if (!isfinite(p->speed_um_s) || p->speed_um_s <= 0.0 ||
-        !isfinite(p->accel_um_s2) || p->accel_um_s2 <= 0.0 ||
+        !isfinite(p->accel_um_s2) || p->accel_um_s2 < 0.0 ||
         !isfinite(p->step_um) || p->step_um <= 0.0 ||
         !isfinite(p->backlash_um) || p->backlash_um < 0.0 ||
         !isfinite(p->drift_um_s) || p->cmd_delay_ns < 0 || !isfinite(z_um))
