@@ -127,6 +127,17 @@ file; only the owner changes it.
   stored in the committed `m6-rule.md` and compares everything else exactly, so a slower or busier
   machine cannot fail the check. The loop metric is the one the owner records here from the
   committed `m6-rule.md`, not from any rerun. (m19 review)
+- **The loop's metric is Brenner**, by the rule, from the committed `results/m6-rule.md`
+  (commit 12e3d58, picks file bc450e0): no other C metric passed all three tests. Tenengrad
+  passed tests 2 and 3 but was closer to the by-eye pick on 0 stacks (ties count for Brenner);
+  OpenFlexure's Laplacian and normalised variance failed tests 1 and 2. Task 12 uses Brenner.
+- **Dark-frame guard and peak-fit defaults stand.** On every real plane (1,020) the guard
+  rejected none; Brenner's fit gave OK on all 20 stacks. The one flagged pair (OpenFlexure's
+  Laplacian, EDGE on USAF/11) is not the loop's metric and is reported as measured. No
+  `focus_params` default changes before task 12.
+- **By-eye picks: whole frame.** On most blood tiles the centre is sharpest about one plane
+  below the edges (field curvature or tilt); the pick is the plane with the most of the frame in
+  focus, noted per tile. The README says the reference is one observer's whole-frame judgement.
 
 ## Open
 - None.
