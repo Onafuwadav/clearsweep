@@ -20,5 +20,23 @@ int main(void)
     CHECK(offsetof(struct cs_move_xy_out, tile) == 16);
     CHECK(offsetof(struct cs_pos_at_out, true_z_um) == 8);
     CHECK(offsetof(struct cs_pos_at_out, tile) == 16);
+
+    /* camd and the frame store (task 11). */
+    CHECK(strcmp(CS_PATH_CAM, "/dev/cam0") == 0);
+    CHECK(strcmp(CS_STORE_NAME, "/clearsweep-frames") == 0);
+    /* The magic number's bytes, lowest first, spell "CCSTORE1". */
+    uint64_t magic = CS_STORE_MAGIC;
+    CHECK(memcmp(&magic, "CCSTORE1", 8) == 0);
+    CHECK(offsetof(struct cs_clock, period_ns) == 8);
+    CHECK(offsetof(struct cs_capture_out, t_frame_ns) == 8);
+    CHECK(offsetof(struct cs_capture_out, age_ns) == 16);
+    CHECK(offsetof(struct cs_capture_out, missed) == 24);
+    CHECK(offsetof(struct cs_capture_out, slot) == 32);
+    CHECK(offsetof(struct cs_store_header, ready) == 12);
+    CHECK(offsetof(struct cs_store_header, source_hash) == 56);
+    CHECK(offsetof(struct cs_store_header, tiles) == 64);
+    CHECK(offsetof(struct cs_store_header, frames) == 64 + 24 * 128);
+    CHECK(offsetof(struct cs_store_frame, tile) == 8);
+    CHECK(offsetof(struct cs_store_tile, z_min_um) == 8);
     return TEST_DONE();
 }

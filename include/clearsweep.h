@@ -171,4 +171,144 @@ _Static_assert(sizeof(struct cs_pos) == 32, "cs_pos layout");
 _Static_assert(sizeof(union cs_move_xy_msg) == 24, "cs_move_xy_msg layout");
 _Static_assert(sizeof(union cs_pos_at_msg) == 24, "cs_pos_at_msg layout");
 
+/* ============================================================================================
+ * The frame store: shared memory that superd fills and everyone else maps read-only (task 11)
+ * ============================================================================================
+ *
+ * docs/plan.md, "Frames sit in shared memory, built once by superd". superd's loader reads
+ * stacks.conf (which stacks to load) and the frames' index.txt, then creates one named
+ * shared-memory object (shm_open(), a block of RAM with a name, like a file that lives only in
+ * memory) and copies every listed plane's pixels into it. camd, focusd and inspectd map it
+ * read-only (mmap(PROT_READ)): they all see the same bytes and nothing is copied per frame. A
+ * CAPTURE_LATEST reply names a frame only by its slot number.
+ *
+ * The object, from its first byte:
+ *   struct cs_store_header      (fixed size, below)
+ *   padding up to frames_offset (a multiple of 4096, the page size)
+ *   slot 0's pixels, slot 1's pixels, ... each frame_bytes long: width x height bytes, 8-bit
+ *       grey, row by row from the top (the converter's frame format, index.txt's header)
+ * lib/store builds and checks it; read it only through lib/store's functions or after
+ * store_check() has accepted it.
+ *
+ * The ready flag is written last, after every other byte, with a release store; readers load
+ * it with an acquire load and refuse the store unless it is 1. So a loader that dies half way
+ * leaves a store that everyone refuses, never one that looks complete.
+ */
+#define CS_STORE_NAME       "/clearsweep-frames"   /* superd's default object name */
+#define CS_STORE_MAGIC      UINT64_C(0x3145524F54534343)   /* the bytes "CCSTORE1" */
+#define CS_STORE_VERSION    1
+#define CS_STORE_TILES_MAX  128    /* as lib/tiles' TILES_MAX; the real index has 102 tiles */
+#define CS_STORE_FRAMES_MAX 2048   /* slots; the full dataset has 1,020 planes */
+#define CS_STORE_PAGE       4096
+
+/* One per tile number, in lib/tiles' numbering of the whole index.txt (the numbering staged
+ * reports in POS_AT), whether or not the tile was loaded. */
+struct cs_store_tile {
+    int32_t first_slot;     /* the tile's planes are slots first_slot .. first_slot+planes-1 */
+    int32_t planes;         /* 0 if stacks.conf did not list this tile */
+    double  z_min_um;       /* the stack's lowest and highest plane (absolute stage z); a */
+    double  z_max_um;       /* true z outside [z_min_um, z_max_um] is "out of stack" */
+};
+
+/* One per slot. Within a tile, slots are in order of z, lowest first. */
+struct cs_store_frame {
+    double  z_um;           /* the plane's absolute stage z, from index.txt */
+    int32_t tile;           /* tile number */
+    int32_t plane;          /* plane number, from index.txt */
+};
+
+struct cs_store_header {
+    uint64_t magic;          /* CS_STORE_MAGIC */
+    uint32_t version;        /* CS_STORE_VERSION */
+    uint32_t ready;          /* 0 while loading; 1, written last */
+    uint32_t frame_count;    /* slots in use: 0 .. frame_count-1 */
+    uint32_t tile_count;     /* tiles in index.txt; entries in tiles[] in use */
+    uint32_t width;          /* pixels per row, the same for every frame */
+    uint32_t height;         /* rows */
+    uint64_t frame_bytes;    /* width x height */
+    uint64_t frames_offset;  /* where slot 0's pixels start, from the first byte */
+    uint64_t total_bytes;    /* the object's size: frames_offset + frame_count x frame_bytes */
+    uint64_t source_hash;    /* FNV-1a hash of index.txt's and stacks.conf's text: superd reuses
+                                a ready store only if this matches (see src/superd/) */
+    struct cs_store_tile  tiles[CS_STORE_TILES_MAX];
+    struct cs_store_frame frames[CS_STORE_FRAMES_MAX];
+};
+
+_Static_assert(sizeof(struct cs_store_tile) == 24, "cs_store_tile layout");
+_Static_assert(sizeof(struct cs_store_frame) == 16, "cs_store_frame layout");
+_Static_assert(sizeof(struct cs_store_header) == 64 + 24 * 128 + 16 * 2048,
+               "cs_store_header layout");
+
+/* ============================================================================================
+ * camd: the simulated camera (task 11)
+ * ============================================================================================
+ *
+ * docs/plan.md, "camd runs a frame clock and knows nothing about position". Frame k is exposed
+ * at t_k = t0 + k x T, whatever any software is doing. Its image is the plane of the current
+ * tile's stack nearest the stage's TRUE z at t_k, which camd asks staged for (POS_AT on
+ * /dev/focus_sim). Nothing camd sends back carries z, and whether the true z was outside the
+ * stack goes only into camd's own log (CLAUDE.md, hard rule 4).
+ */
+#define CS_PATH_CAM "/dev/cam0"
+/* Intended access: focusd and inspectd (GET_CLOCK, CAPTURE_LATEST), superd (PING), csctl
+ * (FAULT, task 13). Until secpol and permissions are set up (a later task) camd creates the
+ * path for root only (mode 0600), as staged does. */
+
+/* camd's command numbers use codes 0x20 to 0x2F of the _DCMD_MISC class. */
+#define CS_CAMD_DCMD_BASE 0x20
+
+/* GET_CLOCK: the frame clock. Sends nothing. Never fails. t0_ns is the CLOCK_MONOTONIC time
+ * at which this camd started; it changes when camd is restarted, so a client that reconnects
+ * asks again (plan: "Clients reconnect only when camd is gone"). period_ns is T, a whole number
+ * of ns: 1e9 / camd.fps, rounded to the nearest ns (33,333,333 ns at 30 fps). Frame k's true
+ * exposure time is exactly t0_ns + k x period_ns. */
+struct cs_clock {
+    int64_t t0_ns;
+    int64_t period_ns;
+};
+
+/* Who is asking, for camd's log (the camd-frame format's client column). */
+#define CS_CLIENT_FOCUSD   1
+#define CS_CLIENT_INSPECTD 2
+
+/* CAPTURE_LATEST: the newest frame exposed by the time camd receives the request: frame
+ * k = floor((now - t0_ns) / period_ns).
+ * Errors: EINVAL (client is not one of the CS_CLIENT_ codes, or zero is not 0); ENODATA (the
+ * stage's tile at t_k is not in the frame store: stacks.conf did not list it); any error
+ * staged gave for POS_AT (for example ERANGE). No frame and no log row on an error.
+ *
+ * The missed count is kept per open connection (per file descriptor that open() returned), so
+ * one client's requests never change another's count (plan: "camd counts missed frames per
+ * client"): on a connection's first frame it is 0; after that it is k - (that connection's
+ * previous frame number) - 1, and 0 if k is the same frame again. */
+struct cs_capture_in {
+    int32_t client;          /* CS_CLIENT_FOCUSD or CS_CLIENT_INSPECTD */
+    int32_t zero;            /* padding: set to 0 */
+};
+struct cs_capture_out {
+    int64_t frame_no;        /* k */
+    int64_t t_frame_ns;      /* the camera's timestamp for frame k: t_k + camd.ts_offset_ms +
+                                that frame's seeded jitter (the same for every client) */
+    int64_t age_ns;          /* camd's clock just before it replied, minus t_k (the true
+                                exposure time, not the timestamp) */
+    int64_t missed;          /* frames this connection missed since its previous frame */
+    int32_t slot;            /* the frame's pixels: the store's slot number */
+    int32_t zero;            /* padding: 0 */
+};
+union cs_capture_msg {
+    struct cs_capture_in  i;
+    struct cs_capture_out o;
+};
+
+#ifdef __QNX__
+/* __DION: no data either way. */
+#define CS_DCMD_GET_CLOCK      __DIOF(_DCMD_MISC,  CS_CAMD_DCMD_BASE + 0, struct cs_clock)
+#define CS_DCMD_CAPTURE_LATEST __DIOTF(_DCMD_MISC, CS_CAMD_DCMD_BASE + 1, union cs_capture_msg)
+/* PING: camd answers EOK at once (superd's liveness check, task 13). */
+#define CS_DCMD_PING           __DION(_DCMD_MISC,  CS_CAMD_DCMD_BASE + 2)
+#endif
+
+_Static_assert(sizeof(struct cs_clock) == 16, "cs_clock layout");
+_Static_assert(sizeof(union cs_capture_msg) == 40, "cs_capture_msg layout");
+
 #endif /* CLEARSWEEP_H */
