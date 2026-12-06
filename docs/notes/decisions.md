@@ -80,7 +80,8 @@ file; only the owner changes it.
   the consensus of the four C metrics: the median of their sharpest-plane z values, rounded to
   the nearest plane (the lower plane on a tie). Neither depends on the loop's own metric. Task 19
   writes the table (`results/reference-focus.csv`); task 17 reads it. Task 19's files
-  under `results/` go on the checker's exempt list, like `m1-metrics.csv`.
+  under `results/` go on the checker's exempt list, like `m1-metrics.csv`. This approval covers
+  adding their names to the exempt-list sentence in `docs/results-format.md`. (m19 review)
 - **Timing knobs** (`camd.ts_offset_ms` / `camd.ts_jitter_ms` / `staged.cmd_delay_ms`): none
   0 / 0 / 0; moderate 10 / ±2 / 10; large 30 / ±5 / 30. Jitter is uniform within ± that size,
   seeded. All are ASSUMPTIONS with no source. At 10 µm/s, moderate shifts z by about 0.2 µm and
@@ -122,6 +123,10 @@ file; only the owner changes it.
 - **Every `TimerTimeout()` return value is checked.** On -1 the caller reports `errno` and treats
   the request as an error; it never sends without a deadline. This applies to tasks 11 to 14 and
   the codelab, which also fixes `bench/`'s unchecked calls. (m09 review)
+- **`make m6-check` and the rule's time test:** the check recomputes the rule from the timings
+  stored in the committed `m6-rule.md` and compares everything else exactly, so a slower or busier
+  machine cannot fail the check. The loop metric is the one the owner records here from the
+  committed `m6-rule.md`, not from any rerun. (m19 review)
 
 ## Open
 - None.
