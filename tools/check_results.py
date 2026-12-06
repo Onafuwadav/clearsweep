@@ -38,6 +38,12 @@ STAMP_FIELDS = [
 EXEMPT = {
     "neighbour_check.csv": "tools/neighbour_check.py (task 03, the neighbour check)",
     "m1-metrics.csv": "tests/test_focus.c via make m1 (task 06, measurement 1)",
+    # Measurement 6, offline half: host results with no QEMU facts to stamp (task 19;
+    # docs/notes/decisions.md, "Reference focus for the analysis").
+    "m6-offline.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
+    "m6-guard.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
+    "m6-fit.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
+    "reference-focus.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
 }
 
 # The process names a config key may start with; the same list as lib/config/config.c.
