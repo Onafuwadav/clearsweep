@@ -181,7 +181,10 @@ def m2_run(root, name, method, backlash, base, repeat, specs, flat=False):
         status = sp[4] if len(sp) > 4 else "ok"
         oos = sp[5] if len(sp) > 5 else 0
         final_t0 = 7 * 10**9 + i
-        frames = [fr(1, z=REF[tile], naive=REF[tile], fit=1, oos=oos)]
+        # An out-of-stack frame lies 0.3 um above the tile's last plane: beyond the tolerance
+        # of half a plane spacing (0.25 um on these tiles), so it counts.
+        true = round(max(STACKS[tile][3]) * 0.05 + 0.3, 6) if oos else None
+        frames = [fr(1, z=REF[tile], naive=REF[tile], true=true, fit=1, oos=oos)]
         frames += [fr(1, status="late") for _ in range(nframes - 1)]
         s = sweep(i, frames, tile, method=method, status=status, peak=REF[tile], final_t0=final_t0)
         s[0]["t_reply_ns"] = s[0]["t_request_ns"] + int(round(ms * 1e6))
@@ -514,7 +517,9 @@ class TestM2(Base):
 class TestM3(Base):
     def test_statistics(self):
         # Sweep 1: frames (wait ms, missed, status, z_est, true z, naive z, in_fit)
-        #   f1 1 0 scored 49.0 49.3 49.5 fit   f2 2 1 scored 51.0 51.5 51.0 fit
+        #   f1 1 0 scored 49.5 49.8 50.0 fit   f2 2 1 scored 50.5 51.0 50.5 fit
+        #   (f1's true z 49.8 is below the first plane 50.0, so camd flags it, but by less than
+        #   half a plane spacing (0.25): it does not count as out of stack.)
         #   f3 3 0 late                         f4 4 2 scored 50.0 50.1 50.6
         #   late 1, timeouts 0, pings 2, peak 50.0
         # Sweep 2: g1 5 1 scored 50.0 50.0 50.2 fit   g2 6 0 scored 50.4 50.6 50.4 fit
@@ -526,7 +531,7 @@ class TestM3(Base):
         #   sweep: 40 and 1): 1+0+2 = 3 and 0+0+0 = 0 (g5 has no frame): mean 1.5. Counting the
         #   first frames too would give 43 and 1. Late mean 0.5, timeouts 0.5.
         # Pings in sweeps 2 + 3 = 5; superd's pings_total row 42.
-        # Peak error, sweep 1: in_fit shifts 0.3 at 49.0 and 0.5 at 51.0; at 50.0 -> 0.4;
+        # Peak error, sweep 1: in_fit shifts 0.3 at 49.5 and 0.5 at 50.5; at 50.0 -> 0.4;
         #   50.0 + 0.4 - ref 50.5 = -0.1. Sweep 2: shifts 0 at 50.0, 0.2 at 50.4; at 50.2 -> 0.1;
         #   50.2 + 0.1 - 50.5 = -0.2. |error| 0.1 0.2: median 0.15; p95 h = 0.95 -> 0.195.
         # z error from the camera timestamp (z_est - true) on scored frames:
@@ -535,8 +540,8 @@ class TestM3(Base):
         # Naive (z_naive - true): 0.2 -0.5 0.5 0.2 -0.2 0.3 -> sorted abs 0.2 0.2 0.2 0.3 0.5 0.5:
         #   median 0.25; p95 h = 4.75 -> 0.5.
         # inspectd bursts 10 ms and 20 ms: mean 15.
-        s1 = sweep(1, [fr(1, missed=40, z=49.0, true=49.3, naive=49.5, fit=1),
-                       fr(2, missed=1, z=51.0, true=51.5, naive=51.0, fit=1),
+        s1 = sweep(1, [fr(1, missed=40, z=49.5, true=49.8, naive=50.0, fit=1, oos=1),
+                       fr(2, missed=1, z=50.5, true=51.0, naive=50.5, fit=1),
                        fr(3, status="late", missed=0, z=52.0, naive=52.0, true=52.0),
                        fr(4, missed=2, z=50.0, true=50.1, naive=50.6)],
                    0, peak=50.0, late=1, pings=2)
@@ -609,14 +614,118 @@ class TestM3(Base):
         self.assertAlmostEqual(self.only(conditions, "m3")["missed_per_sweep_mean"], 4)
 
 
+class TestOutOfStackTolerance(Base):
+    """docs/notes/decisions.md, "Out-of-stack tolerance (m24)": a frame counts as out of stack
+    only if its true z lies more than half the stack's plane spacing beyond the first or last
+    plane. Hand-worked on tile 0 (planes 50.0, 50.5, 51.0: spacing 0.5, half 0.25, so the
+    bounds are 49.75 and 51.25; every value used is exact in binary) and zea/8 (tile 3, planes
+    300 to 303: spacing 1, half 0.5, bounds 299.5 and 303.5)."""
+
+    def test_bounds_by_hand(self):
+        refs = analyse.References(self.frames, self.reference)
+        # Exactly half a plane out: not counted, on either side.
+        self.assertFalse(refs.out_of_stack(0, 51.25))
+        self.assertFalse(refs.out_of_stack(0, 49.75))
+        # Just beyond it: counted.
+        self.assertTrue(refs.out_of_stack(0, 51.2501))
+        self.assertTrue(refs.out_of_stack(0, 49.7499))
+        # Inside the planes, and between the edge plane and the bound: not counted.
+        self.assertFalse(refs.out_of_stack(0, 50.5))
+        self.assertFalse(refs.out_of_stack(0, 51.1))
+        # zea/8: half of a 1 um spacing.
+        self.assertFalse(refs.out_of_stack(3, 303.5))
+        self.assertTrue(refs.out_of_stack(3, 303.5001))
+        self.assertFalse(refs.out_of_stack(3, 299.5))
+        self.assertTrue(refs.out_of_stack(3, 299.4999))
+
+    def test_sweeps_dropped_only_past_the_tolerance(self):
+        # Measurement 3, tile 0, ref 50.5. All frames are in_fit with z_est = true z, so each
+        # sweep's shift is 0 and its peak error is peak - 50.5.
+        # Sweep 1: true z 49.75 and 51.25, both exactly half a plane out; camd flags both
+        #   (beyond the planes), but neither counts: kept, peak 50.6 -> error +0.1.
+        # Sweep 2: true z 50.5 and 51.3; 51.3 is 0.3 above the last plane, beyond 0.25: the
+        #   sweep has one counted frame and is dropped from peak error.
+        # Sweep 3: true z 50.0 and 50.25, inside: kept, peak 50.3 -> error -0.2.
+        # -> dropped 1; |peak error| 0.1 and 0.2: median 0.15.
+        s1 = sweep(1, [fr(1, z=49.75, true=49.75, naive=49.75, fit=1, oos=1),
+                       fr(1, z=51.25, true=51.25, naive=51.25, fit=1, oos=1)], 0, peak=50.6)
+        s2 = sweep(2, [fr(1, z=50.5, true=50.5, naive=50.5, fit=1),
+                       fr(1, z=51.3, true=51.3, naive=51.3, fit=1, oos=1)], 0, peak=50.9)
+        s3 = sweep(3, [fr(1, z=50.0, true=50.0, naive=50.0, fit=1),
+                       fr(1, z=50.25, true=50.25, naive=50.25, fit=1)], 0, peak=50.3)
+        m3_run(self.results, "m3", 2, "off", 10, 1, [s1, s2, s3])
+        conditions, _ = self.analyse()
+        s = self.only(conditions, "m3")
+        self.assertEqual(s["sweeps"], 3)
+        self.assertEqual(s["sweeps_dropped_from_peak_error_out_of_stack"], 1)
+        self.assertAlmostEqual(s["abs_peak_error_median_um"], 0.15)
+        self.assertIn("more than half the stack's plane spacing", (self.out / "tables.md").read_text())
+
+    def test_m2_one_counted_frame_drops_the_sweep(self):
+        # Measurement 2: sweep 2's one frame is 0.3 um above tile 0's last plane (m2_run's oos),
+        # so it is dropped from final error; sweep 1 (error +0.25) is kept.
+        m2_run(self.results, "m2", "clearsweep", 6.9, 10, 1,
+               [(100, 1, 0, 0.25), (100, 1, 0, 9.0, "ok", 1)])
+        conditions, _ = self.analyse()
+        s = self.only(conditions, "m2")
+        self.assertEqual(s["sweeps_dropped_from_final_error_out_of_stack"], 1)
+        self.assertAlmostEqual(s["abs_final_focus_error_median_um"], 0.25)
+
+    def test_m4_usable_frames_use_the_tolerance(self):
+        # zea/8 (tile 3): frames at true z 303.5 (exactly half out: usable, camd flags it),
+        # 303.6 (beyond: not usable) and 302.0 (inside): usable 2; the sweep has one counted
+        # frame, so it is dropped from peak error.
+        s1 = sweep(1, [fr(1, z=303.5, true=303.5, naive=303.5, fit=1, oos=1, plane=303.0),
+                       fr(1, z=303.6, true=303.6, naive=303.6, fit=1, oos=1, plane=303.0),
+                       fr(1, z=302.0, true=302.0, naive=302.0, fit=1, plane=302.0)], 3, peak=302.5)
+        m4_run(self.results, "m4", "clearsweep", 100, "moderate", 10, 1, [s1])
+        conditions, _ = self.analyse()
+        s = self.only(conditions, "m4")
+        self.assertEqual(s["usable_frames_per_sweep_median"], 2)
+        self.assertEqual(s["sweeps_dropped_from_peak_error_out_of_stack"], 1)
+
+    def test_counted_frame_camd_did_not_flag_stops(self):
+        # camd flags every true z beyond the planes, so a frame 0.3 um out without the flag
+        # means the frames index and the run disagree: the analysis stops.
+        s1 = sweep(1, [fr(1, z=51.3, true=51.3, naive=51.3, fit=1, oos=0)], 0, peak=51.0)
+        m3_run(self.results, "m3", 2, "off", 10, 1, [s1])
+        with self.assertRaises(analyse.AnalysisError) as e:
+            self.analyse()
+        self.assertIn("camd did not flag it out of stack", str(e.exception))
+
+
+class TestOlderScandTile(Base):
+    def test_older_scand_tile_file_is_read(self):
+        # A scand-tile file written before task 24 (no centre_offset_um column) gives the same
+        # measurement 2 numbers as the new layout.
+        specs = [(100, 10, 0, 0.25), (120, 12, 1, -0.5), (110, 11, 2, 0.1)]
+        m2_run(self.results, "m2", "clearsweep", 6.9, 10, 1, specs)
+        new, _ = self.analyse()
+        path = self.results / "m2-r1" / "scand-tile.csv"
+        lines = path.read_text().split("\n")
+        head = ",".join(FORMATS["scand-tile"])
+        older = ",".join(check_results.OLDER_COLUMNS["scand-tile"][0])
+        i = lines.index(head)
+        lines[i] = older
+        for k in range(i + 1, len(lines)):
+            if lines[k] and not lines[k].startswith("#"):
+                self.assertTrue(lines[k].endswith(","))   # centre_offset_um left empty
+                lines[k] = lines[k][:-1]
+        path.write_text("\n".join(lines))
+        self.assertNotIn("centre_offset_um", path.read_text())
+        old, _ = self.analyse()
+        self.assertEqual(self.only(old, "m2"), self.only(new, "m2"))
+
+
 class TestM4(Base):
     def test_statistics(self):
         # zea (tile 3, ref 302.0). Sweep 1: scored frames (z_est, true): (300.0, 300.2)
         #   (301.0, 301.4) (302.0, 302.3), errors -0.2 -0.4 -0.3; plus one 'ramp' frame (not
         #   scored). Shift = mean = -0.3; remainders 0.1 -0.1 0. Usable 3. Peak 301.5, in_fit
         #   frames 2 and 3 with shifts 0.4 and 0.3 -> 0.35 at 301.5: 301.85 - 302 = -0.15.
-        # Sweep 2: (305.0, 305.0) and (306.0, 305.6, out of stack), errors 0 and 0.4; shift 0.2;
-        #   remainders -0.2 0.2; usable 1. Its frames stay in z error (decisions.md); it is ok
+        # Sweep 2: (303.0, 303.0) and (304.0, 303.6, out of stack: 0.6 above the last plane 303,
+        #   more than half the 1 um spacing), errors 0 and 0.4; shift 0.2; remainders -0.2 0.2;
+        #   usable 1. Its frames stay in z error (decisions.md); it is ok
         #   with a peak, but holds an out-of-stack frame, so it is dropped from peak error:
         #   dropped count 1.
         # |error| sorted 0 0.2 0.3 0.4 0.4: median 0.3; p95 h = 3.8 -> 0.4.
@@ -628,9 +737,9 @@ class TestM4(Base):
                        fr(1, z=302.0, true=302.3, naive=302.0, fit=1, plane=302.0),
                        fr(1, status="ramp", z=303.0, naive=303.0, true=303.0, plane=303.0)],
                    3, peak=301.5)
-        s2 = sweep(2, [fr(1, z=305.0, true=305.0, naive=305.0, fit=1, plane=303.0),
-                       fr(1, z=306.0, true=305.6, naive=306.0, fit=1, oos=1, plane=303.0)],
-                   3, peak=305.5)
+        s2 = sweep(2, [fr(1, z=303.0, true=303.0, naive=303.0, fit=1, plane=303.0),
+                       fr(1, z=304.0, true=303.6, naive=304.0, fit=1, oos=1, plane=303.0)],
+                   3, peak=303.5)
         m4_run(self.results, "m4", "clearsweep", 100, "moderate", 10, 1, [s1, s2])
         conditions, _ = self.analyse()
         s = self.only(conditions, "m4")
