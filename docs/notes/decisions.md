@@ -138,6 +138,17 @@ file; only the owner changes it.
 - **By-eye picks: whole frame.** On most blood tiles the centre is sharpest about one plane
   below the edges (field curvature or tilt); the pick is the plane with the most of the frame in
   focus, noted per tile. The README says the reference is one observer's whole-frame judgement.
+- **Citations (m18 review):**
+  - Qiu et al. 2013 is NOT CHECKABLE (abstract only) for "Brenner recommended for blood
+    scanning", and its abstract points the other way (Brenner best for bone marrow, threshold
+    pixel counting for blood). The README does not cite Qiu for Brenner on blood.
+  - Claims that m18 did not re-check go once under a heading "Not checked in m18" in
+    `docs/notes/citations.md`. That is accepted as a fourth status; none of them may be cited in
+    the README until checked.
+  - The plan's paragraph on merge request !106 is corrected: the frame rate is paraphrased, and
+    the 832 × 624 resolution is cited to `camera/pi.py` at v2.11.0.
+- **`camd`'s in-memory log size comes from `run_matrix`'s per-config time limit** (task 14), not
+  the 30-minute ASSUMPTION in `src/camd/camd.c`. (m11 review)
 
 ## Open
 - None.
