@@ -228,8 +228,9 @@ struct cs_store_header {
     uint64_t frame_bytes;    /* width x height */
     uint64_t frames_offset;  /* where slot 0's pixels start, from the first byte */
     uint64_t total_bytes;    /* the object's size: frames_offset + frame_count x frame_bytes */
-    uint64_t source_hash;    /* FNV-1a hash of index.txt's and stacks.conf's text: superd reuses
-                                a ready store only if this matches (see src/superd/) */
+    uint64_t source_hash;    /* FNV-1a hash of index.txt's and stacks.conf's text, and (task 13)
+                                every loaded frame file's size and modification time: superd
+                                reuses a ready store only if this matches (see src/superd/) */
     struct cs_store_tile  tiles[CS_STORE_TILES_MAX];
     struct cs_store_frame frames[CS_STORE_FRAMES_MAX];
 };
@@ -374,5 +375,106 @@ struct cs_af_reply {
 
 _Static_assert(sizeof(struct cs_af_request) == 24, "cs_af_request layout");
 _Static_assert(sizeof(struct cs_af_reply) == 56, "cs_af_reply layout");
+
+/* ============================================================================================
+ * camd: fault injection (task 13)
+ * ============================================================================================
+ *
+ * docs/plan.md, "Fault injection for the demo", "Camera crash", "Camera hang". csctl sends
+ * FAULT to camd on /dev/cam0 (with a TimerTimeout() deadline, as every message to camd). camd
+ * answers EOK at once and ARMS the fault; it does not fire yet. It fires during focusd's
+ * sweep: on the after_captures-th CAPTURE_LATEST from focusd (client CS_CLIENT_FOCUSD) whose
+ * stage tile (camd's POS_AT answer) is the armed tile. So the fault always lands in the middle
+ * of a sweep on that tile, whatever the timing of the scan. Then:
+ *   CS_FAULT_CRASH         camd writes its fault_start row and calls abort() while it holds
+ *                          that capture: focusd's request fails at once (server gone).
+ *   CS_FAULT_HANG_BEFORE   camd replies to that capture as usual, writes its fault_start row,
+ *                          then does not receive the next message for hang_ns: later requests
+ *                          stay send-blocked, so their own deadlines free them.
+ *   CS_FAULT_HANG_HOLDING  camd writes its fault_start row and sleeps hang_ns while it holds
+ *                          that capture, unreplied: focusd stays reply-blocked even past its
+ *                          deadline (camd's channel has _NTO_CHF_UNBLOCK), until camd replies
+ *                          or dies (plan, "Camera hang", "One exception").
+ * A hang that ends before superd kills camd simply carries on. The fault_start row goes to
+ * camd's own fault-log file (docs/results-format.md, "Format fault-log") and is flushed before
+ * the crash or the hang. An armed fault lives only in that camd: a restarted camd has none, so
+ * one FAULT gives at most one fault. A second FAULT replaces an armed one.
+ * Errors: EINVAL (unknown kind, after_captures below 1, hang_ns not 1 ms to 1 hour for a hang,
+ * a padding field not 0).
+ */
+#define CS_FAULT_CRASH        1   /* "crash", the fault-log detail and csctl.fault value */
+#define CS_FAULT_HANG_BEFORE  2   /* "hang_before" */
+#define CS_FAULT_HANG_HOLDING 3   /* "hang_holding" */
+
+#define CS_FAULT_ANY_TILE (-1)    /* tile: fire on the first matching capture on any tile */
+
+struct cs_fault_in {
+    int32_t kind;            /* a CS_FAULT_ code */
+    int32_t tile;            /* the tile (staged's numbering) it is armed for, or
+                                CS_FAULT_ANY_TILE */
+    int64_t hang_ns;         /* how long a hang lasts; 0 for a crash */
+    int32_t after_captures;  /* fire on this many'th focusd capture on the tile, from 1 */
+    int32_t zero;            /* padding: set to 0 */
+};
+
+#ifdef __QNX__
+/* __DIOT: data only goes to the server. */
+#define CS_DCMD_FAULT __DIOT(_DCMD_MISC, CS_CAMD_DCMD_BASE + 3, struct cs_fault_in)
+#endif
+
+_Static_assert(sizeof(struct cs_fault_in) == 24, "cs_fault_in layout");
+
+/* ============================================================================================
+ * superd: supervision (task 13)
+ * ============================================================================================
+ *
+ * docs/plan.md, "superd is camd's parent", "superd has one loop and two helper threads",
+ * "Camera crash" step 4. superd registers CS_SUPERD_NAME with name_attach(), as focusd does;
+ * scand finds it with name_open() and sends WAIT_CAMERA_OK with MsgSend(). superd replies only
+ * after a ping it SENT AFTER the request arrived has been answered: never from an older ping.
+ * If that ping misses its deadline, superd kills camd, starts a new one and replies once the
+ * new one answers a ping. The reply always carries a struct cs_wait_ok_reply (MsgSend()
+ * returns 0).
+ */
+#define CS_SUPERD_NAME "clearsweep-superd"
+
+/* Above QNX's I/O message range, as CS_FOCUSD_MSG_AUTOFOCUS. */
+#define CS_SUPERD_MSG_WAIT_CAMERA_OK 0x0500
+
+struct cs_wait_ok_request {
+    uint16_t type;          /* CS_SUPERD_MSG_WAIT_CAMERA_OK */
+    uint16_t zero16;        /* padding: set to 0 */
+    int32_t  zero;          /* padding: set to 0 */
+};
+
+struct cs_wait_ok_reply {
+    int32_t  status;        /* EOK: camd answered a fresh ping; ENODEV: superd has given up
+                               restarting camd (it failed to start too often); EINVAL: a bad
+                               request */
+    int32_t  zero;          /* padding: 0 */
+    int64_t  t_ok_ns;       /* when the fresh ping's answer came back; 0 unless EOK */
+    uint64_t restarts;      /* camd restarts so far */
+};
+
+_Static_assert(sizeof(struct cs_wait_ok_request) == 8, "cs_wait_ok_request layout");
+_Static_assert(sizeof(struct cs_wait_ok_reply) == 24, "cs_wait_ok_reply layout");
+
+/*
+ * superd's counters: a small named shared-memory object (docs/results-format.md, "The ping
+ * count"; docs/notes/decisions.md). superd creates it (mode 0444) and is the only writer; every
+ * other process maps it read-only. pings comes first, so the first 8 bytes are the ping count:
+ * the layout staged, camd and focusd read (each maps only those 8 bytes). Each field is written
+ * with one aligned 64-bit store, so a reader never sees half a value.
+ */
+#define CS_PINGS_NAME "/clearsweep-pings"   /* superd's default object name */
+
+struct cs_superd_counters {
+    uint64_t pings;             /* pings sent since superd started: every CSV's closing line */
+    uint64_t restarts;          /* camd started again after the first start */
+    int64_t  ping_wait_max_ns;  /* the longest any ping waited, answered or not */
+    int64_t  camd_pid;          /* the camd running now; 0 if none */
+};
+
+_Static_assert(sizeof(struct cs_superd_counters) == 32, "cs_superd_counters layout");
 
 #endif /* CLEARSWEEP_H */

@@ -50,5 +50,21 @@ int main(void)
     CHECK(offsetof(struct cs_af_reply, t_taken_ns) == 24);
     CHECK(offsetof(struct cs_af_reply, frames_captured) == 32);
     CHECK(offsetof(struct cs_af_reply, frames_timeout) == 48);
+
+    /* camd's FAULT and superd (task 13). */
+    CHECK(offsetof(struct cs_fault_in, tile) == 4);
+    CHECK(offsetof(struct cs_fault_in, hang_ns) == 8);
+    CHECK(offsetof(struct cs_fault_in, after_captures) == 16);
+    CHECK(strcmp(CS_SUPERD_NAME, "clearsweep-superd") == 0);
+    CHECK(CS_SUPERD_MSG_WAIT_CAMERA_OK > 0x1FF);
+    CHECK(CS_SUPERD_MSG_WAIT_CAMERA_OK != CS_FOCUSD_MSG_AUTOFOCUS);
+    CHECK(offsetof(struct cs_wait_ok_reply, t_ok_ns) == 8);
+    CHECK(offsetof(struct cs_wait_ok_reply, restarts) == 16);
+    CHECK(strcmp(CS_PINGS_NAME, "/clearsweep-pings") == 0);
+    /* The ping count is the first 8 bytes: what staged, camd and focusd read. */
+    CHECK(offsetof(struct cs_superd_counters, pings) == 0);
+    CHECK(offsetof(struct cs_superd_counters, restarts) == 8);
+    CHECK(offsetof(struct cs_superd_counters, ping_wait_max_ns) == 16);
+    CHECK(offsetof(struct cs_superd_counters, camd_pid) == 24);
     return TEST_DONE();
 }

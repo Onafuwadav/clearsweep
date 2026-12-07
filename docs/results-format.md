@@ -376,6 +376,7 @@ Events:
 | `scand` | `wait_ok_returned`: `superd` replied | – | – |
 | `scand` | `scan_resumed`: the repeat's AUTOFOCUS is sent | – | – |
 | `camd`, `staged` | `log_rows_dropped`: the row array was full (see "When rows go to disk") | – | rows not kept |
+| `camd` | `dispatch_failed`: waiting for the next message failed with an error other than an interruption; `camd` writes its log and exits 1 | the error name (for example `EFAULT`) | – |
 
 Time to resume (measurement 5) is `scan_resumed` minus the `fault_start` before it.
 
