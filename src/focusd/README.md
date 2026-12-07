@@ -30,6 +30,7 @@ its name, and `focusd` exits 1. A value outside its range is refused the same wa
 | `focusd.pulse_margin_ms` | 1 | 0 to 100 | how long after each frame time the frame timer's pulse comes | plan ("a timer pulse just after each frame time"); ASSUMPTION: 1 ms |
 | `focusd.reconnect_max_ms` | 10000 | 0 to 600000 | how long one request keeps trying to reopen `/dev/cam0` after `camd` went away | ASSUMPTION: 10 s |
 | `focusd.metric` | `brenner` | `brenner`, `tenengrad`, `laplacian`, `normvar` | the focus metric | decisions.md (the loop uses Brenner); default from `lib/focus`'s `focus_params_default()` |
+| `focusd.pin_core0` | on | on, off | on pins `focusd`'s working thread to core 0 at start-up (`ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET)`), the core `camd` and `inspectd` are pinned to (task 14) | plan, "`focusd`, `camd` and `inspectd` share one core" |
 
 Not keys: priority 50 (plan), 3 late frames or timeouts in a row abandon a sweep (plan), 9
 stops in Flow C (decisions.md), the dark-frame guard and the parabola fit (`lib/focus`'s own

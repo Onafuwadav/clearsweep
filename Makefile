@@ -68,6 +68,23 @@
 #                       tools/scan_test_check.py on them: 0 lost tiles, 1 fault repeat per
 #                       fault, the fault/camera-back/resume times, the resume position. About
 #                       ten minutes; copies FRAMES into the guest first if not already there
+#
+# AI load and the unattended run matrix (task 14):
+#   make configs        write configs/: one config file per run of measurements 2 to 5
+#                       (tools/make_configs.py), every key checked against the keys the
+#                       programs know (tools/config_keys.py, read from their own code)
+#   make matrix BATCH=<name> [SWEEPS=<n>] [CONFIGS='<config name> ...'] [MINUTES=<m>]
+#                       guest running, after make qnx, make run-info (clean commit) and
+#                       make configs: tools/matrix.sh run: copy the programs, configs and
+#                       tools/run_matrix into the guest, run every config (or CONFIGS) there
+#                       under qnx/watchdog.sh (restarts the guest and the batch if the serial
+#                       console is silent for MINUTES, default 10, or QEMU dies), then copy
+#                       the finished configs into build/matrix/<name>/ (never results/), check
+#                       every CSV and print the time each config took. SWEEPS=1 is the dry
+#                       run. Hours for the full set; start it under nohup
+#   make matrix-dry     the dry run: make matrix BATCH=dry SWEEPS=1
+#   make matrix-collect BATCH=<name>   copy a batch from the guest into build/matrix/<name>/
+#                       again, check it and print its times (after a watchdog gave up, say)
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -90,6 +107,7 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 .PHONY: bench bench-checks bench-summary bench-rerun
 .PHONY: focusd-time focusd-time-summary focusd-time-rerun
 .PHONY: scan-test
+.PHONY: configs matrix matrix-dry matrix-collect
 
 all: $(LIB_OBJ) $(TEST_BIN) $(BUILD)/libfocus.so
 
@@ -337,6 +355,28 @@ focusd-time-rerun:
 # A check of the scan, not a measurement: build/ only. tools/scan_test.sh runs both checkers.
 scan-test:
 	tools/scan_test.sh $(BUILD)/scan-test $(FRAMES)
+
+# ---- AI load and the unattended run matrix (task 14) -----------------------------------------
+configs:
+	python3 tools/make_configs.py --out configs
+
+BATCH   ?=
+SWEEPS  ?=
+CONFIGS ?=
+MINUTES ?= 10
+
+# Timing, so a batch is checked (tools/check_results.py), not compared with any committed file.
+matrix:
+	@[ -n "$(BATCH)" ] || { echo "make matrix: give BATCH=<name>"; exit 1; }
+	FRAMES=$(FRAMES) tools/matrix.sh run $(BATCH) -m $(MINUTES) $(if $(SWEEPS),-n $(SWEEPS)) $(CONFIGS)
+	tools/matrix.sh collect $(BATCH) $(BUILD)/matrix/$(BATCH)
+
+matrix-dry:
+	$(MAKE) matrix BATCH=dry SWEEPS=1
+
+matrix-collect:
+	@[ -n "$(BATCH)" ] || { echo "make matrix-collect: give BATCH=<name>"; exit 1; }
+	tools/matrix.sh collect $(BATCH) $(BUILD)/matrix/$(BATCH)
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

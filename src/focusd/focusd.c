@@ -63,6 +63,9 @@
  *
  * QNX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html):
  *   sched_setscheduler(0, SCHED_FIFO, 50)  make this thread real-time at priority 50.
+ *   ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask)  t/threadctl.html: with focusd.pin_core0
+ *       on (the default; task 14), run this thread on core 0 only, the core camd and inspectd
+ *       are pinned to (plan, "focusd, camd and inspectd share one core").
  *   ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT)
  *       c/channelcreate.html: make the channel clients send to. _NTO_CHF_FIXED_PRIORITY: a
  *       message received here does NOT change this thread's priority to the sender's
@@ -159,6 +162,7 @@ struct settings {
     double reconnect_max_ms;
     struct focus_params fp;
     int64_t settle_ns, clock_deadline_ns, pulse_margin_ns, reconnect_max_ns;
+    int pin_core0;              /* focusd.pin_core0: 1 = run on core 0 only (task 14) */
 };
 
 static struct config cfg;               /* about 90 KB: kept off the stack */
@@ -209,6 +213,9 @@ static int load_settings(const char *path, struct settings *s)
     if (rc == CONFIG_OK) rc = config_get_str(&cfg, "focusd.metric",
                                              focus_metric_name(s->fp.metric), metric,
                                              sizeof metric);
+    /* Plan, "focusd, camd and inspectd share one core": on pins focusd to core 0 (task 14).
+     * Default on, as in every measurement ("Guest setup for every run"). */
+    if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "focusd.pin_core0", 1, &s->pin_core0);
     if (rc == CONFIG_OK) rc = config_finish(&cfg, "focusd");
     if (rc != CONFIG_OK)
         return fail_msg("config: %s", config_error(&cfg));
@@ -1171,6 +1178,18 @@ int main(int argc, char **argv)
     if (pthread_sigmask(SIG_BLOCK, &stop_sigs, NULL) != 0)
         return fail_msg("pthread_sigmask failed"), 1;
 
+    /* Pin this thread, which runs every sweep, to core 0 (task 14): ThreadCtl(
+     * _NTO_TCTL_RUNMASK_GET_AND_SET, &mask) sets the cores the calling thread may run on
+     * (bit 0 = core 0) and hands back the previous set (t/threadctl.html; results/bench/
+     * checks.txt, check_runmask). The stop thread, started later, is not pinned; it only
+     * waits for a signal. */
+    if (set.pin_core0) {
+        unsigned mask = 0x1;
+        if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask) == -1)
+            return fail_msg("ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, core 0): %s",
+                            strerror(errno)), 1;
+    }
+
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = FOCUSD_PRIO;
@@ -1204,10 +1223,10 @@ int main(int argc, char **argv)
     if (pthread_create(&stopper, NULL, stop_thread, &stop_sigs) != 0)
         return fail_msg("pthread_create failed"), 1;
 
-    printf("focusd: ready: pid %d, priority %d (fixed), name %s; metric %s; sweep %g um/s; "
+    printf("focusd: ready: pid %d, priority %d (fixed), %s, name %s; metric %s; sweep %g um/s; "
            "take-up %g um; stop-and-go %d x %g um, settle %g ms; capture deadline %g periods; "
            "store %s: %u frames of %ux%u; %s; CSVs %s\n", (int)getpid(), FOCUSD_PRIO,
-           CS_FOCUSD_NAME, focus_metric_name(set.fp.metric), set.sweep_speed_um_s,
+           set.pin_core0 ? "pinned to core 0" : "not pinned", CS_FOCUSD_NAME, focus_metric_name(set.fp.metric), set.sweep_speed_um_s,
            set.takeup_um, STOPGO_IMAGES, set.stopgo_step_um, set.settle_ms,
            set.deadline_periods, store_name, store->frame_count, store->width, store->height,
            fd_cam == -1 ? "/dev/cam0 not open yet" : "/dev/cam0 open",

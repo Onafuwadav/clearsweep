@@ -1,0 +1,422 @@
+#!/bin/sh
+# tools/run_matrix: run measurement configs one after another in the QNX guest, unattended
+# (task 14; docs/plan.md, "Runs are unattended", "One stuck run cannot waste a night",
+# "Guest setup for every run").
+#
+#   sh run_matrix [-n <sweeps>] [-R] [-C <console>] -b <bin folder> -f <frames folder>
+#                 -l <stacks.conf> -k <keys file> -r <run-info.txt> -o <out folder> <config>...
+#
+#   -b  the folder holding staged, superd, camd, focusd, scand, csctl, inspectd and af_client.
+#   -f  the converted frames (index.txt and the frames); -l stacks.conf, for superd.
+#   -k  the list of every config key the programs know (tools/config_keys.py writes it from
+#       the programs' own config_get_*() calls).
+#   -r  run-info.txt, for every CSV's stamp.
+#   -o  the batch's output folder (made if missing):
+#         runs/<config>/   a config that finished: its log/ folder of stamped CSVs, each
+#                          program's output (*.out) and run.txt (times, exit codes). Moved here
+#                          whole, only when every step passed (CLAUDE.md, hard rule 8);
+#         work/<config>/   the config being run now; removed when it starts again;
+#         failed/<config>-<time>/  a config that failed or ran past its time limit, kept for
+#                          a look, never counted;
+#         run_matrix.log   one line per event; failed.txt, one line per failed config.
+#   -n  the dry run: at most this many sweeps per config (scans are stopped after their n-th
+#       tile by SIGTERM, which scand obeys between tiles).
+#   -R  run configs that failed before in this batch again (by default they are skipped and
+#       listed, so a config that fails every time cannot eat the night).
+#   -C  the console device the progress lines go to (default /dev/ser1, the serial console
+#       QEMU writes to ~/clearsweep-qnx/serial.log, which qnx/watchdog.sh watches).
+#
+# For each config, in the order given:
+#   1. Skip it if runs/<config>/ exists (it already has stamped CSVs), or if it failed before
+#      in this batch (unless -R).
+#   2. Check every key in the whole file against the known keys (-k), so a typo under a
+#      process that is not started in this condition still fails; check its first line is
+#      "# mN:" with N 2 to 5. A bad config is logged as failed, naming the key, and not run.
+#   3. Restart every process, in the order of tools/qnx/scan-test-one.sh: superd (builds or
+#      reuses the frame store, makes the ping counters, waits for staged), staged; wait for
+#      /dev/cam0 (camd, started by superd); focusd; inspectd if inspectd.load_t is above 0.
+#      Every program writes its stamped CSVs into work/<config>/log.
+#   4. Run it, by the measurement on its first line:
+#        m2, m3: scand scans scand.tiles tiles of scand.stack with scand.method;
+#        m5:     csctl fault -c arms the config's fault, then the same scan;
+#        m4:     10 AUTOFOCUS requests (af_client -S <scand.stack> -m <scand.method>, each over
+#                the whole stack, from wherever the last one left the stage): measurement 4's
+#                "10 sweeps" on zea/8, which is one tile, so scand (one call per tile) cannot.
+#      After each sweep, one progress line goes to the console (-C).
+#   5. Stop inspectd, focusd, superd (which stops camd) and staged with SIGTERM; each must exit
+#      0 (camd and staged write their in-memory logs as they stop).
+#   6. If it all passed: write run.txt and move work/<config> to runs/<config>. Otherwise move
+#      it to failed/ and add a line to failed.txt.
+#   A config that runs past its time limit (below) is killed (SIGKILL to scand or af_client,
+#   then SIGTERM, and SIGKILL after 20 s, to the rest) and logged as failed; the next starts.
+#
+# Time limit per config, by measurement: about 3 times the config's expected length, worked out
+# from the dry run's per-sweep times (agents/handoff/14.md). The longest is camd's
+# LOG_MAX_MINUTES and inspectd's INSPECTD_LOG_MAX_MINUTES, so no config can outgrow their
+# in-memory logs; tools/test_run_matrix.py checks that they agree.
+LIMIT_MIN_m2=10
+LIMIT_MIN_m3=30
+LIMIT_MIN_m4=15
+LIMIT_MIN_m5=10
+M4_SWEEPS=10            # plan, measurement 4: 3 repeats x 10 sweeps
+STORE=/cs-matrix-frames
+PINGS=/cs-matrix-pings
+
+usage() {
+    echo "usage: sh run_matrix [-n <sweeps>] [-R] [-C <console>] -b <bin> -f <frames> -l <stacks.conf> -k <keys> -r <run-info.txt> -o <out> <config>..." >&2
+    exit 2
+}
+
+nmax=0
+rerun=0
+CONSOLE=/dev/ser1
+BIN= FRAMES= STACKS= KEYS= RI= OUT=
+while getopts "n:RC:b:f:l:k:r:o:" opt; do
+    case $opt in
+        n) nmax=$OPTARG ;;
+        R) rerun=1 ;;
+        C) CONSOLE=$OPTARG ;;
+        b) BIN=$OPTARG ;;
+        f) FRAMES=$OPTARG ;;
+        l) STACKS=$OPTARG ;;
+        k) KEYS=$OPTARG ;;
+        r) RI=$OPTARG ;;
+        o) OUT=$OPTARG ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+if [ -z "$BIN" ] || [ -z "$FRAMES" ] || [ -z "$STACKS" ] || [ -z "$KEYS" ] || [ -z "$RI" ] ||
+    [ -z "$OUT" ] || [ $# -eq 0 ]; then
+    usage
+fi
+case $nmax in
+    ''|*[!0-9]*) echo "run_matrix: -n takes a whole number" >&2; exit 2 ;;
+esac
+for p in staged superd camd focusd scand csctl inspectd af_client; do
+    [ -x "$BIN/$p" ] || { echo "run_matrix: not found: $BIN/$p" >&2; exit 2; }
+done
+for f in "$FRAMES/index.txt" "$STACKS" "$KEYS" "$RI"; do
+    [ -f "$f" ] || { echo "run_matrix: not found: $f" >&2; exit 2; }
+done
+
+mkdir -p "$OUT/runs" "$OUT/work" "$OUT/failed" || exit 2
+LOG=$OUT/run_matrix.log
+
+# One run_matrix per batch at a time.
+if [ -f "$OUT/run_matrix.pid" ] && kill -0 "$(cat "$OUT/run_matrix.pid")" 2>/dev/null &&
+    [ "$(cat "$OUT/run_matrix.pid")" != $$ ]; then
+    echo "run_matrix: another run_matrix (pid $(cat "$OUT/run_matrix.pid")) is using $OUT" >&2
+    exit 2
+fi
+echo $$ > "$OUT/run_matrix.pid"
+
+now() { date +%s; }
+
+# say <text>: one line to the console (the watchdog's sign of life), the log and stdout.
+say() {
+    line="run_matrix: $*"
+    echo "$line" > "$CONSOLE" 2>/dev/null
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $line" >> "$LOG"
+    echo "$line"
+}
+
+# val <config> <key>: the key's value, without a trailing comment or blanks; empty if absent.
+val() {
+    sed -n "s/^[ 	]*$2[ 	]*=[ 	]*\([^#]*\).*/\1/p" "$1" | sed 's/[ 	]*$//' | head -1
+}
+
+# bad_keys <config>: every key in the file that the programs do not know.
+bad_keys() {
+    for k in $(sed -e 's/#.*//' -e '/=/!d' -e 's/=.*//' -e 's/[ 	]//g' "$1"); do
+        grep -qxF -e "$k" "$KEYS" || printf ' %s' "$k"
+    done
+}
+
+# wait_for <path> <pid> <tenths of a second>: wait until <path> exists, while <pid> runs.
+wait_for() {
+    wf_n=0
+    while [ ! -e "$1" ]; do
+        wf_n=$((wf_n + 1))
+        if [ "$wf_n" -gt "$3" ] || ! kill -0 "$2" 2>/dev/null; then
+            return 1
+        fi
+        sleep 0.1
+    done
+    return 0
+}
+
+# stop_prog <pid> <name>: SIGTERM; SIGKILL if it has not exited after 20 s. Returns 0 only if
+# it exited by itself with exit code 0.
+stop_prog() {
+    [ -n "$1" ] || return 0
+    kill "$1" 2>/dev/null
+    sp_n=0
+    while kill -0 "$1" 2>/dev/null && [ "$sp_n" -lt 200 ]; do
+        sleep 0.1
+        sp_n=$((sp_n + 1))
+    done
+    if kill -0 "$1" 2>/dev/null; then
+        kill -9 "$1" 2>/dev/null
+        wait "$1" 2>/dev/null
+        why="$why; $2 did not stop within 20 s (killed)"
+        return 1
+    fi
+    wait "$1"
+    sp_rc=$?
+    if [ "$sp_rc" -ne 0 ]; then
+        why="$why; $2 exited with $sp_rc"
+        return 1
+    fi
+    return 0
+}
+
+# leftovers: kill any ClearSweep program still running (from a config killed half way), and
+# check every path they register is gone. Returns 1 if something is still there.
+leftovers() {
+    for p in scand af_client csctl inspectd focusd superd camd staged; do
+        slay -f -Q -s KILL "$p" >/dev/null 2>&1
+    done
+    lo_n=0
+    while [ "$lo_n" -lt 50 ]; do
+        busy=0
+        for p in /dev/focus /dev/cam0 /dev/name/local/clearsweep-focusd \
+                 /dev/name/local/clearsweep-superd; do
+            [ -e "$p" ] && busy=1
+        done
+        [ "$busy" -eq 0 ] && return 0
+        sleep 0.1
+        lo_n=$((lo_n + 1))
+    done
+    return 1
+}
+
+# watch <pid> <deadline, s since 1970> <output file> <tile lines to stop after, 0 = all>:
+# wait for a scand, printing each new "scand: position" line to the console. With a stop
+# count, scand gets SIGTERM once it has started its last tile (scand checks for a stop only
+# before each tile). Sets w_rc (scand's exit code) and timed_out.
+watch_scan() {
+    shown=0
+    termed=0
+    while kill -0 "$1" 2>/dev/null; do
+        n=$(grep -c '^scand: position' "$3" 2>/dev/null)
+        n=${n:-0}
+        while [ "$shown" -lt "$n" ]; do
+            shown=$((shown + 1))
+            say "[$ci/$NCONF] $name: $(grep '^scand: position' "$3" | sed -n "${shown}p" | sed 's/^scand: //')"
+        done
+        if [ "$4" -gt 0 ] && [ "$termed" -eq 0 ] && grep -q '^scand: ' "$3" 2>/dev/null &&
+            [ "$n" -ge $(($4 - 1)) ]; then
+            kill -TERM "$1" 2>/dev/null
+            termed=1
+        fi
+        if [ "$(now)" -ge "$2" ]; then
+            kill -9 "$1" 2>/dev/null
+            timed_out=1
+        fi
+        sleep 0.2
+    done
+    wait "$1"
+    w_rc=$?
+    n=$(grep -c '^scand: position' "$3" 2>/dev/null)
+    while [ "$shown" -lt "${n:-0}" ]; do
+        shown=$((shown + 1))
+        say "[$ci/$NCONF] $name: $(grep '^scand: position' "$3" | sed -n "${shown}p" | sed 's/^scand: //')"
+    done
+    sweeps=$shown
+}
+
+# wait_limit <pid> <deadline>: wait for a program, killing it at the deadline. Sets w_rc and
+# timed_out.
+wait_limit() {
+    while kill -0 "$1" 2>/dev/null; do
+        if [ "$(now)" -ge "$2" ]; then
+            kill -9 "$1" 2>/dev/null
+            timed_out=1
+        fi
+        sleep 0.2
+    done
+    wait "$1"
+    w_rc=$?
+}
+
+# run_one <config>: steps 2 to 6 above. Returns 0 if the config passed.
+run_one() {
+    conf=$1
+    m=$(sed -n '1s/^#[ 	]*\(m[2-5]\)[ 	]*:.*/\1/p' "$conf")
+    bad=$(bad_keys "$conf")
+    if [ -n "$bad" ]; then
+        why="unknown key(s):$bad"
+        return 1
+    fi
+    if [ -z "$m" ]; then
+        why="the first line is not '# mN:' with N 2 to 5"
+        return 1
+    fi
+    eval "limit_min=\$LIMIT_MIN_$m"
+    load=$(val "$conf" inspectd.load_t)
+    method=$(val "$conf" scand.method)
+    stack=$(val "$conf" scand.stack)
+    case $load in
+        ''|0|0.0|0.00) load=0 ;;
+    esac
+
+    work=$OUT/work/$name
+    rm -rf "$work"
+    mkdir -p "$work/log" || { why="cannot make $work"; return 1; }
+    if ! leftovers; then
+        why="programs from an earlier config are still registered"
+        return 1
+    fi
+    rm -f "/dev/shmem$PINGS"
+    t_start=$(now)
+    deadline=$((t_start + limit_min * 60))
+    timed_out=0
+    sweeps=0
+    fail=0
+    superd= staged= focusd= inspectd=
+
+    "$BIN/superd" -c "$conf" -f "$FRAMES" -l "$STACKS" -s "$STORE" -x "$BIN/camd" \
+        -o "$work/log" -r "$RI" -p "$PINGS" > "$work/superd.out" 2>&1 &
+    superd=$!
+    # The first config of a batch builds the frame store: allow 10 minutes.
+    if ! wait_for "/dev/shmem$PINGS" "$superd" 6000; then
+        why="superd did not create its counters"
+        fail=1
+    fi
+    if [ "$fail" -eq 0 ]; then
+        "$BIN/staged" -c "$conf" -f "$FRAMES" -o "$work/log" -r "$RI" -p "$PINGS" \
+            > "$work/staged.out" 2>&1 &
+        staged=$!
+        if ! wait_for /dev/cam0 "$superd" 600; then
+            why="camd did not appear"
+            fail=1
+        fi
+    fi
+    if [ "$fail" -eq 0 ]; then
+        "$BIN/focusd" -c "$conf" -s "$STORE" -o "$work/log" -r "$RI" -p "$PINGS" \
+            > "$work/focusd.out" 2>&1 &
+        focusd=$!
+        if ! wait_for /dev/name/local/clearsweep-focusd "$focusd" 200; then
+            why="focusd did not start"
+            fail=1
+        fi
+    fi
+    if [ "$fail" -eq 0 ] && [ "$load" != 0 ]; then
+        "$BIN/inspectd" -c "$conf" -s "$STORE" -o "$work/log" -r "$RI" -p "$PINGS" \
+            > "$work/inspectd.out" 2>&1 &
+        inspectd=$!
+        sleep 0.5
+        if ! kill -0 "$inspectd" 2>/dev/null; then
+            why="inspectd did not start"
+            fail=1
+        fi
+    fi
+    say "[$ci/$NCONF] $name: started ($m; method ${method:-?}, inspectd load ${load} x T); time limit $limit_min min"
+
+    if [ "$fail" -eq 0 ] && [ "$m" = m4 ]; then
+        want=$M4_SWEEPS
+        [ "$nmax" -gt 0 ] && [ "$nmax" -lt "$want" ] && want=$nmax
+        i=0
+        while [ "$i" -lt "$want" ] && [ "$timed_out" -eq 0 ]; do
+            i=$((i + 1))
+            "$BIN/af_client" -f "$FRAMES" -S "$stack" -m "$method" > "$work/af_client-$i.out" 2>&1 &
+            wait_limit $! "$deadline"
+            if [ "$w_rc" -ne 0 ]; then
+                why="af_client sweep $i exited with $w_rc$( [ "$timed_out" -eq 1 ] && echo ' (time limit)')"
+                fail=1
+                break
+            fi
+            sweeps=$i
+            say "[$ci/$NCONF] $name: sweep $i of $want: $(sed 's/^af_client: //' "$work/af_client-$i.out" | head -1)"
+        done
+    elif [ "$fail" -eq 0 ]; then
+        if [ "$m" = m5 ]; then
+            if ! "$BIN/csctl" fault -c "$conf" -f "$FRAMES" > "$work/csctl.out" 2>&1; then
+                why="csctl fault failed: $(tail -1 "$work/csctl.out")"
+                fail=1
+            fi
+        fi
+        if [ "$fail" -eq 0 ]; then
+            "$BIN/scand" -c "$conf" -f "$FRAMES" -P "$work/progress.txt" -o "$work/log" \
+                -r "$RI" -p "$PINGS" > "$work/scand.out" 2>&1 &
+            watch_scan $! "$deadline" "$work/scand.out" "$nmax"
+            if [ "$w_rc" -ne 0 ]; then
+                why="scand exited with $w_rc$( [ "$timed_out" -eq 1 ] && echo ' (time limit)'): $(tail -1 "$work/scand.out")"
+                fail=1
+            fi
+        fi
+    fi
+
+    [ "$timed_out" -eq 1 ] && why="ran past its time limit of $limit_min min${why:+; $why}"
+    stop_prog "$inspectd" inspectd || fail=1
+    stop_prog "$focusd" focusd || fail=1
+    stop_prog "$superd" superd || fail=1
+    stop_prog "$staged" staged || fail=1
+    rm -f "/dev/shmem$PINGS"
+    t_end=$(now)
+    elapsed=$((t_end - t_start))
+    if [ "$fail" -eq 0 ] && ! ls "$work/log/"*.csv >/dev/null 2>&1; then
+        why="no CSV was written"
+        fail=1
+    fi
+    {
+        echo "config = $name"
+        echo "measurement = $m"
+        echo "sweeps = $sweeps"
+        echo "sweeps_limit = $nmax"
+        echo "start_s = $t_start"
+        echo "end_s = $t_end"
+        echo "elapsed_s = $elapsed"
+        echo "time_limit_min = $limit_min"
+    } > "$work/run.txt"
+    return "$fail"
+}
+
+NCONF=$#
+ci=0
+n_done=0 n_skip=0 n_fail=0
+failed_now=
+say "start: $NCONF configs, output $OUT$( [ "$nmax" -gt 0 ] && echo ", DRY RUN: at most $nmax sweep(s) per config")"
+for conf in "$@"; do
+    ci=$((ci + 1))
+    name=$(basename "$conf" .conf)
+    if [ -d "$OUT/runs/$name" ]; then
+        n_skip=$((n_skip + 1))
+        say "[$ci/$NCONF] $name: skipped, already done (runs/$name)"
+        continue
+    fi
+    if [ "$rerun" -eq 0 ] && ls -d "$OUT/failed/$name-"* >/dev/null 2>&1; then
+        n_skip=$((n_skip + 1))
+        failed_now="$failed_now $name"
+        say "[$ci/$NCONF] $name: skipped, failed before in this batch (see failed.txt; -R runs it again)"
+        continue
+    fi
+    if [ ! -f "$conf" ]; then
+        why="no such file: $conf"
+        rc=1
+    else
+        why=
+        run_one "$conf"
+        rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+        mv "$OUT/work/$name" "$OUT/runs/$name"
+        n_done=$((n_done + 1))
+        say "[$ci/$NCONF] $name: done in $elapsed s, $sweeps sweep(s)"
+    else
+        n_fail=$((n_fail + 1))
+        failed_now="$failed_now $name"
+        why=${why#; }
+        dest=$OUT/failed/$name-$(now)
+        mkdir -p "$OUT/work/$name"
+        mv "$OUT/work/$name" "$dest"
+        echo "$(date '+%Y-%m-%d %H:%M:%S') $name: $why" >> "$OUT/failed.txt"
+        say "[$ci/$NCONF] $name: FAILED: $why"
+    fi
+done
+# The batch's frame store is about 530 MB of the guest's RAM (/dev/shmem): remove it.
+rm -f "/dev/shmem$STORE"
+say "finished: $n_done done, $n_skip skipped, $n_fail failed${failed_now:+; not done:$failed_now}"
+rm -f "$OUT/run_matrix.pid"
+[ "$n_fail" -eq 0 ]

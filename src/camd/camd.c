@@ -40,7 +40,11 @@
  *   - One thread receives every message, at base priority 10 (SCHED_FIFO). The channel keeps
  *     QNX's priority inheritance: while camd serves focusd (50) it runs at 50, and so does
  *     staged while it answers camd's POS_AT for that request ("The chain inherits all the way
- *     down"). Turning inheritance off for measurement 3 (camd.inheritance) is task 14.
+ *     down"). camd.inheritance = off (measurement 3, task 14) creates the channel with
+ *     _NTO_CHF_FIXED_PRIORITY instead, so camd stays at 10 whoever it serves.
+ *   - camd.pin_core0 = on (the default) pins the receiving thread to core 0 at start-up, the
+ *     core focusd and inspectd are pinned to (plan, "focusd, camd and inspectd share one
+ *     core").
  *   - Keeps one log row per frame it hands out (format camd-frame, docs/results-format.md) in
  *     a fixed array in memory, and writes them only when it is stopped (SIGTERM or SIGINT),
  *     between requests, as its last act, to a NEW file named by its start time:
@@ -87,6 +91,11 @@
  *       superd, camd's parent, learns of the death.
  *   setrlimit(RLIMIT_CORE, {0, 0})  s/setrlimit.html: a core-file size limit of 0, so the
  *       system's dumper writes no core file when the crash fault calls abort().
+ *   ChannelCreate(_NTO_CHF_FIXED_PRIORITY | ...)  c/channelcreate.html: with this flag, a
+ *       message received on the channel does not change the receiving thread's priority to
+ *       the sender's: priority inheritance off (camd.inheritance = off).
+ *   ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask)  t/threadctl.html: set which CPU cores
+ *       the calling thread may run on (bit 0 = core 0); camd.pin_core0.
  *   clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, ...)  c/clock_nanosleep.html: the hang:
  *       sleep until a CLOCK_MONOTONIC time, receiving nothing meanwhile. SIGKILL (from superd)
  *       still ends the process during the sleep.
@@ -170,6 +179,8 @@ struct settings {
     double   ts_offset_ms, ts_jitter_ms;
     int64_t  period_ns, ts_offset_ns, ts_jitter_ns;
     uint64_t seed;
+    int      inheritance;       /* camd.inheritance: 1 = on (QNX's default), 0 = off */
+    int      pin_core0;         /* camd.pin_core0: 1 = run on core 0 only */
 };
 
 static struct config cfg;               /* about 90 KB: kept off the stack */
@@ -200,6 +211,13 @@ static int load_settings(const char *path, struct settings *s)
      * share a perfect clock"); decisions.md gives the moderate and large values. */
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "camd.ts_offset_ms", 0.0, &s->ts_offset_ms);
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "camd.ts_jitter_ms", 0.0, &s->ts_jitter_ms);
+    /* Measurement 3's switch (plan, Flow D): on keeps QNX's priority inheritance on camd's
+     * channel; off creates the channel with _NTO_CHF_FIXED_PRIORITY. Default on, the normal
+     * case. */
+    if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "camd.inheritance", 1, &s->inheritance);
+    /* Plan, "focusd, camd and inspectd share one core": on pins camd to core 0. Default on,
+     * as in every measurement ("Guest setup for every run"). */
+    if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "camd.pin_core0", 1, &s->pin_core0);
     if (rc == CONFIG_OK) rc = config_finish(&cfg, "camd");
     if (rc != CONFIG_OK)
         return fail_msg("config: %s", config_error(&cfg));
@@ -647,6 +665,19 @@ static int map_store(const char *name, size_t *len)
     return 0;
 }
 
+/* Pin the calling thread to core 0: ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask) sets the
+ * set of cores the thread may run on (bit 0 = core 0) and hands back the previous set
+ * (results/bench/checks.txt, check_runmask, shows this call pinning a thread). Threads started
+ * later are not pinned by it; camd's only other thread is the stop thread, which just waits
+ * for a signal. Returns 0, or -1 after printing the error. */
+static int pin_to_core0(void)
+{
+    unsigned mask = 0x1;
+    if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask) == -1)
+        return fail_msg("ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, core 0): %s", strerror(errno));
+    return 0;
+}
+
 static int usage(void)
 {
     fprintf(stderr, "usage: camd -c <config file> [-s <store name>] "
@@ -718,8 +749,19 @@ int main(int argc, char **argv)
         return fail_msg("sched_setscheduler(SCHED_FIFO, %d): %s", CAMD_PRIO,
                         strerror(errno)), 1;
 
-    /* The channel: no _NTO_CHF_FIXED_PRIORITY, so priority inheritance stays on. */
-    chid = ChannelCreate(_NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT);
+    /* Pin the receiving thread (this one) to core 0, so camd competes with focusd and
+     * inspectd for one core (plan, "focusd, camd and inspectd share one core"). */
+    if (set.pin_core0 && pin_to_core0() != 0)
+        return 1;
+
+    /* The channel. With camd.inheritance on, no _NTO_CHF_FIXED_PRIORITY: priority inheritance
+     * stays on, so camd runs at its caller's priority. With it off, _NTO_CHF_FIXED_PRIORITY:
+     * camd stays at its own 10 whoever sends (measurement 3; results/bench/checks.txt,
+     * check_fixed_priority, shows the flag doing exactly this). */
+    unsigned chflags = _NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT;
+    if (!set.inheritance)
+        chflags |= _NTO_CHF_FIXED_PRIORITY;
+    chid = ChannelCreate(chflags);
     if (chid == -1)
         return fail_msg("ChannelCreate: %s", strerror(errno)), 1;
     dispatch_t *dpp = dispatch_create_channel(chid, 0);
@@ -761,9 +803,12 @@ int main(int argc, char **argv)
     if (!ctp)
         return fail_msg("dispatch_context_alloc: %s", strerror(errno)), 1;
 
-    printf("camd: ready: pid %d, priority %d, t0 %lld ns, T %lld ns (%lld fps), timestamp "
+    printf("camd: ready: pid %d, priority %d, inheritance %s, %s, t0 %lld ns, T %lld ns "
+           "(%lld fps), timestamp "
            "offset %g ms, jitter +-%g ms (seed %llu); store %s: %u frames of %ux%u, %u tiles; "
-           "log capacity %d rows; log %s\n", (int)getpid(), CAMD_PRIO, (long long)t0_ns,
+           "log capacity %d rows; log %s\n", (int)getpid(), CAMD_PRIO,
+           set.inheritance ? "on" : "off (_NTO_CHF_FIXED_PRIORITY)",
+           set.pin_core0 ? "pinned to core 0" : "not pinned", (long long)t0_ns,
            (long long)set.period_ns, (long long)set.fps, set.ts_offset_ms, set.ts_jitter_ms,
            (unsigned long long)set.seed, store_name, store->frame_count, store->width,
            store->height, store->tile_count, LOG_ROWS, outdir ? outdir : "not written (no -o)");

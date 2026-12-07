@@ -2,13 +2,15 @@
  * tools/qnx/af_client.c: send focusd one AUTOFOCUS request, as scand will (task 13), and print
  * the reply. Used by tools/qnx/focusd-time-one.sh for the time-per-tile run, and by hand.
  *
- *     af_client -f <frames folder> -t <tile> -m <method> [-C <centre um>] [-R <range um>] [-x]
- *               [-z]
+ *     af_client -f <frames folder> -t <tile> | -S <stack> -m <method> [-C <centre um>]
+ *               [-R <range um>] [-x] [-z]
  *
  *   -f  the frames folder; its index.txt gives each tile's stack (lib/tiles' numbering, the
  *       numbering staged uses).
  *   -t  the tile number. Before the request, af_client moves the stage to it (MOVE_XY on
  *       /dev/focus) unless -x is given.
+ *   -S  instead of -t: zea/8 or USAF/11, which each hold exactly one tile; that tile, found in
+ *       index.txt with lib/tiles' tiles_find() (task 14: tools/run_matrix's zea sweeps).
  *   -m  clearsweep, flowb, flowb_ramps or stopgo.
  *   -C  the sweep's centre; default the middle of the tile's stack (plan, "What a sweep sees
  *       on a blood tile": every sweep is centred on its own tile's stack middle).
@@ -53,21 +55,22 @@ static struct tiles tiles;   /* about 10 KB: kept off the stack */
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: af_client -f <frames folder> -t <tile> -m <method> "
+    fprintf(stderr, "usage: af_client -f <frames folder> -t <tile> | -S <stack> -m <method> "
             "[-C <centre um>] [-R <range um>] [-x] [-z]\n");
     return 1;
 }
 
 int main(int argc, char **argv)
 {
-    const char *frames = NULL, *method_name = NULL;
+    const char *frames = NULL, *method_name = NULL, *stack = NULL;
     int tile = -1, no_xy = 0, move_z = 0, have_c = 0, have_r = 0;
     double centre = 0, range = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "f:t:m:C:R:xz")) != -1) {
+    while ((opt = getopt(argc, argv, "f:t:S:m:C:R:xz")) != -1) {
         switch (opt) {
         case 'f': frames = optarg; break;
         case 't': tile = atoi(optarg); break;
+        case 'S': stack = optarg; break;
         case 'm': method_name = optarg; break;
         case 'C': centre = atof(optarg); have_c = 1; break;
         case 'R': range = atof(optarg); have_r = 1; break;
@@ -77,14 +80,26 @@ int main(int argc, char **argv)
         }
     }
     int method = sweep_method_from_name(method_name);
-    if (!frames || tile < 0 || !method || optind != argc)
-        return usage();
+    if (!frames || (tile < 0) == !stack || !method || optind != argc)
+        return usage();   /* exactly one of -t and -S */
 
     char path[1024];
     snprintf(path, sizeof path, "%s/index.txt", frames);
     if (tiles_load(&tiles, path) != TILES_OK) {
         fprintf(stderr, "af_client: %s\n", tiles.err);
         return 1;
+    }
+    if (stack) {
+        if (strcmp(stack, TILES_STACK_BLOOD) == 0) {
+            fprintf(stderr, "af_client: -S takes zea/8 or USAF/11, which hold one tile each; "
+                    "use -t for a blood tile\n");
+            return 1;
+        }
+        tile = tiles_find(&tiles, stack, 0, 0);
+        if (tile < 0) {
+            fprintf(stderr, "af_client: no stack %s in %s\n", stack, path);
+            return 1;
+        }
     }
     if (tile >= tiles.n) {
         fprintf(stderr, "af_client: no tile %d (index has %d)\n", tile, tiles.n);

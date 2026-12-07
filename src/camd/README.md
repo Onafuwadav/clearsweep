@@ -25,6 +25,8 @@ for the timestamp jitter.
 | `camd.fps` | 30 | 1 to 1000 | frame rate; the period T is 10⁹ / fps ns, rounded to the nearest ns | `docs/notes/decisions.md` ("T stays 1/30 s") |
 | `camd.ts_offset_ms` | 0 | -1000 to 1000 | fixed amount added to every frame's camera timestamp | decisions.md, timing knobs (ASSUMED: none 0, moderate 10, large 30) |
 | `camd.ts_jitter_ms` | 0 | 0 to 1000 | each timestamp also gets a jitter drawn evenly within ± this, from the seed and the frame number only | decisions.md, timing knobs (ASSUMED: none 0, moderate ±2, large ±5) |
+| `camd.inheritance` | on | on, off | off creates `camd`'s channel with `_NTO_CHF_FIXED_PRIORITY`, so `camd` stays at its own priority 10 whoever it serves; on keeps QNX's priority inheritance | plan, Flow D; measurement 3 |
+| `camd.pin_core0` | on | on, off | on pins `camd`'s receiving thread to core 0 at start-up (`ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET)`), the core `focusd` and `inspectd` are pinned to | plan, "`focusd`, `camd` and `inspectd` share one core" |
 
 Not keys: base priority 10 (plan), t0 (the moment `camd` started), the log's size (162,000
 rows: 3 rows per frame period at 30 fps for 30 minutes; ASSUMPTION until task 14 sets the time
