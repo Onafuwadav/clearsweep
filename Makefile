@@ -24,8 +24,9 @@
 #                       folder build/analysis-test/out/, never build/analysis/
 #
 # QNX (settings for the guest are all in qnx/config.sh):
-#   make qnx            cross-compile every program under src/ and bench/, and the QNX test
-#                       programs in tests/qnx/, with qcc into build/qnx/
+#   make qnx            cross-compile every program under src/ and bench/, the QNX test
+#                       programs in tests/qnx/ and the QNX tools in tools/qnx/, with qcc into
+#                       build/qnx/
 #   make qnx-test       build, copy the test programs into the guest and run them there
 #   make image          build the guest disk image in ~/clearsweep-qnx/; refuses if it exists
 #                       (rebuilding wipes /data) unless FORCE=1: make image FORCE=1
@@ -206,11 +207,13 @@ Q_PROCS     := $(notdir $(patsubst %/,%,$(sort $(dir $(wildcard src/*/*.c)))))
 Q_PROC_BIN  := $(addprefix $(QBUILD)/bin/,$(Q_PROCS))
 # Every tests/qnx/test_*.c is one QNX test program: build/qnx/tests/qnx/test_<name>.
 Q_TEST_BIN  := $(patsubst %.c,$(QBUILD)/%,$(wildcard tests/qnx/test_*.c))
+# Every tools/qnx/*.c is one QNX tool program: build/qnx/tools/qnx/<name> (task 12: af_client).
+Q_TOOL_BIN  := $(patsubst %.c,$(QBUILD)/%,$(wildcard tools/qnx/*.c))
 
 # The programs make qnx-test runs in the guest, as paths under build/qnx/. Each must exit 0.
 QNX_TEST_PROGS := bench/hello $(patsubst $(QBUILD)/%,%,$(Q_TEST_BIN))
 
-qnx: $(Q_LIB) $(Q_BENCH_BIN) $(Q_PROC_BIN) $(Q_TEST_BIN)
+qnx: $(Q_LIB) $(Q_BENCH_BIN) $(Q_PROC_BIN) $(Q_TEST_BIN) $(Q_TOOL_BIN)
 	@c=$$(git rev-parse HEAD); [ -z "$$(git status --porcelain)" ] || c=$$c-dirty; \
 	 echo $$c > $(QBUILD)/git-commit.txt; echo "build/qnx/ built from $$c"
 
@@ -223,13 +226,16 @@ $(Q_LIB): $(Q_LIB_OBJ)
 	$(QCC) -Vgcc_ntox86_64 -A $@ $^
 
 # Keep these objects (make would otherwise delete them as in-between files and relink each time).
-.SECONDARY: $(addsuffix .o,$(Q_BENCH_BIN) $(Q_TEST_BIN)) \
+.SECONDARY: $(addsuffix .o,$(Q_BENCH_BIN) $(Q_TEST_BIN) $(Q_TOOL_BIN)) \
             $(patsubst %.c,$(QBUILD)/%.o,$(wildcard src/*/*.c))
 
 $(QBUILD)/bench/%: $(QBUILD)/bench/%.o $(Q_LIB)
 	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
 
 $(QBUILD)/tests/qnx/%: $(QBUILD)/tests/qnx/%.o $(Q_LIB)
+	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
+
+$(QBUILD)/tools/qnx/%: $(QBUILD)/tools/qnx/%.o $(Q_LIB)
 	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
 
 # .SECONDEXPANSION lets a program's prerequisites name its own folder's .c files. (No `%` may

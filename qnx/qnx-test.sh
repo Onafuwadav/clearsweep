@@ -4,7 +4,8 @@
 # path under $GUEST_WORK_DIR/qnx/ with qnx/deploy.sh, then run with qnx/guest.sh, from that
 # folder. A program passes if it exits 0.
 # Also copied there first, for tests that start a ClearSweep process: the built processes
-# (build/qnx/bin/ -> bin/) and the test fixtures (tests/fixtures/ -> tests/fixtures/).
+# (build/qnx/bin/ -> bin/), the test fixtures (tests/fixtures/ -> tests/fixtures/) and the
+# reference focus table (results/reference-focus.csv -> results/, for test_focusd).
 # Prints "qnx-test: N passed, M failed" and exits 1 if any failed.
 #
 # Holds the guest lock for the whole run, so another caller cannot use the guest between the
@@ -26,6 +27,7 @@ if [ -d "$qbuild/bin" ]; then
     "$QNX_SCRIPT_DIR/deploy.sh" -d "$gdir" "$qbuild/bin" >/dev/null
 fi
 "$QNX_SCRIPT_DIR/deploy.sh" -d "$gdir/tests" "$REPO_DIR/tests/fixtures" >/dev/null
+"$QNX_SCRIPT_DIR/deploy.sh" -d "$gdir/results" "$REPO_DIR/results/reference-focus.csv" >/dev/null
 for p in "$@"; do
     "$QNX_SCRIPT_DIR/deploy.sh" -d "$gdir/$(dirname "$p")" "$qbuild/$p" >/dev/null
 done
