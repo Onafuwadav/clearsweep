@@ -10,7 +10,7 @@ the time from starting the first program to the last one stopping (elapsed_s, fr
 run_matrix's run.txt, whole seconds of the guest's `date +%s`), and the time focusd spent on
 its AUTOFOCUS requests (sum of focusd-sweep's t_reply_ns - t_request_ns).
 
-For a dry run (one sweep per config) it also estimates each config's full length:
+For a dry-run config (exactly one sweep) it also estimates each config's full length:
     overhead + N x (sweep time + XY move)
 where overhead = elapsed - sweep time (starting and stopping the programs), N is the config's
 sweeps (scand.tiles for m2, m3 and m5; 10 for m4), the sweep time is this config's mean, and
@@ -86,7 +86,7 @@ def main(argv):
         if csv.is_file():
             swept, n, settings = sweep_times(csv)
         est = ""
-        if n > 0:
+        if n == 1:   # estimates only from a dry run's single sweep
             per = swept / n
             if m == "m4":
                 full_n, xy = M4_SWEEPS, 0.0
@@ -107,7 +107,8 @@ def main(argv):
             print(f"  {m}: {counts[m]} configs; longest estimate {longest[m]:.0f} s; "
                   f"time limit {limit} min")
         else:
-            print(f"  {m}: {counts[m]} configs; no focusd-sweep.csv to estimate from")
+            print(f"  {m}: {counts[m]} configs; no estimate (only configs with exactly one "
+                  "sweep, a dry run's, are estimated)")
     failed = batch / "failed.txt"
     if failed.is_file() and failed.read_text(encoding="utf-8").strip():
         print()
