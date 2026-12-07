@@ -25,8 +25,10 @@
  *     than half the next tile's stack range (2 um on blood tiles), which also writes an
  *     offset_reset row to the fault log (detail: the offset that was dropped, um). A fault
  *     repeat or an EDGE retry keeps the offset the tile started with. Every method gets the
- *     same centre. scand.drift_tracking = off keeps the offset at 0 (task 24's scan test uses
- *     it for the comparison).
+ *     same centre. scand.drift_tracking = off (the default) keeps the offset at 0; = on turns
+ *     tracking on. The default is off because at the measurement drift (staged's default
+ *     0.001 um/s) task 24's scan test found more sweeps with an out-of-stack frame with tracking
+ *     on (4 of 20) than off (0 of 20) (decisions.md, "Tracking stays on unless ...").
  *   - After each reply, by lib/scan's scan_decide():
  *       OK               the tile is done.
  *       LOW_SIGNAL       the tile is flagged.
@@ -172,9 +174,11 @@ static int load_settings(const char *path)
     /* Which stack's tiles: the blood tiles, or zea/8 or USAF/11 (one tile each). */
     if (rc == CONFIG_OK) rc = config_get_str(&cfg, "scand.stack", TILES_STACK_BLOOD, set.stack,
                                              sizeof set.stack);
-    /* Drift tracking (docs/notes/decisions.md, "Drift tracking (m24)"): on unless the config
-     * turns it off (task 24's scan test compares the two at one drift). */
-    if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "scand.drift_tracking", 1,
+    /* Drift tracking (docs/notes/decisions.md, "Drift tracking (m24)" and "Tracking stays on
+     * unless ..."): off unless the config turns it on. Off by default because, at the
+     * measurement drift, task 24's scan test gave more sweeps with an out-of-stack frame with
+     * it on (4 of 20) than off (0 of 20). */
+    if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "scand.drift_tracking", 0,
                                               &set.drift_tracking);
     if (rc == CONFIG_OK) rc = config_finish(&cfg, "scand");
     if (rc != CONFIG_OK)
