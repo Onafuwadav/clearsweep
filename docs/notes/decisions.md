@@ -191,6 +191,18 @@ file; only the owner changes it.
   and sweep ranges are not changed.
 - **`secpol` and `httpd` with the dashboard are back in scope** (tasks 22 and 23), built in the
   daytime between measurement runs, never during a timed run.
+- **Drift tracking subtracts the scan's baseline (m24 follow-up).** The carried offset is the
+  last OK tile's (peak minus stack middle) minus the first OK tile's (peak minus stack middle) in
+  the same scan. So it tracks only how far focus has moved since the scan began, not each tile's
+  fixed focus position relative to its stack, which made the window overshoot. The reset rules are
+  unchanged; after a reset the next OK tile sets a new baseline.
+- **The measurement drift is `staged`'s default, 0.001 µm/s** (the size of each run's seeded
+  rate). It is an ASSUMPTION with no source, like the other stage values. The scan test's
+  0.01 µm/s with seed 10 is a labelled stress test, not the measurement value; task 24's wording
+  calling 0.01 "the measurement value" was wrong.
+- **Tracking stays on** unless, at the measurement drift, it gives more sweeps with an
+  out-of-stack frame than tracking off. Either way the counts are reported, not tuned.
+- **`offset_reset` is approved as a fault-log event** in `docs/results-format.md`.
 
 ## Open
 - None.
