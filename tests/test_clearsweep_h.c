@@ -38,5 +38,17 @@ int main(void)
     CHECK(offsetof(struct cs_store_header, frames) == 64 + 24 * 128);
     CHECK(offsetof(struct cs_store_frame, tile) == 8);
     CHECK(offsetof(struct cs_store_tile, z_min_um) == 8);
+
+    /* focusd (task 12). */
+    CHECK(strcmp(CS_FOCUSD_NAME, "clearsweep-focusd") == 0);
+    CHECK(CS_FOCUSD_MSG_AUTOFOCUS > 0x1FF);   /* above QNX's _IO_MAX */
+    CHECK(offsetof(struct cs_af_request, method) == 4);
+    CHECK(offsetof(struct cs_af_request, z_centre_um) == 8);
+    CHECK(offsetof(struct cs_af_request, z_range_um) == 16);
+    CHECK(offsetof(struct cs_af_reply, sweep_id) == 8);
+    CHECK(offsetof(struct cs_af_reply, peak_z_um) == 16);
+    CHECK(offsetof(struct cs_af_reply, t_taken_ns) == 24);
+    CHECK(offsetof(struct cs_af_reply, frames_captured) == 32);
+    CHECK(offsetof(struct cs_af_reply, frames_timeout) == 48);
     return TEST_DONE();
 }

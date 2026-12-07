@@ -24,8 +24,9 @@
 #                       folder build/analysis-test/out/, never build/analysis/
 #
 # QNX (settings for the guest are all in qnx/config.sh):
-#   make qnx            cross-compile every program under src/ and bench/, and the QNX test
-#                       programs in tests/qnx/, with qcc into build/qnx/
+#   make qnx            cross-compile every program under src/ and bench/, the QNX test
+#                       programs in tests/qnx/ and the QNX tools in tools/qnx/, with qcc into
+#                       build/qnx/
 #   make qnx-test       build, copy the test programs into the guest and run them there
 #   make image          build the guest disk image in ~/clearsweep-qnx/; refuses if it exists
 #                       (rebuilding wipes /data) unless FORCE=1: make image FORCE=1
@@ -47,6 +48,17 @@
 #                       BENCH_RESULTS (default results/bench)
 #   make bench-rerun    both runs again into build/bench/ (never results/), then
 #                       make check-results and the summary on that copy, for the Reviewer
+#
+# focusd's time per tile (task 12; guest running, after make qnx and make run-info from a clean
+# commit):
+#   make focusd-time    run tools/focusd_time.sh: the four methods on blood tiles 0 to 9 in the
+#                       guest, focusd's stamped CSVs into results/focusd-time/ (nothing written
+#                       there if the run or the check fails); copies FRAMES into the guest first
+#                       if it is not already there
+#   make focusd-time-summary  print each method's time per tile (median, p95, max) and
+#                       statuses from FOCUSD_TIME_RESULTS (default results/focusd-time)
+#   make focusd-time-rerun    the run again into build/focusd-time/ (never results/), then
+#                       make check-results and the summary on that copy, for the Reviewer
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -67,6 +79,7 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 .PHONY: all test clean check-results neighbour-check m1 m1-check analysis analysis-test
 .PHONY: qnx qnx-test image guest-start guest-stop guest run-info deploy-frames
 .PHONY: bench bench-checks bench-summary bench-rerun
+.PHONY: focusd-time focusd-time-summary focusd-time-rerun
 
 all: $(LIB_OBJ) $(TEST_BIN) $(BUILD)/libfocus.so
 
@@ -206,11 +219,13 @@ Q_PROCS     := $(notdir $(patsubst %/,%,$(sort $(dir $(wildcard src/*/*.c)))))
 Q_PROC_BIN  := $(addprefix $(QBUILD)/bin/,$(Q_PROCS))
 # Every tests/qnx/test_*.c is one QNX test program: build/qnx/tests/qnx/test_<name>.
 Q_TEST_BIN  := $(patsubst %.c,$(QBUILD)/%,$(wildcard tests/qnx/test_*.c))
+# Every tools/qnx/*.c is one QNX tool program: build/qnx/tools/qnx/<name> (task 12: af_client).
+Q_TOOL_BIN  := $(patsubst %.c,$(QBUILD)/%,$(wildcard tools/qnx/*.c))
 
 # The programs make qnx-test runs in the guest, as paths under build/qnx/. Each must exit 0.
 QNX_TEST_PROGS := bench/hello $(patsubst $(QBUILD)/%,%,$(Q_TEST_BIN))
 
-qnx: $(Q_LIB) $(Q_BENCH_BIN) $(Q_PROC_BIN) $(Q_TEST_BIN)
+qnx: $(Q_LIB) $(Q_BENCH_BIN) $(Q_PROC_BIN) $(Q_TEST_BIN) $(Q_TOOL_BIN)
 	@c=$$(git rev-parse HEAD); [ -z "$$(git status --porcelain)" ] || c=$$c-dirty; \
 	 echo $$c > $(QBUILD)/git-commit.txt; echo "build/qnx/ built from $$c"
 
@@ -223,13 +238,16 @@ $(Q_LIB): $(Q_LIB_OBJ)
 	$(QCC) -Vgcc_ntox86_64 -A $@ $^
 
 # Keep these objects (make would otherwise delete them as in-between files and relink each time).
-.SECONDARY: $(addsuffix .o,$(Q_BENCH_BIN) $(Q_TEST_BIN)) \
+.SECONDARY: $(addsuffix .o,$(Q_BENCH_BIN) $(Q_TEST_BIN) $(Q_TOOL_BIN)) \
             $(patsubst %.c,$(QBUILD)/%.o,$(wildcard src/*/*.c))
 
 $(QBUILD)/bench/%: $(QBUILD)/bench/%.o $(Q_LIB)
 	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
 
 $(QBUILD)/tests/qnx/%: $(QBUILD)/tests/qnx/%.o $(Q_LIB)
+	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
+
+$(QBUILD)/tools/qnx/%: $(QBUILD)/tools/qnx/%.o $(Q_LIB)
 	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
 
 # .SECONDEXPANSION lets a program's prerequisites name its own folder's .c files. (No `%` may
@@ -289,6 +307,21 @@ bench-rerun:
 	bench/checks/run.sh $(BUILD)/bench
 	python3 tools/check_results.py $(BUILD)/bench
 	python3 tools/bench_summary.py $(BUILD)/bench
+
+# ---- focusd's time per tile (task 12) -------------------------------------------------------
+FOCUSD_TIME_RESULTS ?= results/focusd-time
+
+focusd-time:
+	tools/focusd_time.sh results/focusd-time $(FRAMES)
+
+focusd-time-summary:
+	python3 tools/focusd_time_summary.py $(FOCUSD_TIME_RESULTS)
+
+# Timing, so a rerun is checked, not compared with the committed files.
+focusd-time-rerun:
+	tools/focusd_time.sh $(BUILD)/focusd-time $(FRAMES)
+	python3 tools/check_results.py $(BUILD)/focusd-time
+	python3 tools/focusd_time_summary.py $(BUILD)/focusd-time
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
