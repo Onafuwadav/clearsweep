@@ -1,0 +1,588 @@
+/*
+ * src/camd/camd.c: the simulated camera, a QNX resource manager (task 11).
+ *
+ *     camd -c <config file> [-s <store name>] [-o <log folder> -r <run-info.txt> -p <ping shm>]
+ *
+ * superd starts it (src/superd/); it can also be started by hand or by a test once the frame
+ * store exists.
+ *
+ * What it does (docs/plan.md, "camd runs a frame clock and knows nothing about position",
+ * "Frames sit in shared memory", "camd has one receiving thread", "camd counts missed frames
+ * per client"):
+ *   - Maps the frame store (include/clearsweep.h, "The frame store") READ-ONLY and refuses to
+ *     start unless lib/store's store_check() accepts it: right magic number and version,
+ *     ready flag set, sizes and tables consistent. camd never writes the store, so a camd crash
+ *     cannot damage it, and a new camd simply maps it again.
+ *   - Runs a frame clock with no thread: t0 is the moment camd started, T = 1 / camd.fps, and
+ *     frame k is exposed at t_k = t0 + k x T (lib/frameclock).
+ *   - Registers /dev/cam0 and answers three commands (include/clearsweep.h):
+ *       GET_CLOCK       t0 and T.
+ *       CAPTURE_LATEST  the newest frame k exposed when the request arrived. camd asks staged
+ *                       for the TRUE z and tile at t_k (POS_AT on /dev/focus_sim), picks the
+ *                       plane of that tile's stack nearest that z (lib/store), and replies with
+ *                       the frame number, the camera timestamp (t_k + camd.ts_offset_ms +
+ *                       frame k's seeded jitter), the frame's age, this connection's missed
+ *                       count and the slot. No z, and no out-of-stack flag: those go only into
+ *                       camd's own log (CLAUDE.md, hard rule 4).
+ *       PING            answered at once (superd's liveness check, task 13).
+ *   - Keeps each connection's previous frame number in that connection's own state (its OCB,
+ *     below), so focusd's missed count is never reset by inspectd's requests.
+ *   - One thread receives every message, at base priority 10 (SCHED_FIFO). The channel keeps
+ *     QNX's priority inheritance: while camd serves focusd (50) it runs at 50, and so does
+ *     staged while it answers camd's POS_AT for that request ("The chain inherits all the way
+ *     down"). Turning inheritance off for measurement 3 (camd.inheritance) is task 14.
+ *   - Keeps one log row per frame it hands out (format camd-frame, docs/results-format.md) in
+ *     a fixed array in memory, and writes them only when it is stopped (SIGTERM or SIGINT),
+ *     between requests, as its last act, to a NEW file named by its start time:
+ *     <log folder>/camd-frame-<t0 ns>.csv. If the array fills, the rows that did not fit are
+ *     counted and <log folder>/fault-log-camd-<t0 ns>.csv gets one log_rows_dropped row. Files
+ *     are created with O_EXCL, so an old camd's file is never reopened or overwritten.
+ *
+ * Options:
+ *   -c  the run's config file. camd reads the keys in src/camd/README.md and refuses any other
+ *       camd.* or run.* key.
+ *   -s  the frame store's shared-memory name; default CS_STORE_NAME ("/clearsweep-frames").
+ *   -o  the folder for the log files; needs -r and -p.
+ *   -r  run-info.txt, for the stamp (read at start, so a bad file stops camd at once).
+ *   -p  the name of superd's shared-memory ping counter: the same ASSUMPTION as staged's until
+ *       task 13 fixes it (the first 8 bytes are the count, a uint64_t).
+ *
+ * Exit code: 0 after a clean stop with every requested file written; 1 on any error.
+ *
+ * QNX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html, and the
+ * Resource Managers guide, com.qnx.doc.neutrino.resmgr), besides those staged also uses
+ * (sched_setscheduler, ChannelCreate, the dispatch_* and resmgr_attach calls, pulse_attach,
+ * ConnectAttach, MsgSendPulse, sigwait; see src/staged/staged.c):
+ *   shm_open(name, O_RDONLY), fstat(), mmap(PROT_READ, MAP_SHARED)
+ *       open the frame store by name and map it so that this process can only read it; fstat
+ *       gives its size.
+ *   open("/dev/focus_sim"), devctl(fd, CS_DCMD_POS_AT, ...)
+ *       ask staged for the true z and tile at t_k. devctl() sends one message and waits for
+ *       the reply; staged answers at once. The deadline rule (CLAUDE.md, hard rule 5) is for
+ *       messages TO camd; this one goes from camd to staged.
+ *   iofunc_funcs_t { ocb_calloc, ocb_free }, iofunc_mount_t, attr.mount
+ *       "extending the OCB" (Resource Managers guide): an OCB (open control block) is the
+ *       library's record for one open() of our path, handed to every handler for that file
+ *       descriptor. Giving the library our own allocate and free functions makes each OCB a
+ *       struct cam_ocb, with room for that connection's previous frame number.
+ */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/dispatch.h>
+#include <sys/iofunc.h>
+#include <sys/mman.h>
+#include <sys/neutrino.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "clearsweep.h"
+#include "../../lib/config/config.h"
+#include "../../lib/frameclock/frameclock.h"
+#include "../../lib/stamp/stamp.h"
+#include "../../lib/store/store.h"
+
+#define CAMD_PRIO       10      /* plan: camd's own priority; it runs at its caller's */
+#define STOP_PULSE_PRIO 10
+
+/*
+ * Log size (docs/results-format.md, "Memory bound per config"): at most 3 rows per frame
+ * period (1 for focusd, 2 for inspectd), 90 rows a second at 30 fps. ASSUMPTION until task 14
+ * sets run_matrix's time limit per config: a config runs at most 30 minutes, so 162,000 rows
+ * of 40 bytes, 6.5 MB, allocated once at start.
+ */
+#define LOG_MAX_MINUTES 30
+#define LOG_ROWS        (90 * 60 * LOG_MAX_MINUTES)
+
+#define OCB_MAX 32              /* open connections at once (focusd, inspectd, superd, ...) */
+
+/* ---- per-connection state ---------------------------------------------------------------- */
+
+struct cam_ocb {
+    iofunc_ocb_t hdr;           /* the library's part; must come first */
+    int     in_use;
+    int     has_prev;           /* 1 once this connection has had a frame */
+    int64_t prev_k;             /* its newest frame number so far */
+};
+
+/* A fixed pool instead of malloc(), so opening never allocates. */
+static struct cam_ocb ocb_pool[OCB_MAX];
+
+/* The library calls these with its own type, iofunc_ocb_t; ours starts with one, so a pointer
+ * to a struct cam_ocb is also a pointer to its iofunc_ocb_t, and back. */
+static iofunc_ocb_t *ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr)
+{
+    (void)ctp; (void)attr;
+    for (int i = 0; i < OCB_MAX; i++)
+        if (!ocb_pool[i].in_use) {
+            memset(&ocb_pool[i], 0, sizeof ocb_pool[i]);
+            ocb_pool[i].in_use = 1;
+            return &ocb_pool[i].hdr;
+        }
+    errno = ENOMEM;   /* all OCB_MAX in use: the open() fails */
+    return NULL;
+}
+
+static void ocb_free(iofunc_ocb_t *ocb)
+{
+    ((struct cam_ocb *)ocb)->in_use = 0;
+}
+
+/* ---- settings ---------------------------------------------------------------------------- */
+
+struct settings {
+    int64_t  fps;
+    double   ts_offset_ms, ts_jitter_ms;
+    int64_t  period_ns, ts_offset_ns, ts_jitter_ns;
+    uint64_t seed;
+};
+
+static struct config cfg;               /* about 90 KB: kept off the stack */
+static struct stamp_run_info run_info;
+static struct settings set;
+
+static int fail_msg(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("camd: ", stderr);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+    return -1;
+}
+
+/* Read every camd.* key (defaults: src/camd/README.md), then refuse any camd.* or run.* key
+ * that was not asked for. */
+static int load_settings(const char *path, struct settings *s)
+{
+    int rc = config_load(&cfg, path);
+    /* The seed draws the timestamp jitter (docs/results-format.md, "The seed"). */
+    if (rc == CONFIG_OK) rc = config_seed(&cfg, &s->seed);
+    /* 30 fps: OpenFlexure's own default (plan, "The frame period T"; decisions.md). */
+    if (rc == CONFIG_OK) rc = config_get_int(&cfg, "camd.fps", 30, &s->fps);
+    /* The timing knobs default to zero for debugging (plan, "The camera and the stage do not
+     * share a perfect clock"); decisions.md gives the moderate and large values. */
+    if (rc == CONFIG_OK) rc = config_get_double(&cfg, "camd.ts_offset_ms", 0.0, &s->ts_offset_ms);
+    if (rc == CONFIG_OK) rc = config_get_double(&cfg, "camd.ts_jitter_ms", 0.0, &s->ts_jitter_ms);
+    if (rc == CONFIG_OK) rc = config_finish(&cfg, "camd");
+    if (rc != CONFIG_OK)
+        return fail_msg("config: %s", config_error(&cfg));
+    if (!(s->fps >= 1 && s->fps <= 1000) ||
+        !(s->ts_offset_ms >= -1000 && s->ts_offset_ms <= 1000) ||
+        !(s->ts_jitter_ms >= 0 && s->ts_jitter_ms <= 1000))
+        return fail_msg("config: %s: a camd.* value is out of range (fps 1 to 1000; "
+                        "ts_offset_ms -1000 to 1000; ts_jitter_ms 0 to 1000)", cfg.name);
+    s->period_ns = frameclock_period_ns(s->fps);
+    s->ts_offset_ns = llround(s->ts_offset_ms * 1e6);
+    s->ts_jitter_ns = llround(s->ts_jitter_ms * 1e6);
+    return 0;
+}
+
+/* ---- the camera's state ------------------------------------------------------------------ */
+
+static int64_t t0_ns;                         /* when this camd started: frame 0's exposure */
+static const struct cs_store_header *store;   /* the frame store, mapped read-only */
+static int fd_sim = -1;                       /* /dev/focus_sim, for POS_AT */
+
+/* Log rows (camd-frame), 40 bytes each, and the count of rows that did not fit. */
+struct log_row {
+    int64_t frame_no;
+    int64_t t_expose_ns;
+    double  true_z_um;
+    double  plane_z_um;
+    int32_t tile;
+    int8_t  client;           /* CS_CLIENT_FOCUSD or CS_CLIENT_INSPECTD */
+    int8_t  out_of_stack;
+    int16_t zero;
+};
+_Static_assert(sizeof(struct log_row) <= 64, "results-format: at most 64 bytes per row");
+static struct log_row log_rows[LOG_ROWS];
+static long log_n, log_dropped;
+static long n_frames, n_errors;               /* CAPTURE_LATEST answered with a frame / not */
+
+/* Things the main loop needs from main(). */
+static int chid, self_coid, stop_pulse_code;
+static iofunc_attr_t attr_cam;
+static volatile int stop_requested;
+
+static int64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static void log_add(const struct log_row *r)
+{
+    if (log_n == LOG_ROWS) {
+        log_dropped++;
+        return;
+    }
+    log_rows[log_n++] = *r;
+}
+
+/* ---- the commands ------------------------------------------------------------------------ */
+
+/* CAPTURE_LATEST. Returns EOK with *out filled, or an error number. */
+static int do_capture(struct cam_ocb *ocb, const struct cs_capture_in *in,
+                      struct cs_capture_out *out)
+{
+    if ((in->client != CS_CLIENT_FOCUSD && in->client != CS_CLIENT_INSPECTD) || in->zero != 0)
+        return EINVAL;
+    /* The newest frame exposed by now, and its true exposure time. */
+    int64_t k = frameclock_frame_at(t0_ns, set.period_ns, now_ns());
+    int64_t tk = frameclock_t_k(t0_ns, set.period_ns, k);
+
+    /* Where the stage truly was at t_k, and on which tile: staged answers on /dev/focus_sim. */
+    union cs_pos_at_msg m;
+    memset(&m, 0, sizeof m);
+    m.i.t_ns = tk;
+    int rc = devctl(fd_sim, CS_DCMD_POS_AT, &m, sizeof m, NULL);
+    if (rc != EOK)
+        return rc;
+
+    int slot, out_of_stack;
+    rc = store_nearest(store, m.o.tile, m.o.true_z_um, &slot, &out_of_stack);
+    if (rc == STORE_ENOTILE)
+        return ENODATA;   /* stacks.conf did not list this tile */
+    if (rc != STORE_OK)
+        return EIO;       /* staged sent a z that is not a number: cannot happen */
+
+    int64_t missed = frameclock_missed(ocb->has_prev, ocb->prev_k, k);
+    if (!ocb->has_prev || k > ocb->prev_k)
+        ocb->prev_k = k;
+    ocb->has_prev = 1;
+
+    struct log_row r = { k, tk, m.o.true_z_um, store->frames[slot].z_um, m.o.tile,
+                         (int8_t)in->client, (int8_t)out_of_stack, 0 };
+    log_add(&r);
+
+    memset(out, 0, sizeof *out);
+    out->frame_no = k;
+    out->t_frame_ns = tk + set.ts_offset_ns + frameclock_jitter_ns(set.seed, k, set.ts_jitter_ns);
+    out->missed = missed;
+    out->slot = slot;
+    out->age_ns = now_ns() - tk;   /* last, just before the reply */
+    return EOK;
+}
+
+/* The devctl handler for /dev/cam0. */
+static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb_)
+{
+    int status = iofunc_devctl_default(ctp, msg, ocb_);
+    struct cam_ocb *ocb = ocb_;   /* RESMGR_OCB_T is void here; ours are struct cam_ocb */
+    if (status != _RESMGR_DEFAULT)
+        return status;
+
+    /* Bytes of client data after the header actually received. */
+    size_t have = ctp->size > sizeof msg->i ? ctp->size - sizeof msg->i : 0;
+    void *in = _IO_INPUT_PAYLOAD(msg);
+    void *out = _IO_OUTPUT_PAYLOAD(msg);
+    size_t nbytes = 0;
+
+    switch (msg->i.dcmd) {
+    case CS_DCMD_GET_CLOCK: {
+        struct cs_clock c = { t0_ns, set.period_ns };
+        memcpy(out, &c, sizeof c);
+        nbytes = sizeof c;
+        break;
+    }
+    case CS_DCMD_CAPTURE_LATEST: {
+        union cs_capture_msg m;
+        if (have < sizeof m.i)
+            return EINVAL;
+        memcpy(&m.i, in, sizeof m.i);
+        struct cs_capture_out o;
+        int rc = do_capture(ocb, &m.i, &o);
+        if (rc != EOK) {
+            n_errors++;
+            return rc;
+        }
+        n_frames++;
+        memcpy(out, &o, sizeof o);
+        nbytes = sizeof o;
+        break;
+    }
+    case CS_DCMD_PING:
+        break;
+    default:
+        return ENOTTY;
+    }
+    memset(&msg->o, 0, sizeof msg->o);
+    msg->o.nbytes = (uint32_t)nbytes;
+    return _RESMGR_PTR(ctp, &msg->o, sizeof msg->o + nbytes);
+}
+
+/* ---- stopping ---------------------------------------------------------------------------- */
+
+static int on_stop_pulse(message_context_t *ctp, int code, unsigned flags, void *handle)
+{
+    (void)ctp; (void)code; (void)flags; (void)handle;
+    stop_requested = 1;
+    return 0;
+}
+
+/* Waits for SIGTERM or SIGINT (blocked in every thread, so they arrive only here) and turns
+ * the first one into a pulse on camd's own channel. */
+static void *stop_thread(void *arg)
+{
+    sigset_t *sigs = arg;
+    int sig;
+    if (sigwait(sigs, &sig) == 0)
+        MsgSendPulse(self_coid, STOP_PULSE_PRIO, stop_pulse_code, sig);
+    return NULL;
+}
+
+/* ---- writing the log --------------------------------------------------------------------- */
+
+static const volatile uint64_t *ping_counter;
+
+/* Create dir/file (it must not exist), write the stamp for format, call rows(), close it. */
+static int write_csv(const char *dir, const char *file, const char *format,
+                     void (*rows)(FILE *))
+{
+    char path[1024];
+    if (snprintf(path, sizeof path, "%s/%s", dir, file) >= (int)sizeof path)
+        return fail_msg("log folder name too long: %s", dir);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd == -1)
+        return fail_msg("cannot create %s: %s", path, strerror(errno));
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        return fail_msg("fdopen %s: %s", path, strerror(errno));
+    }
+    char err[STAMP_ERR_LEN] = "a write to the file failed";
+    int ok = stamp_write(f, format, "camd", &cfg, &run_info, err, sizeof err) == STAMP_OK;
+    if (ok) {
+        rows(f);
+        uint64_t pings = *ping_counter;
+        ok = pings <= INT64_MAX &&
+             stamp_close(f, format, (int64_t)pings, err, sizeof err) == STAMP_OK;
+    }
+    ok = (fclose(f) == 0) && ok;
+    if (!ok) {
+        remove(path);   /* no half-written file is left behind */
+        return fail_msg("writing %s failed: %s", path, err);
+    }
+    return 0;
+}
+
+static void write_frame_rows(FILE *f)
+{
+    for (long i = 0; i < log_n; i++) {
+        const struct log_row *r = &log_rows[i];
+        fprintf(f, "%lld,%lld,%s,%lld,%.6f,%d,%.6f,%d\n", (long long)t0_ns,
+                (long long)r->frame_no, r->client == CS_CLIENT_FOCUSD ? "focusd" : "inspectd",
+                (long long)r->t_expose_ns, r->true_z_um, r->tile, r->plane_z_um,
+                r->out_of_stack);
+    }
+}
+
+static void write_dropped_row(FILE *f)
+{
+    fprintf(f, "%lld,camd,log_rows_dropped,,,%ld\n", (long long)now_ns(), log_dropped);
+}
+
+/* ---- start-up ---------------------------------------------------------------------------- */
+
+static int map_ping_counter(const char *name)
+{
+    int fd = shm_open(name, O_RDONLY, 0);
+    if (fd == -1)
+        return fail_msg("ping counter %s: shm_open: %s", name, strerror(errno));
+    void *p = mmap(NULL, sizeof(uint64_t), PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED)
+        return fail_msg("ping counter %s: mmap: %s", name, strerror(errno));
+    ping_counter = p;
+    return 0;
+}
+
+/* Map the frame store read-only and check it. */
+static int map_store(const char *name, size_t *len)
+{
+    int fd = shm_open(name, O_RDONLY, 0);
+    if (fd == -1)
+        return fail_msg("frame store %s: shm_open: %s (has superd loaded it?)", name,
+                        strerror(errno));
+    struct stat st;
+    if (fstat(fd, &st) == -1) {
+        close(fd);
+        return fail_msg("frame store %s: fstat: %s", name, strerror(errno));
+    }
+    if (st.st_size <= 0) {
+        close(fd);
+        return fail_msg("frame store %s: refused: it is empty", name);
+    }
+    *len = (size_t)st.st_size;
+    void *p = mmap(NULL, *len, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);   /* the mapping stays after the descriptor is closed */
+    if (p == MAP_FAILED)
+        return fail_msg("frame store %s: mmap: %s", name, strerror(errno));
+    char err[STORE_ERR_LEN];
+    if (store_check(p, *len, err, sizeof err) != STORE_OK) {
+        munmap(p, *len);
+        return fail_msg("frame store %s: refused: %s", name, err);
+    }
+    store = p;
+    return 0;
+}
+
+static int usage(void)
+{
+    fprintf(stderr, "usage: camd -c <config file> [-s <store name>] "
+            "[-o <log folder> -r <run-info.txt> -p <ping counter shm name>]\n");
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+    t0_ns = now_ns();   /* camd's start: frame 0 is exposed now, and the log files' name */
+
+    const char *conf = NULL, *store_name = CS_STORE_NAME, *outdir = NULL, *runinfo = NULL,
+               *pingshm = NULL;
+    int opt;
+    while ((opt = getopt(argc, argv, "c:s:o:r:p:")) != -1) {
+        switch (opt) {
+        case 'c': conf = optarg; break;
+        case 's': store_name = optarg; break;
+        case 'o': outdir = optarg; break;
+        case 'r': runinfo = optarg; break;
+        case 'p': pingshm = optarg; break;
+        default: return usage();
+        }
+    }
+    if (!conf || optind != argc)
+        return usage();
+    if ((outdir || runinfo || pingshm) && !(outdir && runinfo && pingshm)) {
+        fprintf(stderr, "camd: -o, -r and -p go together\n");
+        return usage();
+    }
+
+    if (load_settings(conf, &set) != 0)
+        return 1;
+    size_t store_len;
+    if (map_store(store_name, &store_len) != 0)
+        return 1;
+    if (outdir) {
+        if (stamp_read_run_info(&run_info, runinfo) != STAMP_OK)
+            return fail_msg("run-info: %s", run_info.err), 1;
+        if (map_ping_counter(pingshm) != 0)
+            return 1;
+        if (access(outdir, W_OK) != 0)
+            return fail_msg("log folder %s: %s", outdir, strerror(errno)), 1;
+    }
+    fd_sim = open(CS_PATH_FOCUS_SIM, O_RDWR);
+    if (fd_sim == -1)
+        return fail_msg("%s: %s (is staged running?)", CS_PATH_FOCUS_SIM, strerror(errno)), 1;
+
+    /* SIGTERM and SIGINT are blocked here, before any thread starts, so every thread
+     * inherits the block and only the stop thread's sigwait() takes them. */
+    sigset_t stop_sigs;
+    sigemptyset(&stop_sigs);
+    sigaddset(&stop_sigs, SIGTERM);
+    sigaddset(&stop_sigs, SIGINT);
+    if (pthread_sigmask(SIG_BLOCK, &stop_sigs, NULL) != 0)
+        return fail_msg("pthread_sigmask failed"), 1;
+
+    struct sched_param sp;
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = CAMD_PRIO;
+    if (sched_setscheduler(0, SCHED_FIFO, &sp) == -1)
+        return fail_msg("sched_setscheduler(SCHED_FIFO, %d): %s", CAMD_PRIO,
+                        strerror(errno)), 1;
+
+    /* The channel: no _NTO_CHF_FIXED_PRIORITY, so priority inheritance stays on. */
+    chid = ChannelCreate(_NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT);
+    if (chid == -1)
+        return fail_msg("ChannelCreate: %s", strerror(errno)), 1;
+    dispatch_t *dpp = dispatch_create_channel(chid, 0);
+    if (!dpp)
+        return fail_msg("dispatch_create_channel: %s", strerror(errno)), 1;
+    static resmgr_connect_funcs_t connect_funcs;
+    static resmgr_io_funcs_t io_funcs;
+    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &connect_funcs, _RESMGR_IO_NFUNCS, &io_funcs);
+    io_funcs.devctl = io_devctl;
+    /* Our own OCBs, one per open(): see "extending the OCB" at the top. nfuncs = 2: only the
+     * first two entries (allocate, free) are ours; the library's own locking is used. */
+    static iofunc_funcs_t ocb_funcs = { 2, ocb_calloc, ocb_free, NULL, NULL, NULL };
+    static iofunc_mount_t mount;
+    memset(&mount, 0, sizeof mount);
+    mount.funcs = &ocb_funcs;
+    resmgr_attr_t rattr;
+    memset(&rattr, 0, sizeof rattr);
+    rattr.nparts_max = 1;
+    rattr.msg_max_size = 2048;
+    /* Root only until secpol and permissions are set up (a later task); see clearsweep.h. */
+    iofunc_attr_init(&attr_cam, S_IFCHR | 0600, NULL, NULL);
+    attr_cam.mount = &mount;
+    if (resmgr_attach(dpp, &rattr, CS_PATH_CAM, _FTYPE_ANY, 0, &connect_funcs, &io_funcs,
+                      &attr_cam) == -1)
+        return fail_msg("resmgr_attach %s: %s", CS_PATH_CAM, strerror(errno)), 1;
+
+    /* The stop thread's pulse, to our own channel. */
+    stop_pulse_code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0, on_stop_pulse, NULL);
+    if (stop_pulse_code == -1)
+        return fail_msg("pulse_attach: %s", strerror(errno)), 1;
+    self_coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
+    if (self_coid == -1)
+        return fail_msg("ConnectAttach: %s", strerror(errno)), 1;
+    pthread_t stopper;
+    if (pthread_create(&stopper, NULL, stop_thread, &stop_sigs) != 0)
+        return fail_msg("pthread_create failed"), 1;
+
+    dispatch_context_t *ctp = dispatch_context_alloc(dpp);
+    if (!ctp)
+        return fail_msg("dispatch_context_alloc: %s", strerror(errno)), 1;
+
+    printf("camd: ready: pid %d, priority %d, t0 %lld ns, T %lld ns (%lld fps), timestamp "
+           "offset %g ms, jitter +-%g ms (seed %llu); store %s: %u frames of %ux%u, %u tiles; "
+           "log capacity %d rows; log %s\n", (int)getpid(), CAMD_PRIO, (long long)t0_ns,
+           (long long)set.period_ns, (long long)set.fps, set.ts_offset_ms, set.ts_jitter_ms,
+           (unsigned long long)set.seed, store_name, store->frame_count, store->width,
+           store->height, store->tile_count, LOG_ROWS, outdir ? outdir : "not written (no -o)");
+    fflush(stdout);
+
+    while (!stop_requested) {
+        dispatch_context_t *got = dispatch_block(ctp);
+        if (!got) {
+            if (errno == EINTR)
+                continue;
+            return fail_msg("dispatch_block: %s", strerror(errno)), 1;
+        }
+        ctp = got;
+        dispatch_handler(ctp);
+    }
+
+    /* Stopped, between requests: write the log. */
+    int rc = 0;
+    char name[96];
+    if (outdir) {
+        snprintf(name, sizeof name, "camd-frame-%lld.csv", (long long)t0_ns);
+        if (write_csv(outdir, name, STAMP_CAMD_FRAME, write_frame_rows) != 0)
+            rc = 1;
+        if (log_dropped > 0) {
+            snprintf(name, sizeof name, "fault-log-camd-%lld.csv", (long long)t0_ns);
+            if (write_csv(outdir, name, STAMP_FAULT_LOG, write_dropped_row) != 0)
+                rc = 1;
+        }
+        printf("camd: stopped; %ld frames handed out, %ld refused; %ld log rows written to "
+               "%s/camd-frame-%lld.csv, %ld dropped%s\n", n_frames, n_errors, log_n, outdir,
+               (long long)t0_ns, log_dropped, rc ? "; WRITING FAILED" : "");
+    } else {
+        printf("camd: stopped; %ld frames handed out, %ld refused; %ld log rows kept, none "
+               "written (no -o), %ld dropped\n", n_frames, n_errors, log_n, log_dropped);
+    }
+    return rc;
+}
