@@ -296,7 +296,16 @@ check, so it was not done. DBLP sent a bot challenge.
 - **Supports:**
   - Settle time 1.5 s, initial sweep 3000 steps, second sweep 900, backlash 100, fit "chevy"
     (`stop-and-go.md` table): CONFIRMED, `smart_stack/ofm_extension.py` lines 239-247.
-  - The `decisions_pi.py` lines in the table: Not checked in m18 (see that heading).
+  - The `data.json` keys of a dataset tile "match the smart-stack code's calibration sweep,
+    approach sweep, stack, lag and result" (`stop-and-go.md`, `smart_stack/decisions_pi.py`
+    lines 364-434): CONFIRMED (fix round 2), `decisions_pi.py` lines 364-434 at `66e73520`, the
+    function `auto_stack`. In those lines the calibration sweep is unpacked into `c_heights` and
+    `c_sizes`, the approach sweep into `a_heights` and `a_sizes`, the lag is stored under the
+    key `lag`, and the stack and its result are produced. Differs in detail: the keys `result`
+    and `image_index` are written by the helper just above, lines 358-362, and the stack's
+    `heights` by lines 285-290, where the sharpness key is spelt `sharpnesses`, not `sharpness`
+    as in `data.json`.
+  - The other `decisions_pi.py` lines in the table: Not checked in m18 (see that heading).
 - **Quote:** none (no licence; not quoted).
 
 ## 15. Sangaboard firmware
@@ -334,6 +343,8 @@ check, so it was not done. DBLP sent a bot challenge.
 - **Supports:**
   - The step delay in µs and the maximum speed in steps per second are reciprocals through one
     million (`camera-and-stage.md`): CONFIRMED, `sangaboard/sangaboard.py` lines 91-100.
+    Differs: `camera-and-stage.md` cites lines 90-100. Lines 91-100 are right: the step-delay
+    property starts on line 91, and line 90 closes the property before it (the stage position).
   - A ramp time of zero starts the motor at full speed with acceleration uncontrolled; with a
     ramp time, the motor speeds up and slows down over that time, and a short move never
     reaches full speed (`camera-and-stage.md`): CONFIRMED, lines 102-115.
@@ -373,6 +384,41 @@ check, so it was not done. DBLP sent a bot challenge.
 - **Supports:** average step 50.06 nm ± 1.51 nm: CONFIRMED, cell 9 output.
 - **Quote:** "Average step size is 50.06+/-1.51 nanometers" (cell 9 output).
 
+## 21. OpenFlexure autofocus dataset (University of Bath)
+
+- **Citation:** the OpenFlexure autofocus dataset (University of Bath, CC BY 4.0), parts
+  `tile_example.zip`, `zea.zip` and `USAF.zip` (plan, "Data"; `stop-and-go.md`;
+  `camera-and-stage.md`).
+- **Record checked:** University of Bath Research Data Archive,
+  <https://researchdata.bath.ac.uk/id/eprint/1063>, and its DataCite record,
+  doi:10.15125/BATH-01063: "Dataset for Fast, high precision autofocus on a motorised
+  microscope: Automating blood sample imaging on the OpenFlexure Microscope", creator Joe
+  Knapper, University of Bath, 2021.
+- **Matched:** publisher (University of Bath) and the three file names. The data page lists
+  `USAF.zip` (76 MB), `zea.zip` (439 MB) and `tile_example.zip` (4 GB); the local copies in `raw/`
+  are 76,165,721, 439,039,989 and 4,046,783,885 bytes. The repo names the dataset only in words,
+  with no DOI or URL.
+- **Licence, as the record shows it:** the data page marks each of the three zip files
+  "Creative Commons: Attribution 4.0". The DataCite record lists both CC BY 4.0 and
+  GPL-3.0-only for the dataset as a whole; the other files on the page (three notebooks,
+  `requirements.txt`, `README.md`) are not used by ClearSweep, and which of them carry GPL-3.0 was
+  not checked.
+- **Read:** the local zip archives in `~/clearsweep-data/raw/`, read in place
+  (entry list and one `data.json`; nothing extracted).
+- **Supports:**
+  - Each tile's `data.json` holds, under `stack_0`, the keys `c_heights`, `c_sizes`, `a_heights`,
+    `a_sizes`, `heights`, `sharpness`, `lag` and `result`, and under `overall` an `image_index`
+    (`stop-and-go.md`, "Bridge to the dataset"): CONFIRMED for the one tile the note names,
+    `tile_example/-1000_-1000/data.json` in `tile_example.zip`: `stack_0` has exactly those
+    eight keys; `overall` has `image_index` and also `failed stacks`, `location` and
+    `time taken`. The other tiles were not opened.
+  - "The dataset's zip entries are dated 2021-07-13 to 2021-09-14" (file dates inside
+    `tile_example.zip`) (`camera-and-stage.md`): CONFIRMED, entry dates in the zip's central
+    directory: 1,000 entries dated 2021-07-13 and 101 dated 2021-09-14. Differs in detail: the
+    1,000 entries dated 2021-07-13 are the files; the 101 dated 2021-09-14 are directory
+    entries, so every file is dated 2021-07-13.
+- **Quote:** none.
+
 ---
 
 ## Not checked in m18
@@ -384,7 +430,9 @@ cited in the README until checked (`docs/notes/decisions.md`, "Citations (m18 re
 
 - **Entry 6, Knapper et al. (arXiv v2), page-cited facts in `stop-and-go.md`:**
   - the Laplacian method works on down-sampled 832 × 624 images and fails at full resolution
-    (pp. 4, 6);
+    (pp. 4, 6). Cited in two places: `stop-and-go.md`, and `decisions.md`, "The focus metrics"
+    ("the paper finds it works at 832 × 624"), where it is part of the reason for the focus
+    metric choice;
   - the sweep autofocus took 4.1 s mean, 0.4 s standard deviation over 10 trials (p. 6);
   - the smart stack's z-stack: Sections 4 and 5 (pp. 7-11); the first sweep, the second, shorter
     curve that estimates the lag, and the undershot move to the stack's start (p. 8); upward-only
@@ -407,7 +455,7 @@ cited in the README until checked (`docs/notes/decisions.md`, "Citations (m18 re
     and 185-189.
 - **Entry 14, smart-stack:** the `smart_stack/decisions_pi.py` lines in the `stop-and-go.md`
   table (line 235, the 0.5 s settle default; lines 150-211, the fit; lines 157 and 201-203, the
-  peak window; line 420, the break height).
+  peak window; line 420, the break height). Lines 364-434 are CONFIRMED in entry 14.
 - **Entry 15, Sangaboard firmware** (`camera-and-stage.md`): `stage.cpp` lines 106-143, 157-180,
   291-307 and 398-399; `help.cpp` line 47; `StepperF_alt.cpp` line 4; and that no commit after
   `2f78522` changes either default line.
