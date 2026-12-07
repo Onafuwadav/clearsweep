@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,6 +89,31 @@ const char *scan_tile_result_name(enum scan_action a)
     case SCAN_FAULT_REPEAT: return "retry";
     default:                return NULL;
     }
+}
+
+/* ---- drift tracking ----------------------------------------------------------------------- */
+
+enum scan_offset_why scan_next_offset(double prev_offset_um, int last_status, double last_peak_um,
+                                      double last_mid_um, double half_range_um, double *out_um)
+{
+    double v = 0;
+    enum scan_offset_why why = SCAN_OFFSET_ZERO;
+    if (last_status == SCAN_PREV_SAME_TILE) {
+        v = prev_offset_um;
+        why = SCAN_OFFSET_KEPT;
+    } else if (last_status == CS_AF_OK && isfinite(last_peak_um) && isfinite(last_mid_um)) {
+        v = last_peak_um - last_mid_um;
+        why = SCAN_OFFSET_CARRIED;
+        if (!(fabs(v) <= half_range_um)) {   /* also catches a NaN half-range */
+            v = 0;
+            why = SCAN_OFFSET_RESET_SIZE;
+        }
+    }
+    /* Anything else (SCAN_PREV_NONE, SCAN_PREV_CALL_FAILED, EDGE, LOW_SIGNAL, CAMERA_FAULT,
+     * BUSY, ERROR, an unknown status): 0. */
+    if (out_um)
+        *out_um = v;
+    return why;
 }
 
 /* ---- the progress file ---------------------------------------------------------------------- */
