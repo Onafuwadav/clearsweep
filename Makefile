@@ -33,6 +33,9 @@
 #   make guest CMD='<command>'   run one command in the guest; prints output and exit code
 #   make run-info       write build/qnx/run-info.txt from the running guest (clean worktree,
 #                       after make qnx), then check it with the same parser the guest uses
+#   make deploy-frames  copy FRAMES and src/superd/stacks.conf into the guest's
+#                       /data/clearsweep/ for superd; the frames only once (a marker file in
+#                       the guest says which folder is there)
 #
 # Priority micro-benchmark (task 09; guest running, after make qnx and make run-info from a
 # clean commit):
@@ -62,7 +65,7 @@ TEST_SRC := $(wildcard tests/test_*.c)
 TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
 .PHONY: all test clean check-results neighbour-check m1 m1-check analysis analysis-test
-.PHONY: qnx qnx-test image guest-start guest-stop guest run-info
+.PHONY: qnx qnx-test image guest-start guest-stop guest run-info deploy-frames
 .PHONY: bench bench-checks bench-summary bench-rerun
 
 all: $(LIB_OBJ) $(TEST_BIN) $(BUILD)/libfocus.so
@@ -263,6 +266,10 @@ $(BUILD)/tests/check_run_info: tests/check_run_info.c $(LIB_OBJ)
 run-info: $(BUILD)/tests/check_run_info
 	qnx/run-info.sh $(QBUILD)/run-info.txt
 	$(BUILD)/tests/check_run_info $(QBUILD)/run-info.txt
+
+# The frames folder and the stack list superd loads (task 11).
+deploy-frames:
+	qnx/deploy-frames.sh $(FRAMES) src/superd/stacks.conf
 
 # ---- Priority micro-benchmark (task 09) ---------------------------------------------------
 BENCH_RESULTS ?= results/bench

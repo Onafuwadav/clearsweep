@@ -89,6 +89,26 @@ class GuestScriptTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("no such file", r.stderr)
 
+    def test_deploy_frames_checks_its_arguments(self):
+        frames = os.path.join(self.tmp.name, "frames")
+        os.mkdir(frames)
+        stacks = os.path.join(self.tmp.name, "stacks.conf")
+        with open(stacks, "w") as f:
+            f.write("USAF/11\n")
+        self.assertIn("usage", self.run_script("deploy-frames.sh").stderr)
+        self.assertIn("usage", self.run_script("deploy-frames.sh", frames).stderr)
+        r = self.run_script("deploy-frames.sh", frames, stacks)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no index.txt", r.stderr)
+        with open(os.path.join(frames, "index.txt"), "w") as f:
+            f.write("# index\n")
+        r = self.run_script("deploy-frames.sh", frames, stacks + ".missing")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no such file", r.stderr)
+        r = self.run_script("deploy-frames.sh", frames, stacks)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not running", r.stderr)
+
     def test_stop_when_not_running_is_fine(self):
         r = self.run_script("stop-guest.sh")
         self.assertEqual(r.returncode, 0, r.stderr)
