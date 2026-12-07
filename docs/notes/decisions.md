@@ -175,6 +175,22 @@ file; only the owner changes it.
 - **Any client can arm a FAULT on `/dev/cam0`.** With secpol dropped, this stays as a README limit
   ("fault injection is not restricted to `csctl`; a real system would restrict it"). `superd`'s
   `ping_wait_max` race is accepted: the value is logged only and used in no claim. (m13 review)
+- **Drift tracking (m24):** each tile's sweep is centred on its stack middle plus an offset
+  carried from the last OK tile (its fitted peak minus its stack middle), so the window follows
+  the stage's drift as a real scanner's would. The offset starts at 0. It is reset to 0:
+  - after any result that is not OK;
+  - when `scand` starts or resumes;
+  - when its size would exceed half the stack range (logged as `offset_reset`).
+  
+  A fault repeat or an EDGE retry keeps the tile's starting offset. All three methods get the
+  same centre, so the comparison stays fair. `scand-tile` gains a `centre_offset_um` column; this
+  is an approved change to `docs/results-format.md`.
+- **Out-of-stack tolerance (m24):** a frame counts as out of stack only if its true z lies more
+  than half the stack's plane spacing beyond the first or last plane. Up to that point, the edge
+  plane is the nearest recorded plane, so the image shown is exactly right. Drift, timing knobs
+  and sweep ranges are not changed.
+- **`secpol` and `httpd` with the dashboard are back in scope** (tasks 22 and 23), built in the
+  daytime between measurement runs, never during a timed run.
 
 ## Open
 - None.
