@@ -2,18 +2,23 @@
 # tools/scan_test.sh <output folder> <frames folder>: task 13's scan test in the QNX guest
 # (make scan-test, into build/scan-test; never results/).
 #
-# Four 20-tile blood scans, each with superd, staged, camd, focusd and scand running as a scan
+# Six 20-tile blood scans, each with superd, staged, camd, focusd and scand running as a scan
 # runs them, every log written (tools/qnx/scan-test-one.sh):
 #   crash, hang_before, hang_holding   csctl arms that fault in camd for scan position 10
 #                                      (tools/qnx/scan-test-<fault>.conf), then scand runs the
 #                                      scan;
 #   resume                             csctl starts scand; it is killed with SIGKILL once
 #                                      position 6 or later is next, started again, and run once
-#                                      more on the finished scan.
+#                                      more on the finished scan;
+#   drift_on, drift_off                no fault (csctl.fault = none arms nothing); staged.drift_um_s
+#                                      0.01 and one seed for both; scand.drift_tracking on, then
+#                                      off (task 24).
 # Then the run folders are copied to <output folder>/<scan>/, tools/check_results.py checks
 # every CSV's stamp and columns, and tools/scan_test_check.py checks the scans: 0 lost tiles,
 # exactly 1 fault repeat per fault, the fault log's fault, camera-back and resume times, and the
-# resume at the first unfinished tile. It takes about ten minutes.
+# resume at the first unfinished tile; for the drift scans, the offset rule replayed on scand's
+# rows, the later sweep centres following the drift staged measured, and fewer out-of-stack
+# frames with tracking on than off (both counts printed). It takes about fifteen minutes.
 #
 # Run first: make qnx && make run-info (guest running: make guest-start). The stamp's commit is
 # build/qnx/run-info.txt's. It copies the frames folder into the guest with
@@ -32,7 +37,7 @@ frames=$2
 case "$out" in
     results|results/*|*/results|*/results/*) die "scan_test.sh never writes under results/" ;;
 esac
-SCANS="crash hang_before hang_holding resume"
+SCANS="crash hang_before hang_holding resume drift_on drift_off"
 
 qbuild=$REPO_DIR/build/qnx
 for p in bin/staged bin/superd bin/camd bin/focusd bin/scand bin/csctl; do
@@ -85,7 +90,7 @@ if ! python3 "$REPO_DIR/tools/check_results.py" "$out"; then
     echo "tools/scan_test.sh: CSVs failed tools/check_results.py" >&2
     failed=$((failed + 1))
 fi
-if ! python3 "$REPO_DIR/tools/scan_test_check.py" "$out"; then
+if ! python3 "$REPO_DIR/tools/scan_test_check.py" "$out" --frames "$frames"; then
     failed=$((failed + 1))
 fi
 if [ "$failed" -ne 0 ]; then
