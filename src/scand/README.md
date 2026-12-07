@@ -8,8 +8,12 @@ after each reply and the progress file: `lib/scan/scan.h`.
 
 ```
 scand -c <config file> -f <frames folder> -P <progress file>
-      [-o <log folder> -r <run-info.txt> -p <counters name>]
+      [-o <log folder> -r <run-info.txt> -p <counters name>] [-N <tiles>]
 ```
+
+`-N <tiles>` stops the scan by itself once that many scan positions have been finished (done or
+flagged) in this run, the same way as a stop by SIGTERM: progress saved, exit code 0, and the
+next start resumes at the next position. `tools/run_matrix`'s dry run uses it.
 
 Usually started by `csctl start` (`src/csctl/`). `staged`, `focusd` and `superd` must be
 running (start order: `src/superd/README.md`).

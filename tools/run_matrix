@@ -15,12 +15,16 @@
 #         runs/<config>/   a config that finished: its log/ folder of stamped CSVs, each
 #                          program's output (*.out) and run.txt (times, exit codes). Moved here
 #                          whole, only when every step passed (CLAUDE.md, hard rule 8);
-#         work/<config>/   the config being run now; removed when it starts again;
+#         work/<config>/   the config being run now. Its file "started" is written when the
+#                          config starts and removed when it is moved to runs/ or failed/, so a
+#                          "started" found when run_matrix starts means the config was cut off
+#                          (a guest restart): it is moved to failed/, "interrupted by a guest
+#                          restart", and not run again unless -R;
 #         failed/<config>-<time>/  a config that failed or ran past its time limit, kept for
 #                          a look, never counted;
 #         run_matrix.log   one line per event; failed.txt, one line per failed config.
-#   -n  the dry run: at most this many sweeps per config (scans are stopped after their n-th
-#       tile by SIGTERM, which scand obeys between tiles).
+#   -n  the dry run: at most this many sweeps per config (scand -N stops a scan by itself after
+#       that many finished tiles).
 #   -R  run configs that failed before in this batch again (by default they are skipped and
 #       listed, so a config that fails every time cannot eat the night).
 #   -C  the console device the progress lines go to (default /dev/ser1, the serial console
@@ -42,7 +46,10 @@
 #        m4:     10 AUTOFOCUS requests (af_client -S <scand.stack> -m <scand.method>, each over
 #                the whole stack, from wherever the last one left the stage): measurement 4's
 #                "10 sweeps" on zea/8, which is one tile, so scand (one call per tile) cannot.
-#      After each sweep, one progress line goes to the console (-C).
+#      After each sweep, one progress line goes to the console (-C). While waiting for a
+#      program, a "still running" line goes there too at least once a minute, so the console is
+#      silent only if the guest itself is stuck (qnx/watchdog.sh restarts the guest after 10
+#      silent minutes); a config that is merely stuck is ended by its own time limit.
 #   5. Stop inspectd, focusd, superd (which stops camd) and staged with SIGTERM; each must exit
 #      0 (camd and staged write their in-memory logs as they stop).
 #   6. If it all passed: write run.txt and move work/<config> to runs/<config>. Otherwise move
@@ -106,15 +113,8 @@ done
 mkdir -p "$OUT/runs" "$OUT/work" "$OUT/failed" || exit 2
 LOG=$OUT/run_matrix.log
 
-# One run_matrix per batch at a time.
-if [ -f "$OUT/run_matrix.pid" ] && kill -0 "$(cat "$OUT/run_matrix.pid")" 2>/dev/null &&
-    [ "$(cat "$OUT/run_matrix.pid")" != $$ ]; then
-    echo "run_matrix: another run_matrix (pid $(cat "$OUT/run_matrix.pid")) is using $OUT" >&2
-    exit 2
-fi
-echo $$ > "$OUT/run_matrix.pid"
-
 now() { date +%s; }
+last_said=$(now)
 
 # say <text>: one line to the console (the watchdog's sign of life), the log and stdout.
 say() {
@@ -122,7 +122,37 @@ say() {
     echo "$line" > "$CONSOLE" 2>/dev/null
     echo "$(date '+%Y-%m-%d %H:%M:%S') $line" >> "$LOG"
     echo "$line"
+    last_said=$(now)
 }
+
+# heartbeat <text>: say "[i/N] <config>: still running (<text>)" if nothing was said for a
+# minute. Called from every loop that waits for a program.
+heartbeat() {
+    if [ $(($(now) - last_said)) -ge 60 ]; then
+        say "[$ci/$NCONF] $name: still running, $(($(now) - t_start)) s since its start ($*)"
+    fi
+}
+
+# is_run_matrix <pid>: true if that process is running and is a run_matrix: one of its
+# arguments is run_matrix or ends in /run_matrix. /proc/<pid>/cmdline holds a process's
+# arguments, separated by zero bytes (on QNX and on Linux alike).
+is_run_matrix() {
+    kill -0 "$1" 2>/dev/null && [ -r "/proc/$1/cmdline" ] &&
+        tr '\000' '\n' < "/proc/$1/cmdline" | grep -q -e '^run_matrix$' -e '/run_matrix$'
+}
+
+# One run_matrix per batch at a time. After a guest restart the pid file of the run that was cut
+# off is still there, and its pid may now belong to some other process: only a live run_matrix
+# counts; any other pid file is stale and is replaced.
+if [ -f "$OUT/run_matrix.pid" ]; then
+    old_pid=$(cat "$OUT/run_matrix.pid")
+    if [ "$old_pid" != $$ ] && is_run_matrix "$old_pid"; then
+        echo "run_matrix: another run_matrix (pid $old_pid) is using $OUT" >&2
+        exit 2
+    fi
+    say "replacing a stale pid file (pid $old_pid is not a running run_matrix)"
+fi
+echo $$ > "$OUT/run_matrix.pid"
 
 # val <config> <key>: the key's value, without a trailing comment or blanks; empty if absent.
 val() {
@@ -144,6 +174,7 @@ wait_for() {
         if [ "$wf_n" -gt "$3" ] || ! kill -0 "$2" 2>/dev/null; then
             return 1
         fi
+        [ $((wf_n % 50)) -eq 0 ] && heartbeat "waiting for $1"
         sleep 0.1
     done
     return 0
@@ -194,13 +225,11 @@ leftovers() {
     return 1
 }
 
-# watch <pid> <deadline, s since 1970> <output file> <tile lines to stop after, 0 = all>:
-# wait for a scand, printing each new "scand: position" line to the console. With a stop
-# count, scand gets SIGTERM once it has started its last tile (scand checks for a stop only
-# before each tile). Sets w_rc (scand's exit code) and timed_out.
+# watch_scan <pid> <deadline, s since 1970> <output file>: wait for a scand, printing each new
+# "scand: position" line to the console, and a "still running" line after a minute without
+# one. Sets w_rc (scand's exit code) and timed_out.
 watch_scan() {
     shown=0
-    termed=0
     while kill -0 "$1" 2>/dev/null; do
         n=$(grep -c '^scand: position' "$3" 2>/dev/null)
         n=${n:-0}
@@ -208,11 +237,7 @@ watch_scan() {
             shown=$((shown + 1))
             say "[$ci/$NCONF] $name: $(grep '^scand: position' "$3" | sed -n "${shown}p" | sed 's/^scand: //')"
         done
-        if [ "$4" -gt 0 ] && [ "$termed" -eq 0 ] && grep -q '^scand: ' "$3" 2>/dev/null &&
-            [ "$n" -ge $(($4 - 1)) ]; then
-            kill -TERM "$1" 2>/dev/null
-            termed=1
-        fi
+        heartbeat "scand, $shown sweep(s) so far; time limit $limit_min min"
         if [ "$(now)" -ge "$2" ]; then
             kill -9 "$1" 2>/dev/null
             timed_out=1
@@ -229,10 +254,11 @@ watch_scan() {
     sweeps=$shown
 }
 
-# wait_limit <pid> <deadline>: wait for a program, killing it at the deadline. Sets w_rc and
-# timed_out.
+# wait_limit <pid> <deadline> <what>: wait for a program, killing it at the deadline, with a
+# "still running" line after a minute without a line. Sets w_rc and timed_out.
 wait_limit() {
     while kill -0 "$1" 2>/dev/null; do
+        heartbeat "$3; time limit $limit_min min"
         if [ "$(now)" -ge "$2" ]; then
             kill -9 "$1" 2>/dev/null
             timed_out=1
@@ -271,6 +297,8 @@ run_one() {
         why="programs from an earlier config are still registered"
         return 1
     fi
+    echo "started $(date '+%Y-%m-%d %H:%M:%S')" > "$work/started" ||
+        { why="cannot write $work/started"; return 1; }
     rm -f "/dev/shmem$PINGS"
     t_start=$(now)
     deadline=$((t_start + limit_min * 60))
@@ -324,7 +352,7 @@ run_one() {
         while [ "$i" -lt "$want" ] && [ "$timed_out" -eq 0 ]; do
             i=$((i + 1))
             "$BIN/af_client" -f "$FRAMES" -S "$stack" -m "$method" > "$work/af_client-$i.out" 2>&1 &
-            wait_limit $! "$deadline"
+            wait_limit $! "$deadline" "af_client sweep $i of $want"
             if [ "$w_rc" -ne 0 ]; then
                 why="af_client sweep $i exited with $w_rc$( [ "$timed_out" -eq 1 ] && echo ' (time limit)')"
                 fail=1
@@ -341,9 +369,11 @@ run_one() {
             fi
         fi
         if [ "$fail" -eq 0 ]; then
+            stop_after=
+            [ "$nmax" -gt 0 ] && stop_after="-N $nmax"
             "$BIN/scand" -c "$conf" -f "$FRAMES" -P "$work/progress.txt" -o "$work/log" \
-                -r "$RI" -p "$PINGS" > "$work/scand.out" 2>&1 &
-            watch_scan $! "$deadline" "$work/scand.out" "$nmax"
+                -r "$RI" -p "$PINGS" $stop_after > "$work/scand.out" 2>&1 &
+            watch_scan $! "$deadline" "$work/scand.out"
             if [ "$w_rc" -ne 0 ]; then
                 why="scand exited with $w_rc$( [ "$timed_out" -eq 1 ] && echo ' (time limit)'): $(tail -1 "$work/scand.out")"
                 fail=1
@@ -381,6 +411,19 @@ ci=0
 n_done=0 n_skip=0 n_fail=0
 failed_now=
 say "start: $NCONF configs, output $OUT$( [ "$nmax" -gt 0 ] && echo ", DRY RUN: at most $nmax sweep(s) per config")"
+
+# A config whose "started" file is still in work/ was cut off by a guest restart (or by
+# run_matrix itself being killed): log it as failed and move it to failed/, so a config that
+# hangs or crashes the guest every time is tried once, not once per restart.
+for st in "$OUT"/work/*/started; do
+    [ -f "$st" ] || continue
+    name=$(basename "$(dirname "$st")")
+    why="interrupted by a guest restart (work/$name/started was left: $(cat "$st"))"
+    rm -f "$st"
+    mv "$OUT/work/$name" "$OUT/failed/$name-$(now)"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $name: $why" >> "$OUT/failed.txt"
+    say "$name: FAILED: $why"
+done
 for conf in "$@"; do
     ci=$((ci + 1))
     name=$(basename "$conf" .conf)
@@ -403,6 +446,7 @@ for conf in "$@"; do
         run_one "$conf"
         rc=$?
     fi
+    rm -f "$OUT/work/$name/started"
     if [ "$rc" -eq 0 ]; then
         mv "$OUT/work/$name" "$OUT/runs/$name"
         n_done=$((n_done + 1))

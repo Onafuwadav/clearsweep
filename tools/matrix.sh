@@ -39,9 +39,11 @@ check_batch() {
     [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || die "batch name '$1': letters, digits, - and _ only"
 }
 
-# True if a run_matrix is running in the guest (any batch).
+# True if a run_matrix is running in the guest (any batch): a pid file whose process is alive
+# and is a run_matrix (its /proc/<pid>/cmdline names it). A pid file left by a run cut off by a
+# guest restart may hold a pid that now belongs to another process; it does not count.
 guest_busy() {
-    guest_ssh "for f in $GDIR/out/*/run_matrix.pid; do [ -f \"\$f\" ] && kill -0 \$(cat \"\$f\") 2>/dev/null && exit 0; done; exit 1"
+    guest_ssh "for f in $GDIR/out/*/run_matrix.pid; do [ -f \"\$f\" ] || continue; p=\$(cat \"\$f\"); kill -0 \"\$p\" 2>/dev/null && tr '\\000' '\\n' < /proc/\$p/cmdline 2>/dev/null | grep -q -e '^run_matrix\$' -e '/run_matrix\$' && exit 0; done; exit 1"
 }
 
 deploy() {

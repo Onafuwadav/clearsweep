@@ -213,11 +213,13 @@ def m3_run(root, name, load, inh, base, repeat, sweeps, bursts=(), pings_total=N
 
 
 def m3_simple(root, name, load, inh, base, waits, missed=0):
-    """One run per wait in waits (repeat 1, 2, ...), each one sweep of one 1-frame capture whose
-    wait is that value; so each run's p95 wait is exactly that value. The frame reports `missed`
-    missed frames (used only to give the plot something to show)."""
+    """One run per wait in waits (repeat 1, 2, ...), each one sweep of two captures whose wait is
+    that value; so each run's p95 wait is exactly that value. The second frame reports `missed`
+    missed frames (used only to give the plot something to show); the first, the backlog from
+    before the sweep, reports 50, which is not counted."""
     for r, w in enumerate(waits, 1):
-        s = sweep(1, [fr(w, missed=missed, z=50.5, naive=50.5, true=50.5, fit=1)], 0, peak=50.5)
+        s = sweep(1, [fr(w, missed=50, z=50.5, naive=50.5, true=50.5, fit=1),
+                      fr(w, missed=missed, z=50.5, naive=50.5, true=50.5)], 0, peak=50.5)
         m3_run(root, name, load, inh, base, r, [s])
 
 
@@ -520,7 +522,9 @@ class TestM3(Base):
         #   late 0, timeouts 1, pings 3, peak 50.2
         # Waits sorted 1 2 3 4 5 6 7 8 30 (9 captures): median 5; max 30;
         #   p95 h = 8 * 0.95 = 7.6 -> 8 + 0.6 * 22 = 21.2; p99 h = 7.92 -> 8 + 0.92 * 22 = 28.24.
-        # Missed per sweep 0+1+0+2 = 3 and 1+0+0+0 = 1: mean 2. Late mean 0.5, timeouts 0.5.
+        # Missed per sweep, leaving out each sweep's first frame (its backlog from before the
+        #   sweep: 40 and 1): 1+0+2 = 3 and 0+0+0 = 0 (g5 has no frame): mean 1.5. Counting the
+        #   first frames too would give 43 and 1. Late mean 0.5, timeouts 0.5.
         # Pings in sweeps 2 + 3 = 5; superd's pings_total row 42.
         # Peak error, sweep 1: in_fit shifts 0.3 at 49.0 and 0.5 at 51.0; at 50.0 -> 0.4;
         #   50.0 + 0.4 - ref 50.5 = -0.1. Sweep 2: shifts 0 at 50.0, 0.2 at 50.4; at 50.2 -> 0.1;
@@ -531,7 +535,7 @@ class TestM3(Base):
         # Naive (z_naive - true): 0.2 -0.5 0.5 0.2 -0.2 0.3 -> sorted abs 0.2 0.2 0.2 0.3 0.5 0.5:
         #   median 0.25; p95 h = 4.75 -> 0.5.
         # inspectd bursts 10 ms and 20 ms: mean 15.
-        s1 = sweep(1, [fr(1, missed=0, z=49.0, true=49.3, naive=49.5, fit=1),
+        s1 = sweep(1, [fr(1, missed=40, z=49.0, true=49.3, naive=49.5, fit=1),
                        fr(2, missed=1, z=51.0, true=51.5, naive=51.0, fit=1),
                        fr(3, status="late", missed=0, z=52.0, naive=52.0, true=52.0),
                        fr(4, missed=2, z=50.0, true=50.1, naive=50.6)],
@@ -549,7 +553,7 @@ class TestM3(Base):
         conditions, _ = self.analyse()
         s = self.only(conditions, "m3")
         expect = {"sweeps": 2, "captures": 9, "wait_median_ms": 5, "wait_p95_ms": 21.2,
-                  "wait_p99_ms": 28.24, "wait_max_ms": 30, "missed_per_sweep_mean": 2,
+                  "wait_p99_ms": 28.24, "wait_max_ms": 30, "missed_per_sweep_mean": 1.5,
                   "late_per_sweep_mean": 0.5, "timeouts_per_sweep_mean": 0.5,
                   "superd_pings_during_sweeps": 5, "superd_pings_total": 42,
                   "abs_peak_error_median_um": 0.15, "abs_peak_error_p95_um": 0.195,
@@ -565,18 +569,20 @@ class TestM3(Base):
     def test_out_of_stack_sweep_kept_for_timing(self):
         # Sweep 1: one scored frame, wait 1 ms, missed 0, pings 1, peak 50.5 with z_est = true
         #   = 50.5 -> peak error 50.5 - ref 50.5 = 0.
-        # Sweep 2: one scored frame out of stack, wait 9 ms, missed 2, pings 4, peak 51.0 (true
-        #   51.4 -> error 0.9 if it were used). It stays in wait, missed and pings and is left
-        #   out of peak error only (decisions.md, "m3 out-of-stack frames").
-        # -> sweeps 2, captures 2, max wait 9, mean missed (0 + 2) / 2 = 1, pings 1 + 4 = 5,
+        # Sweep 2: a first frame (wait 1 ms, missed 30, its backlog: not counted), then one
+        #   scored frame out of stack, wait 9 ms, missed 2, pings 4, peak 51.0 (true 51.4 ->
+        #   error 0.9 if it were used). It stays in wait, missed and pings and is left out of
+        #   peak error only (decisions.md, "m3 out-of-stack frames").
+        # -> sweeps 2, captures 3, max wait 9, mean missed (0 + 2) / 2 = 1, pings 1 + 4 = 5,
         #   dropped from peak error 1, peak error median 0.
         s1 = sweep(1, [fr(1, z=50.5, true=50.5, naive=50.5, fit=1)], 0, peak=50.5, pings=1)
-        s2 = sweep(2, [fr(9, missed=2, z=51.0, true=51.4, naive=51.0, fit=1, oos=1)], 0,
+        s2 = sweep(2, [fr(1, missed=30, z=51.0, true=51.0, naive=51.0),
+                       fr(9, missed=2, z=51.0, true=51.4, naive=51.0, fit=1, oos=1)], 0,
                    peak=51.0, pings=4)
         m3_run(self.results, "m3", 2, "off", 10, 1, [s1, s2])
         conditions, _ = self.analyse()
         s = self.only(conditions, "m3")
-        expect = {"sweeps": 2, "captures": 2, "wait_max_ms": 9, "missed_per_sweep_mean": 1,
+        expect = {"sweeps": 2, "captures": 3, "wait_max_ms": 9, "missed_per_sweep_mean": 1,
                   "superd_pings_during_sweeps": 5,
                   "sweeps_dropped_from_peak_error_out_of_stack": 1,
                   "abs_peak_error_median_um": 0}
@@ -584,6 +590,23 @@ class TestM3(Base):
             self.assertAlmostEqual(s[k], v, msg=k)
         self.assertIn("| dropped from peak error, out of stack |",
                       (self.out / "tables.md").read_text())
+
+
+    def test_missed_leaves_out_the_first_frame_only(self):
+        # One sweep, captures in seq order: 1 timeout (no frame, no count), 2 frame with missed
+        #   25 (the first frame: the backlog since the previous sweep, not counted), 3 late with
+        #   missed 1, 4 scored with missed 0, 5 scored with missed 3. Missed = 1 + 0 + 3 = 4.
+        #   The rows are written out of seq order; the first frame is found by seq.
+        s = sweep(1, [fr(30, status="timeout"),
+                      fr(1, missed=25, z=50.5, true=50.5, naive=50.5, fit=1),
+                      fr(2, status="late", missed=1, z=50.6, true=50.6, naive=50.6),
+                      fr(3, missed=0, z=50.7, true=50.7, naive=50.7, fit=1),
+                      fr(4, missed=3, z=50.8, true=50.8, naive=50.8)],
+                  0, peak=50.5, timeouts=1, late=1)
+        s[1].reverse()
+        m3_run(self.results, "m3", 2, "off", 10, 1, [s])
+        conditions, _ = self.analyse()
+        self.assertAlmostEqual(self.only(conditions, "m3")["missed_per_sweep_mean"], 4)
 
 
 class TestM4(Base):

@@ -52,9 +52,12 @@ data from `test_analyse.py`, into its own folder `build/analysis-test/out/`.
   `run_matrix` check every key of every config against it.
 - `run_matrix` (a `sh` script that runs in the guest): runs configs one by one; restarts every
   process for each; runs the scan (m2, m3, m5; `csctl fault` first for m5) or 10 `af_client`
-  sweeps on zea/8 (m4); prints a line on the serial console after each sweep; kills a config
-  that passes its time limit; moves a config's folder to `runs/` only if every step passed;
-  skips configs that are already in `runs/`. Its own comment has the details.
+  sweeps on zea/8 (m4); prints a line on the serial console after each sweep, and a "still
+  running" line at least once a minute while it waits; kills a config that passes its time
+  limit; moves a config's folder to `runs/` only if every step passed; skips configs that are
+  already in `runs/`. A config cut off by a guest restart (its `work/<config>/started` file is
+  still there) is moved to `failed/` and not run again unless `-R`. The dry run (`-n N`) passes
+  `-N N` to `scand`, which stops by itself after N tiles. Its own comment has the details.
 - `matrix.sh` (host): `deploy`, `launch`, `run` (deploy, then `qnx/watchdog.sh`), `collect`
   (into a host folder, never `results/`; then `check_results.py` and `matrix_summary.py`),
   `status`. `make matrix BATCH=<name> [SWEEPS=1] [CONFIGS=...]`, `make matrix-dry`,

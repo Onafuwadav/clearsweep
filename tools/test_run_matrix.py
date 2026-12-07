@@ -1,7 +1,8 @@
 """Host tests for task 14's run tooling, with no QNX guest: the config list (tools/make_configs.py),
 the list of known keys (tools/config_keys.py), the time limits against camd's and inspectd's
 in-memory logs, and tools/run_matrix's checks that run before any program starts (unknown keys,
-the measurement line, skipping finished and failed configs). Made-up inputs only."""
+the measurement line, skipping finished and failed configs, configs cut off by a guest restart,
+the pid file). Made-up inputs only."""
 
 import os
 import re
@@ -261,6 +262,68 @@ class RunMatrixChecksTests(unittest.TestCase):
         r = self.run_matrix(done, bad, extra=("-R",))
         self.assertIn("m2-bad-r1: FAILED", r.stdout)
         self.assertEqual(len((self.out / "failed.txt").read_text().splitlines()), 2)
+
+    def test_a_config_cut_off_by_a_restart_is_failed_and_not_run_again(self):
+        # A guest restart cut m3-cut-r1 off: its work folder still holds "started". run_matrix
+        # must log it as failed and skip it, not start it again (a config that hangs the guest
+        # every time would otherwise use up the watchdog's restarts and end the night).
+        cut = self.conf("m3-cut-r1", "# m3: test\nrun.base_seed = 1\nrun.repeat = 1\n")
+        work = self.out / "work" / "m3-cut-r1"
+        (work / "log").mkdir(parents=True)
+        (work / "started").write_text("started 2026-12-07 01:02:03\n")
+        (work / "log" / "partial.txt").write_text("kept for a look\n")
+        other = self.conf("m2-next-r1", "# m2: test\nrun.base_seed = 1\nrun.repeat = 1\nx.y = 1\n")
+        r = self.run_matrix(cut, other)
+        self.assertIn("m3-cut-r1: FAILED: interrupted by a guest restart (work/m3-cut-r1/started "
+                      "was left: started 2026-12-07 01:02:03)", r.stdout)
+        self.assertIn("m3-cut-r1: skipped, failed before", r.stdout)
+        self.assertIn("m2-next-r1: FAILED: unknown key(s): x.y", r.stdout)
+        self.assertIn("not done: m3-cut-r1 m2-next-r1", r.stdout)
+        self.assertFalse(work.exists())
+        moved = list((self.out / "failed").glob("m3-cut-r1-*"))
+        self.assertEqual(len(moved), 1)
+        self.assertEqual((moved[0] / "log" / "partial.txt").read_text(), "kept for a look\n")
+        self.assertFalse((moved[0] / "started").exists())
+        self.assertIn("m3-cut-r1: interrupted by a guest restart",
+                      (self.out / "failed.txt").read_text())
+        self.assertIn("m3-cut-r1: FAILED: interrupted", (self.out / "run_matrix.log").read_text())
+        # A second start finds nothing left in work/, so nothing more is logged as interrupted.
+        r = self.run_matrix(cut)
+        self.assertNotIn("interrupted", r.stdout)
+        self.assertEqual(len((self.out / "failed.txt").read_text().splitlines()), 2)
+
+    def test_a_stale_pid_file_is_replaced(self):
+        # After a guest restart the old pid may belong to another process: here a live "sleep",
+        # which is not a run_matrix.
+        self.out.mkdir()
+        other = subprocess.Popen(["sleep", "30"])
+        try:
+            (self.out / "run_matrix.pid").write_text(f"{other.pid}\n")
+            c = self.conf("bad-r1", "# no measurement\nrun.base_seed = 1\nrun.repeat = 1\n")
+            r = self.run_matrix(c)
+            self.assertIn(f"replacing a stale pid file (pid {other.pid} is not a running "
+                          "run_matrix)", r.stdout)
+            self.assertIn("finished:", r.stdout)
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_a_live_run_matrix_keeps_the_batch(self):
+        fake = Path(self.tmp.name) / "elsewhere" / "run_matrix"
+        fake.parent.mkdir()
+        fake.write_text("sleep 30\n")
+        self.out.mkdir()
+        live = subprocess.Popen(["sh", str(fake)])
+        try:
+            (self.out / "run_matrix.pid").write_text(f"{live.pid}\n")
+            c = self.conf("bad-r1", "# no measurement\nrun.base_seed = 1\nrun.repeat = 1\n")
+            r = self.run_matrix(c)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn(f"another run_matrix (pid {live.pid}) is using", r.stderr)
+            self.assertNotIn("finished:", r.stdout)
+        finally:
+            live.kill()
+            live.wait()
 
     def test_watchdog_needs_a_finished_text_and_a_command(self):
         env = dict(os.environ, GUEST_DIR=self.tmp.name)

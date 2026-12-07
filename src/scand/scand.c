@@ -2,7 +2,7 @@
  * src/scand/scand.c: the scan runner (task 13).
  *
  *     scand -c <config file> -f <frames folder> -P <progress file>
- *           [-o <log folder> -r <run-info.txt> -p <counters name>]
+ *           [-o <log folder> -r <run-info.txt> -p <counters name>] [-N <tiles>]
  *
  * Usually started by `csctl start` (src/csctl/). What it does (docs/plan.md, "The processes",
  * Flow A steps 1, 2 and 10, "scand saves progress atomically", "scand scans in snake order",
@@ -49,11 +49,14 @@
  *   - Each row's pings is superd's ping counter after the call minus before it (two memory
  *     reads, no message to superd).
  *   - Stops on SIGTERM or SIGINT, after the call in progress (its row and progress are saved).
+ *   - With -N <tiles>, stops by itself once this many scan positions have been finished (done
+ *     or flagged) in this run, exactly as after a signal: tools/run_matrix's dry run uses it
+ *     to scan exactly N tiles per config, whatever the timing.
  *
  * Config keys (src/scand/README.md): scand.method, scand.tiles, scand.stack.
  *
- * Exit code: 0 when the scan is complete (or was already), or after a stop by signal; 1 on any
- * error (the scan stopped, a file could not be written, a bad option or config).
+ * Exit code: 0 when the scan is complete (or was already), or after a stop by signal or by
+ * -N; 1 on any error (the scan stopped, a file could not be written, a bad option or config).
  *
  * QNX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html):
  *   sched_setscheduler(0, SCHED_FIFO, 30)  make scand real-time at priority 30.
@@ -322,7 +325,7 @@ static int order[TILES_MAX];
 static int usage(void)
 {
     fprintf(stderr, "usage: scand -c <config file> -f <frames folder> -P <progress file> "
-            "[-o <log folder> -r <run-info.txt> -p <counters name>]\n");
+            "[-o <log folder> -r <run-info.txt> -p <counters name>] [-N <tiles>]\n");
     return 1;
 }
 
@@ -330,8 +333,10 @@ int main(int argc, char **argv)
 {
     const char *conf = NULL, *frames = NULL, *progress_path = NULL, *runinfo = NULL,
                *pingshm = NULL;
+    long stop_after = 0;   /* -N: finished positions after which this run stops; 0 = no limit */
+    char *end;
     int opt;
-    while ((opt = getopt(argc, argv, "c:f:P:o:r:p:")) != -1) {
+    while ((opt = getopt(argc, argv, "c:f:P:o:r:p:N:")) != -1) {
         switch (opt) {
         case 'c': conf = optarg; break;
         case 'f': frames = optarg; break;
@@ -339,6 +344,14 @@ int main(int argc, char **argv)
         case 'o': outdir = optarg; break;
         case 'r': runinfo = optarg; break;
         case 'p': pingshm = optarg; break;
+        case 'N':
+            errno = 0;
+            stop_after = strtol(optarg, &end, 10);
+            if (errno || end == optarg || *end || stop_after < 1 || stop_after > TILES_MAX) {
+                fprintf(stderr, "scand: -N takes a whole number of tiles, 1 to %d\n", TILES_MAX);
+                return usage();
+            }
+            break;
         default: return usage();
         }
     }
@@ -468,9 +481,14 @@ int main(int argc, char **argv)
     fflush(stdout);
 
     int first_call = 1, rc = 0, n_done = 0, n_flagged = 0, n_fault = 0, n_edge = 0;
+    int stopped_by_n = 0;
     for (int pos = prog.next_pos; pos <= set.tiles && !rc; pos++) {
         if (atomic_load(&stop_requested))
             break;
+        if (stop_after > 0 && n_done + n_flagged >= stop_after) {
+            stopped_by_n = 1;
+            break;
+        }
         int tile = order[pos - 1];
         const struct tiles_tile *t = &tiles.t[tile];
         const double centre = (t->z_min_um + t->z_max_um) / 2;   /* the stack's middle */
@@ -609,7 +627,10 @@ int main(int argc, char **argv)
         }
     }
 
-    if (rc == 0 && atomic_load(&stop_requested) && prog.next_pos <= set.tiles)
+    if (rc == 0 && stopped_by_n)
+        printf("scand: stopped after %ld finished position(s) (-N); the next start resumes at "
+               "scan position %d\n", stop_after, prog.next_pos);
+    else if (rc == 0 && atomic_load(&stop_requested) && prog.next_pos <= set.tiles)
         printf("scand: stopped by signal %d; the next start resumes at scan position %d\n",
                atomic_load(&stop_requested), prog.next_pos);
     else if (rc == 0)

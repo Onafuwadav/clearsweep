@@ -510,6 +510,17 @@ def summarise_m2(raw):
     }
 
 
+def sweep_missed(frames):
+    """Frames missed in one sweep: camd's missed count summed over the sweep's captures that came
+    back with a frame, leaving out the first of them. camd counts the frames this client missed
+    since its previous request, so the sweep's first frame carries every frame since focusd's
+    last capture, in the previous sweep: the time between sweeps (the XY move, scand's turn),
+    not frames missed by this sweep. Captures are taken in seq order."""
+    with_frame = sorted((int(f["seq"]), int(f["camd_missed"])) for f in frames
+                        if f["camd_missed"] != "")
+    return sum(m for _, m in with_frame[1:])
+
+
 def raw_m3(run, refs):
     """Measurement 3, one repeat: wait per capture, missed frames, peak error, pings. A sweep with
     an out-of-stack scored frame stays in every statistic but peak error, and is counted
@@ -521,7 +532,7 @@ def raw_m3(run, refs):
     for sid, s in sorted(j.sweeps.items()):
         frames = j.frames[sid]
         raw["waits"] += [(int(f["t_reply_ns"]) - int(f["t_send_ns"])) / 1e6 for f in frames]
-        raw["missed"].append(sum(int(f["camd_missed"]) for f in frames if f["camd_missed"] != ""))
+        raw["missed"].append(sweep_missed(frames))
         raw["late"].append(int(s["frames_late"]))
         raw["timeouts"].append(int(s["frames_timeout"]))
         raw["pings"].append(int(s["pings"]))
@@ -1142,7 +1153,8 @@ def tables_lines(head, conditions, claims, unused, refs, plots_note):
           ("p95 abs z error, camera timestamp (µm)", "abs_z_error_camera_timestamp_p95_um"),
           ("p95 abs z error, naive tagging (µm)", "abs_z_error_naive_p95_um"),
           ("mean inspectd burst (ms)", "inspectd_burst_mean_ms")],
-         "Missed = sum of camd's missed count over the sweep's frames; late frames and timeouts "
+         "Missed = sum of camd's missed count over the sweep's frames after its first frame "
+         "(the first carries the frames since the previous sweep); late frames and timeouts "
          "apart. Sweeps with an out-of-stack scored frame stay in wait, missed-frame and ping "
          "statistics, are left out of peak error, and are counted. Peak error's shift comes "
          "from the matched camd-frame rows."),
