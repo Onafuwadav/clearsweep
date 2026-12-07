@@ -100,9 +100,11 @@ class ScanTestCheck(unittest.TestCase):
         with tempfile.TemporaryDirectory() as top:
             self.build(top)
             path = os.path.join(top, "crash", "log", "scand-tile.csv")
-            text = open(path).read().replace(tile_row(4, 1, "first", "done"),
-                                             tile_row(4, 1, "first", "retry"))
-            open(path, "w").write(text)
+            with open(path) as f:
+                text = f.read().replace(tile_row(4, 1, "first", "done"),
+                                        tile_row(4, 1, "first", "retry"))
+            with open(path, "w") as f:
+                f.write(text)
             rc, out = self.run_check(top)
             self.assertEqual(rc, 1)
             self.assertIn("lost: [4]", out)
