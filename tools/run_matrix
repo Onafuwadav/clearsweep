@@ -375,7 +375,8 @@ run_one() {
                 -r "$RI" -p "$PINGS" $stop_after > "$work/scand.out" 2>&1 &
             watch_scan $! "$deadline" "$work/scand.out"
             if [ "$w_rc" -ne 0 ]; then
-                why="scand exited with $w_rc$( [ "$timed_out" -eq 1 ] && echo ' (time limit)'): $(tail -1 "$work/scand.out")"
+                last=$(tail -1 "$work/scand.out")
+                why="scand exited with $w_rc$( [ "$timed_out" -eq 1 ] && echo ' (time limit)')${last:+: $last}"
                 fail=1
             fi
         fi
