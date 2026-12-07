@@ -11,10 +11,19 @@
  *   - Takes the tiles of one stack (scand.stack, default the blood tiles) in snake order
  *     (lib/scan), and scans the first scand.tiles of them. Each scan position is one tile.
  *   - For each tile: MOVE_XY to it on staged's /dev/focus (staged answers once the stage has
- *     arrived), then one AUTOFOCUS to focusd (scand.method), centred on the middle of THAT
- *     tile's own stack and covering the whole stack, both read from index.txt
- *     (docs/notes/decisions.md, "Option 1 is dropped"). scand stays blocked until focusd
- *     replies.
+ *     arrived), then one AUTOFOCUS to focusd (scand.method), covering the whole of THAT tile's
+ *     own stack and centred on its middle plus the drift-tracking offset, both read from
+ *     index.txt (docs/notes/decisions.md, "Option 1 is dropped" and "Drift tracking (m24)").
+ *     scand stays blocked until focusd replies.
+ *   - Drift tracking (task 24; lib/scan's scan_next_offset() holds the rule): the offset is the
+ *     last OK tile's fitted peak (focusd's reply) minus that tile's stack middle, so the window
+ *     follows the stage's slow drift. It is 0 at the start and after a resume (it is never
+ *     saved), and after any tile whose last result was not OK. If its size would be more than
+ *     half the next tile's stack range (2 um on blood tiles), it is 0 instead and an
+ *     offset_reset row goes to the fault log (detail: the offset that was dropped, um). A fault
+ *     repeat or an EDGE retry keeps the offset the tile started with. Every method gets the
+ *     same centre. scand.drift_tracking = off keeps the offset at 0 (task 24's scan test uses
+ *     it for the comparison; the default is on).
  *   - After each reply, by lib/scan's scan_decide():
  *       OK               the tile is done.
  *       LOW_SIGNAL       the tile is flagged.
@@ -53,7 +62,8 @@
  *     or flagged) in this run, exactly as after a signal: tools/run_matrix's dry run uses it
  *     to scan exactly N tiles per config, whatever the timing.
  *
- * Config keys (src/scand/README.md): scand.method, scand.tiles, scand.stack.
+ * Config keys (src/scand/README.md): scand.method, scand.tiles, scand.stack,
+ * scand.drift_tracking.
  *
  * Exit code: 0 when the scan is complete (or was already), or after a stop by signal or by
  * -N; 1 on any error (the scan stopped, a file could not be written, a bad option or config).
@@ -142,6 +152,7 @@ static struct {
     int     method;
     int64_t tiles;
     char    stack[TILES_STACK_LEN];
+    int     drift_tracking;
     uint64_t seed;
 } set;
 
@@ -158,6 +169,10 @@ static int load_settings(const char *path)
     /* Which stack's tiles: the blood tiles, or zea/8 or USAF/11 (one tile each). */
     if (rc == CONFIG_OK) rc = config_get_str(&cfg, "scand.stack", TILES_STACK_BLOOD, set.stack,
                                              sizeof set.stack);
+    /* Drift tracking (docs/notes/decisions.md, "Drift tracking (m24)"): on unless the config
+     * turns it off (task 24's scan test compares the two at one drift). */
+    if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "scand.drift_tracking", 1,
+                                              &set.drift_tracking);
     if (rc == CONFIG_OK) rc = config_finish(&cfg, "scand");
     if (rc != CONFIG_OK)
         return fail_msg("config: %s", config_error(&cfg));
@@ -189,13 +204,21 @@ static int64_t pings_now(void)
     return p <= INT64_MAX ? (int64_t)p : INT64_MAX;
 }
 
-static void fault_event(const char *name, int pos)
+/* One fault-log row: event name at scan position pos; detail may be NULL (empty). */
+static void fault_event_detail(const char *name, int pos, const char *detail)
 {
     int64_t t = now_ns();
-    printf("scand: %s at scan position %d (t %lld)\n", name, pos, (long long)t);
+    printf("scand: %s at scan position %d (t %lld)%s%s\n", name, pos, (long long)t,
+           detail ? ": " : "", detail ? detail : "");
     fflush(stdout);
     if (fault_n < ROWS_MAX)
-        snprintf(fault_rows[fault_n++], ROW_LEN, "%lld,scand,%s,%d,,", (long long)t, name, pos);
+        snprintf(fault_rows[fault_n++], ROW_LEN, "%lld,scand,%s,%d,%s,", (long long)t, name, pos,
+                 detail ? detail : "");
+}
+
+static void fault_event(const char *name, int pos)
+{
+    fault_event_detail(name, pos, NULL);
 }
 
 static char (*rows_now)[ROW_LEN];
@@ -247,8 +270,11 @@ static int write_csvs(void)
 }
 
 /* Read the data rows of an earlier scand's CSV (a resumed scan), into rows[]. 0 if the file
- * does not exist (nothing kept), the number of rows, or -1 on a problem. */
-static int read_old_rows(const char *file, const char *format, char (*rows)[ROW_LEN])
+ * does not exist (nothing kept), the number of rows, or -1 on a problem. The column line must
+ * be cols exactly, so a file from an older scand (task 24 added a column) is refused rather
+ * than mixed with new rows. */
+static int read_old_rows(const char *file, const char *format, const char *cols,
+                         char (*rows)[ROW_LEN])
 {
     char path[1024];
     snprintf(path, sizeof path, "%s/%s", outdir, file);
@@ -263,13 +289,17 @@ static int read_old_rows(const char *file, const char *format, char (*rows)[ROW_
             format_ok = 1;
         if (line[0] == '#')
             continue;
-        if (!header) {          /* the column line */
-            header = 1;
-            continue;
-        }
         size_t len = strlen(line);
         if (len && line[len - 1] == '\n')
             line[--len] = '\0';
+        if (!header) {          /* the column line */
+            header = 1;
+            if (strcmp(line, cols) != 0) {
+                bad = 1;
+                break;
+            }
+            continue;
+        }
         if (len == 0 || len >= ROW_LEN || n == ROWS_MAX) {
             bad = 1;
             break;
@@ -426,8 +456,10 @@ int main(int argc, char **argv)
         if (access(outdir, W_OK) != 0)
             return fail_msg("log folder %s: %s", outdir, strerror(errno)), 1;
         if (resumed) {
-            tile_n = read_old_rows("scand-tile.csv", STAMP_SCAND_TILE, tile_rows);
-            fault_n = read_old_rows("fault-log-scand.csv", STAMP_FAULT_LOG, fault_rows);
+            tile_n = read_old_rows("scand-tile.csv", STAMP_SCAND_TILE, STAMP_COLS_SCAND_TILE,
+                                   tile_rows);
+            fault_n = read_old_rows("fault-log-scand.csv", STAMP_FAULT_LOG, STAMP_COLS_FAULT_LOG,
+                                    fault_rows);
             if (tile_n < 0 || fault_n < 0)
                 return 1;
         } else {
@@ -474,14 +506,19 @@ int main(int argc, char **argv)
             return fail_msg("saving progress: %s", err), 1;
     }
     printf("scand: %s: pid %d, priority %d; %s scan of %lld %s tiles in snake order, method "
-           "%s; %s at scan position %d; progress %s; CSVs %s\n", cfg.name, (int)getpid(),
-           SCAND_PRIO, resumed ? "resuming the" : "starting a", (long long)set.tiles, set.stack,
-           set.method_name, resumed ? "resuming" : "starting", prog.next_pos, progress_path,
+           "%s, drift tracking %s; %s at scan position %d; progress %s; CSVs %s\n", cfg.name,
+           (int)getpid(), SCAND_PRIO, resumed ? "resuming the" : "starting a",
+           (long long)set.tiles, set.stack, set.method_name, set.drift_tracking ? "on" : "off",
+           resumed ? "resuming" : "starting", prog.next_pos, progress_path,
            outdir ? outdir : "not written (no -o)");
     fflush(stdout);
 
     int first_call = 1, rc = 0, n_done = 0, n_flagged = 0, n_fault = 0, n_edge = 0;
     int stopped_by_n = 0;
+    /* Drift tracking: what the previous tile ended with. A new scand (a fresh start or a
+     * resume) has nothing before it, so its first offset is 0. */
+    int prev_status = SCAN_PREV_NONE;
+    double prev_peak = 0, prev_mid = 0, offset = 0;
     for (int pos = prog.next_pos; pos <= set.tiles && !rc; pos++) {
         if (atomic_load(&stop_requested))
             break;
@@ -491,10 +528,23 @@ int main(int argc, char **argv)
         }
         int tile = order[pos - 1];
         const struct tiles_tile *t = &tiles.t[tile];
-        const double centre = (t->z_min_um + t->z_max_um) / 2;   /* the stack's middle */
+        const double mid = (t->z_min_um + t->z_max_um) / 2;      /* the stack's middle */
         double range = t->z_max_um - t->z_min_um;                /* the whole stack */
         if (range <= 0)
             range = 1.0;   /* a one-plane stack (not in the dataset): any positive range */
+        /* This tile's offset, from the previous tile's last result (lib/scan). It stays the
+         * same for every attempt at this position: fault repeats and EDGE retries keep the
+         * offset the tile started with. */
+        enum scan_offset_why why = scan_next_offset(offset,
+                                                    set.drift_tracking ? prev_status
+                                                                       : SCAN_PREV_NONE,
+                                                    prev_peak, prev_mid, range / 2, &offset);
+        if (why == SCAN_OFFSET_RESET_SIZE) {
+            char d[32];
+            snprintf(d, sizeof d, "%.6f", prev_peak - prev_mid);   /* the offset dropped */
+            fault_event_detail("offset_reset", pos, d);
+        }
+        const double centre = mid + offset;
         int edge_retried = 0, fault_repeats = 0;
         /* Attempts carry on from an earlier scand's rows at this position. */
         int attempt = 0;
@@ -549,13 +599,15 @@ int main(int argc, char **argv)
             if (sent != -1 && r.status == CS_AF_OK)
                 snprintf(peak, sizeof peak, "%.6f", r.peak_z_um);
             if (tile_n < ROWS_MAX)
-                snprintf(tile_rows[tile_n++], ROW_LEN, "%d,%d,%d,%s,%s,%lld,%lld,%s,%s,%s,%lld",
+                snprintf(tile_rows[tile_n++], ROW_LEN,
+                         "%d,%d,%d,%s,%s,%lld,%lld,%s,%s,%s,%lld,%.6f",
                          pos, tile, attempt, reason, sweep_id, (long long)t_start,
                          (long long)t_end, status ? status : "call_failed", peak,
-                         result ? result : "", (long long)(p1 - p0));
-            printf("scand: position %d, tile %d, attempt %d (%s): %s%s%s in %.3f s -> %s\n", pos,
-                   tile, attempt, reason, status ? status : "?", peak[0] ? ", peak " : "", peak,
-                   (t_end - t_start) / 1e9, result ? result : "scan stops");
+                         result ? result : "", (long long)(p1 - p0), offset);
+            printf("scand: position %d, tile %d, attempt %d (%s): %s%s%s in %.3f s, offset "
+                   "%+.3f um -> %s\n", pos, tile, attempt, reason, status ? status : "?",
+                   peak[0] ? ", peak " : "", peak, (t_end - t_start) / 1e9, offset,
+                   result ? result : "scan stops");
             fflush(stdout);
 
             if (act == SCAN_FAULT_REPEAT) {
@@ -610,8 +662,12 @@ int main(int argc, char **argv)
                 break;
             }
             /* Done or flagged: the CSVs, then the progress, so a crash between the two at most
-             * repeats this tile (with a "resume" row), never skips it. */
+             * repeats this tile (with a "resume" row), never skips it. The tile's last result
+             * sets the next tile's offset. */
             if (act == SCAN_DONE) n_done++; else n_flagged++;
+            prev_status = r.status;
+            prev_peak = r.peak_z_um;
+            prev_mid = mid;
             if (write_csvs() != 0) {
                 rc = 1;
                 break;

@@ -25,14 +25,20 @@ running (start order: `src/superd/README.md`).
 | `scand.method` | `clearsweep` | the method `focusd` uses: `clearsweep`, `flowb`, `flowb_ramps` or `stopgo` |
 | `scand.tiles` | 100 | how many tiles to scan, the first ones in snake order |
 | `scand.stack` | `tile_example` | the stack whose tiles are scanned: `tile_example` (blood), `zea/8` or `USAF/11` |
+| `scand.drift_tracking` | `on` | `on`: each sweep is centred on its stack middle plus the drift-tracking offset (below); `off`: on the stack middle alone (task 24's scan test compares the two) |
 
 Any other `scand.*` key, or an unknown `run.*` key, is refused at start (exit 1).
 
 ## Per tile
 
 1. MOVE_XY to the tile on `staged`'s `/dev/focus`.
-2. AUTOFOCUS to `focusd`, centred on the middle of that tile's own stack and covering all of
-   it (`docs/notes/decisions.md`).
+2. AUTOFOCUS to `focusd`, covering all of that tile's own stack, centred on its middle plus the
+   drift-tracking offset (`docs/notes/decisions.md`, "Option 1 is dropped" and "Drift tracking
+   (m24)"). The offset is the last OK tile's fitted peak minus that tile's stack middle. It is 0
+   at the start, after a resume and after any tile that did not end OK; if it would be more
+   than half the tile's stack range (2 µm on a blood tile) it is 0 and an `offset_reset` row
+   goes to the fault log. A fault repeat or EDGE retry keeps the tile's starting offset. The
+   rule is `scan_next_offset()` in `lib/scan`.
 3. By the reply: OK → done; LOW_SIGNAL → flagged; EDGE → flagged on a blood tile, widened and
    tried once more on zea or USAF; CAMERA_FAULT → WAIT_CAMERA_OK to `superd`, then the tile
    again from the start (reason `fault_repeat`); BUSY → the same call again after 100 ms;
@@ -51,12 +57,17 @@ and exits 0. `csctl status` prints it.
 ## Logs
 
 With `-o`: `scand-tile.csv` (one row per AUTOFOCUS call) and `fault-log-scand.csv`
-(`camera_fault`, `wait_ok_sent`, `wait_ok_returned`, `scan_resumed`), formats in
+(`camera_fault`, `wait_ok_sent`, `wait_ok_returned`, `scan_resumed`, and `offset_reset` with
+the dropped offset in µm as its `detail`), formats in
 `docs/results-format.md`. Both are rewritten whole between calls, never during a sweep. A
-resumed `scand` keeps the earlier rows, so a scan has one file of each.
+resumed `scand` keeps the earlier rows, so a scan has one file of each; it refuses a
+`scand-tile.csv` whose column line is not the current one (one written before task 24 added
+`centre_offset_um`). Each `scand-tile` row's `centre_offset_um` is the offset its call used.
 
 ## Tests
 
-`tests/test_scan.c` (`make test`): snake order, the decision table, the progress file.
+`tests/test_scan.c` (`make test`): snake order, the decision table, the drift-tracking offset
+rule, the progress file.
 `tests/qnx/test_superd.c` (`make qnx-test`): the progress-file refusals.
-`make scan-test`: whole 20-tile scans with each fault, and a `scand` killed and resumed.
+`make scan-test`: whole 20-tile scans with each fault, a `scand` killed and resumed, and two
+scans at `staged.drift_um_s` 0.01 with drift tracking on and off.

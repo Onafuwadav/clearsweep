@@ -7,7 +7,8 @@ Usage:
 
 The rules are in docs/results-format.md ("What tools/check_results.py checks"). The column
 lists are read from that file's "### Format `name`" tables, so the doc is the only place
-they are written down.
+they are written down. A format may also accept an older column line, exactly as it was before
+a column was added (OLDER_COLUMNS below), so files written before the change still pass.
 
 --every-format also requires at least one CSV of every format in the doc; `make test` uses it
 on the CSVs that tests/test_stamp.c writes with lib/stamp, so a format missing on either side
@@ -44,6 +45,15 @@ EXEMPT = {
     "m6-guard.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
     "m6-fit.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
     "reference-focus.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
+}
+
+# Older column lines still accepted, by format: files written before a column was added to the
+# doc's table. Each entry is the whole column line as it was, so only that exact older layout
+# passes; any other difference from the doc's table still fails.
+OLDER_COLUMNS = {
+    # Before task 24 added centre_offset_um (docs/notes/decisions.md, "Drift tracking (m24)").
+    "scand-tile": [["scan_pos", "tile", "attempt", "reason", "sweep_id", "t_start_ns",
+                    "t_end_ns", "status", "peak_z_um", "tile_result", "pings"]],
 }
 
 # The process names a config key may start with; the same list as lib/config/config.c.
@@ -220,7 +230,9 @@ def check_text(text, formats):
     got = lines[i].split(",")
     if fmt in formats:
         cols = formats[fmt]
-        if got != cols:
+        if got != cols and got in OLDER_COLUMNS.get(fmt, []):
+            pass   # a file written before a column was added: accepted as it is
+        elif got != cols:
             missing = [c for c in cols if c not in got]
             extra = [c for c in got if c not in cols]
             detail = []

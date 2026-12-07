@@ -19,7 +19,7 @@
 # config: camd.inheritance = off
 # config: inspectd.load_t  = 2.0
 # config: staged.accel_um_s2 = 100
-scan_pos,tile,attempt,reason,sweep_id,t_start_ns,t_end_ns,status,peak_z_um,tile_result,pings
-1,2,3,4,5,6,7,8,9,10,11
-,,,,,,,,,,
+scan_pos,tile,attempt,reason,sweep_id,t_start_ns,t_end_ns,status,peak_z_um,tile_result,pings,centre_offset_um
+1,2,3,4,5,6,7,8,9,10,11,12
+,,,,,,,,,,,
 # pings: 3
