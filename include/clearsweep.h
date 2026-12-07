@@ -311,4 +311,68 @@ union cs_capture_msg {
 _Static_assert(sizeof(struct cs_clock) == 16, "cs_clock layout");
 _Static_assert(sizeof(union cs_capture_msg) == 40, "cs_capture_msg layout");
 
+/* ============================================================================================
+ * focusd: the focus controller (task 12)
+ * ============================================================================================
+ *
+ * docs/plan.md, "focusd uses a fixed-priority channel", "focusd takes one request at a time",
+ * "Flow A", "Flow B", "Flow C". focusd is not a resource manager: it registers a name with
+ * name_attach() (the process manager then lists it under /dev/name/local/), a client finds it
+ * with name_open(CS_FOCUSD_NAME, 0) and sends one AUTOFOCUS message with MsgSend(), staying
+ * blocked until the reply comes. The reply always carries a struct cs_af_reply (MsgSend()
+ * returns 0); errors are in its status, never in MsgSend()'s own return value.
+ *
+ * One request at a time: an AUTOFOCUS that arrives while another is running gets status BUSY
+ * at once, with nothing else done.
+ */
+#define CS_FOCUSD_NAME "clearsweep-focusd"
+
+/* The message type, the first 16 bits of the request. It lies above QNX's I/O message range
+ * (_IO_BASE 0x100 to _IO_MAX 0x1FF, <sys/iomsg.h>), which name_open() itself uses for its
+ * connect message, so focusd can tell the two apart. */
+#define CS_FOCUSD_MSG_AUTOFOCUS 0x0400
+
+/* Methods (the focusd-sweep format's method column gives each one's name). */
+#define CS_METHOD_CLEARSWEEP  1   /* "clearsweep":  Flow A, z from the timestamp and the plan */
+#define CS_METHOD_FLOWB       2   /* "flowb":       Flow B, two-point interpolation */
+#define CS_METHOD_FLOWB_RAMPS 3   /* "flowb_ramps": Flow B with the ramp frames dropped */
+#define CS_METHOD_STOPGO      4   /* "stopgo":      Flow C, 9 stops around the centre */
+
+/* Reply status. The first four are the focusd-sweep format's status values; BUSY and ERROR
+ * mean no sweep was run (or it was abandoned for a reason that is not the camera's), and get
+ * no row in focusd's CSVs. */
+#define CS_AF_OK           0   /* peak found; the stage has made its final upward approach */
+#define CS_AF_EDGE         1   /* the peak is at or past the sweep's ends, or the curve is flat */
+#define CS_AF_LOW_SIGNAL   2   /* too many dark frames, or fewer than 3 frames passed the guard */
+#define CS_AF_CAMERA_FAULT 3   /* camd gone (server-gone error), or 3 late frames in a row */
+#define CS_AF_BUSY         4   /* another AUTOFOCUS is running; nothing was done */
+#define CS_AF_ERROR        5   /* bad request or a failure that is not the camera's; see err */
+
+struct cs_af_request {
+    uint16_t type;          /* CS_FOCUSD_MSG_AUTOFOCUS */
+    uint16_t zero16;        /* padding: set to 0 */
+    int32_t  method;        /* a CS_METHOD_ code */
+    double   z_centre_um;   /* the sweep's centre, absolute stage z */
+    double   z_range_um;    /* the sweep methods sweep from centre - range/2 up to centre +
+                               range/2; must be above 0. Stop-and-go takes its 9 stops around
+                               the centre, focusd.stopgo_step_um apart, and does not use it. */
+};
+
+struct cs_af_reply {
+    int32_t status;          /* a CS_AF_ code */
+    int32_t err;             /* CS_AF_ERROR: the error number (for example EINVAL); else 0 */
+    int64_t sweep_id;        /* the sweep's number in focusd's CSVs, from 1; 0 if none */
+    double  peak_z_um;       /* the fitted peak in commanded z; NaN unless status is OK */
+    int64_t t_taken_ns;      /* from focusd receiving the request to its reply */
+    int32_t frames_captured; /* capture attempts */
+    int32_t frames_used;     /* frames scored */
+    int32_t frames_missed;   /* frames_late + frames_timeout: each counts as one missed frame */
+    int32_t frames_late;     /* frames that came back older than the capture deadline */
+    int32_t frames_timeout;  /* captures whose deadline passed with no reply */
+    int32_t zero;            /* padding: 0 */
+};
+
+_Static_assert(sizeof(struct cs_af_request) == 24, "cs_af_request layout");
+_Static_assert(sizeof(struct cs_af_reply) == 56, "cs_af_reply layout");
+
 #endif /* CLEARSWEEP_H */
