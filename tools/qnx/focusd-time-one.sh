@@ -53,8 +53,8 @@ wait_for() {
     return 0
 }
 
-# stop <pid> <name>: SIGTERM, wait, check the exit code is 0.
-stop() {
+# stop_prog <pid> <name>: SIGTERM, wait, check the exit code is 0.
+stop_prog() {
     kill "$1" 2>/dev/null
     wait "$1"
     rc=$?
@@ -103,9 +103,9 @@ for t in $tiles; do
     done
 done
 
-stop "$focusd" focusd
-stop "$superd" superd
-stop "$staged" staged
+stop_prog "$focusd" focusd
+stop_prog "$superd" superd
+stop_prog "$staged" staged
 rm -f "/dev/shmem$STORE" "/dev/shmem$PINGS"
 if [ "$fail" -ne 0 ]; then
     echo "focusd-time-one.sh: $fail failure(s)" >&2
