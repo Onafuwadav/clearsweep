@@ -36,8 +36,8 @@ stops in Flow C (decisions.md), the dark-frame guard and the parabola fit (`lib/
 defaults), at most 512 captures per sweep, 4,000 sweep rows and 200,000 frame rows in memory.
 
 For the USAF/11 stop-and-go check, `tests/qnx/test_focusd.c` starts a second `focusd` with
-`focusd.stopgo_step_um = 6`, so the 9 stops span USAF's stack (the owner's decision in task 12;
-blood tiles keep 0.5).
+`focusd.stopgo_step_um = 6`, so the 9 stops span USAF's stack (`docs/notes/decisions.md`,
+"Stop-and-go step on USAF/11 for the m12 bring-up test only: 6 µm"; blood tiles keep 0.5).
 
 ## Requests and replies
 
@@ -68,7 +68,9 @@ when `focusd` starts. Without `-o`, nothing is written.
 - In `focusd-frame`, each capture attempt is one row: `scored`, `late`, `timeout`, `gone`,
   `repeat` (a frame number already seen), `dark` (failed the guard) or `ramp` (Flow B with
   ramps dropped: the frame's timestamp lies in the commanded plan's speed-up or slow-down).
-- In `focusd-sweep`, for stop-and-go `z_start_um` and `z_end_um` are the first and last stops.
+- In `focusd-sweep`, `z_start_um` and `z_end_um` are always the requested range, centre ±
+  range/2, for stop-and-go too (decisions.md, "`z_start_um` / `z_end_um` are always the
+  requested range"); stop-and-go's stops themselves depend only on the centre and the step.
 - The `pings` column is `superd`'s ping counter at the reply minus at the request, read from
   `-p` with the same layout ASSUMPTION as `staged` and `camd` (the first 8 bytes are a
   `uint64_t` count) until task 13.
@@ -79,5 +81,12 @@ when `focusd` starts. Without `-o`, nothing is written.
   run `make deploy-frames` first.
 - `make focusd-time` runs the four methods on blood tiles 0 to 9 and writes the stamped CSVs to
   `results/focusd-time/`; `make focusd-time-summary` prints each method's time per tile.
+  - Every method starts from the same height. Before each request, `af_client -z` moves the
+    stage to the tile and z to the tile's stack middle, and waits until it has arrived. This
+    happens outside the timed request (decisions.md, "Time-per-tile runs start every method
+    from the same place").
+  - Its ping counter is a stand-in, not `superd`'s (task 13). The run's config comment says
+    "pings: stand-in, not superd; do not use", and that comment is in the stamp of both files.
+    Their `pings` values are not a measurement.
 - `tools/qnx/af_client` sends one request by hand:
-  `af_client -f <frames folder> -t <tile> -m <method> [-C <centre>] [-R <range>] [-x]`.
+  `af_client -f <frames folder> -t <tile> -m <method> [-C <centre>] [-R <range>] [-x] [-z]`.

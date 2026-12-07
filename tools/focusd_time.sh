@@ -9,8 +9,12 @@
 #
 # The run: blood tiles 0 to 9 (the frames folder's tile numbering), and on each tile the four
 # methods in turn (clearsweep, flowb, flowb_ramps, stopgo), each over the tile's whole stack,
-# with every staged, camd and focusd default (tools/qnx/focusd-time.conf). The scan's own
-# stack list (src/superd/stacks.conf) is loaded, as a scan loads it.
+# with every staged, camd and focusd default (tools/qnx/focusd-time.conf). Before each request
+# the stage is moved, outside the timed request, to the tile and to its stack middle, so every
+# method starts from the same height (docs/notes/decisions.md, "Time-per-tile runs start every
+# method from the same place"). The scan's own stack list (src/superd/stacks.conf) is loaded,
+# as a scan loads it. The ping counter is a stand-in, not superd's (task 13): its pings values
+# are not a measurement, and the config's comment says so in the stamp.
 #
 # Before it starts it checks that build/qnx/ and build/qnx/run-info.txt were made from HEAD and
 # that the worktree has no changes outside results/ (so the stamp's commit is the code that

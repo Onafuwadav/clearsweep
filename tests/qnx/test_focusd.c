@@ -20,8 +20,11 @@
  *   1. All four methods return OK on USAF/11 and on the blood tile, each peak within one plane
  *      (the stack's plane spacing) of the reference focus. Stop-and-go on USAF/11 runs in a
  *      second focusd with focusd.stopgo_step_um = 6, so its 9 stops span USAF's 47.5 um stack
- *      (the owner's choice; its 2.5 um planes are 5 times the blood tiles'); every other request
- *      uses focusd's defaults.
+ *      (docs/notes/decisions.md, "Stop-and-go step on USAF/11 for the m12 bring-up test only:
+ *      6 um"; its 2.5 um planes are 5 times the blood tiles'); every other request uses
+ *      focusd's defaults. That sweep's row must record the requested range in z_start_um and
+ *      z_end_um, not its first and last stop (decisions.md, "z_start_um / z_end_um are always
+ *      the requested range").
  *   2. A second request during a sweep gets BUSY, at once.
  *   3. Killing camd mid-sweep gives CAMERA_FAULT, promptly, not a hang or a crash; after camd
  *      is started again, the next request reconnects and returns OK.
@@ -763,6 +766,15 @@ int main(void)
         snprintf(path, sizeof path, WORK "/log2/focusd-sweep.csv");
         int n = csv_rows(path, rows, 4096, "focusd-sweep");
         CHECK(n == 1, "%s: 1 row (%d)", path, n);
+        char zs[32] = "", ze[32] = "";
+        if (n == 1) {
+            field(rows[0], 4, zs, sizeof zs);
+            field(rows[0], 5, ze, sizeof ze);
+        }
+        CHECK(n == 1 && fabs(atof(zs) - usaf.z_min) < 1e-6 && fabs(atof(ze) - usaf.z_max) < 1e-6,
+              "%s: z_start_um %s, z_end_um %s (expected the requested range %.2f to %.2f, not "
+              "the first and last stop %.2f and %.2f)", path, zs, ze, usaf.z_min, usaf.z_max,
+              (usaf.z_min + usaf.z_max) / 2 - 24, (usaf.z_min + usaf.z_max) / 2 + 24);
     } else {
         CHECK(0, "focusd 2 did not start");
     }

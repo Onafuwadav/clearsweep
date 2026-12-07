@@ -758,8 +758,11 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
     o->status = fit_peak(&o->peak_z_um);
 }
 
-/* Flow C: stop-and-go. */
-static void run_stopgo(double centre, struct outcome *o)
+/* Flow C: stop-and-go. The stops depend only on the centre and focusd.stopgo_step_um; the
+ * requested range is not used to place them, but the sweep row records it, as
+ * docs/results-format.md defines z_start_um / z_end_um ("requested start/end of the range";
+ * docs/notes/decisions.md, "z_start_um / z_end_um are always the requested range"). */
+static void run_stopgo(double centre, double range, struct outcome *o)
 {
     double zs[STOPGO_IMAGES];
     if (sweep_stopgo_z(centre, set.stopgo_step_um, STOPGO_IMAGES, zs) != SWEEP_OK) {
@@ -767,8 +770,8 @@ static void run_stopgo(double centre, struct outcome *o)
         o->err = EINVAL;
         return;
     }
-    o->z_start_um = zs[0];
-    o->z_end_um = zs[STOPGO_IMAGES - 1];
+    o->z_start_um = centre - range / 2;
+    o->z_end_um = centre + range / 2;
 
     int rc = cam_clock(&o->clk);
     if (rc != EOK) {
@@ -892,7 +895,7 @@ static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_
     /* Do not start while a sweep abandoned earlier is still moving the stage. */
     wait_until(stage_free_at);
     if (q->method == CS_METHOD_STOPGO)
-        run_stopgo(q->z_centre_um, &o);
+        run_stopgo(q->z_centre_um, q->z_range_um, &o);
     else
         run_sweep(q->method, q->z_centre_um, q->z_range_um, &o);
 
