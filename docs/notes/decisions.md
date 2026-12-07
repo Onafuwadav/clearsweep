@@ -161,6 +161,20 @@ file; only the owner changes it.
   review)
 - **`z_start_um` / `z_end_um` are always the requested range**, for stop-and-go too, as
   `docs/results-format.md` defines them. (m12 review)
+- **`camd`'s `dispatch_failed` event is approved** as a row in `docs/results-format.md`: it is the
+  fault row the m11 review asked for when `dispatch_block` fails. (m13)
+- **`superd` has a third helper thread** that turns SIGTERM/SIGINT into a message to its loop; the
+  plan's wording is updated. Nothing is handled in a signal handler. (m13 review)
+- **Core files are off for `camd`.** A crash fault otherwise writes a 538 MB core file each time
+  (measurement 5 alone has 5 crash runs, more than the free disk can take over a night of runs)
+  and delays `superd` learning of the death by about 2 s, which would measure disk writing, not
+  recovery. The README states that core files are off for `camd`. (m13)
+- **Two error paths are correct on reading only:** `superd`'s timer on its ping thread's `open()`
+  and `camd`'s `dispatch_block` failure path. The README must not say they were tested. (m13
+  review)
+- **Any client can arm a FAULT on `/dev/cam0`.** With secpol dropped, this stays as a README limit
+  ("fault injection is not restricted to `csctl`; a real system would restrict it"). `superd`'s
+  `ping_wait_max` race is accepted: the value is logged only and used in no claim. (m13 review)
 
 ## Open
 - None.
