@@ -15,7 +15,7 @@
  *     cannot damage it, and a new camd simply maps it again.
  *   - Runs a frame clock with no thread: t0 is the moment camd started, T = 1 / camd.fps, and
  *     frame k is exposed at t_k = t0 + k x T (lib/frameclock).
- *   - Registers /dev/cam0 and answers three commands (include/clearsweep.h):
+ *   - Registers /dev/cam0 and answers four commands (include/clearsweep.h):
  *       GET_CLOCK       t0 and T.
  *       CAPTURE_LATEST  the newest frame k exposed when the request arrived. camd asks staged
  *                       for the TRUE z and tile at t_k (POS_AT on /dev/focus_sim), picks the
@@ -24,7 +24,17 @@
  *                       frame k's seeded jitter), the frame's age, this connection's missed
  *                       count and the slot. No z, and no out-of-stack flag: those go only into
  *                       camd's own log (CLAUDE.md, hard rule 4).
- *       PING            answered at once (superd's liveness check, task 13).
+ *       PING            answered at once (superd's liveness check).
+ *       FAULT           (task 13, from csctl) arms an injected fault: a crash (abort()), a hang
+ *                       before receiving the next message, or a hang while holding a request
+ *                       (docs/plan.md, "Fault injection for the demo"; include/clearsweep.h,
+ *                       "camd: fault injection"). It fires on focusd's after_captures-th
+ *                       capture on the armed tile, so it always lands mid-sweep. Just before
+ *                       the crash or the hang, camd writes its fault_start row to
+ *                       <log folder>/fault-log-camd-<t0 ns>.csv (stamp, row and closing line in
+ *                       one go) and closes the file, which hands the bytes to the file system,
+ *                       so the row survives the abort() (docs/results-format.md, "Format
+ *                       fault-log"). Without -o it prints the row instead.
  *   - Keeps each connection's previous frame number in that connection's own state (its OCB,
  *     below), so focusd's missed count is never reset by inspectd's requests.
  *   - One thread receives every message, at base priority 10 (SCHED_FIFO). The channel keeps
@@ -36,7 +46,13 @@
  *     between requests, as its last act, to a NEW file named by its start time:
  *     <log folder>/camd-frame-<t0 ns>.csv. If the array fills, the rows that did not fit are
  *     counted and <log folder>/fault-log-camd-<t0 ns>.csv gets one log_rows_dropped row. Files
- *     are created with O_EXCL, so an old camd's file is never reopened or overwritten.
+ *     are created with O_EXCL, so an old camd's file is never reopened or overwritten. (If a
+ *     hang already wrote the fault-log file and camd lived on, the file is rewritten whole,
+ *     every row so far, through a temporary file and rename().)
+ *   - If waiting for the next message (dispatch_block) fails with any error but an
+ *     interruption (EINTR), camd leaves its loop through the same log-writing path, adds a
+ *     dispatch_failed row (detail: the error's name) to its fault-log file, and exits 1, so no
+ *     log is lost without a trace (m11 review).
  *
  * Options:
  *   -c  the run's config file. camd reads the keys in src/camd/README.md and refuses any other
@@ -44,10 +60,11 @@
  *   -s  the frame store's shared-memory name; default CS_STORE_NAME ("/clearsweep-frames").
  *   -o  the folder for the log files; needs -r and -p.
  *   -r  run-info.txt, for the stamp (read at start, so a bad file stops camd at once).
- *   -p  the name of superd's shared-memory ping counter: the same ASSUMPTION as staged's until
- *       task 13 fixes it (the first 8 bytes are the count, a uint64_t).
+ *   -p  the name of superd's shared-memory counters (include/clearsweep.h, "superd": the first
+ *       8 bytes are the ping count, a uint64_t); camd maps only those 8 bytes, read-only.
  *
- * Exit code: 0 after a clean stop with every requested file written; 1 on any error.
+ * Exit code: 0 after a clean stop with every requested file written; 1 on any error. A crash
+ * fault ends camd with SIGABRT, from abort().
  *
  * QNX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html, and the
  * Resource Managers guide, com.qnx.doc.neutrino.resmgr), besides those staged also uses
@@ -65,6 +82,12 @@
  *       library's record for one open() of our path, handed to every handler for that file
  *       descriptor. Giving the library our own allocate and free functions makes each OCB a
  *       struct cam_ocb, with room for that connection's previous frame number.
+ *   abort()  a/abort.html: end the process at once with SIGABRT, as a real crash would; the
+ *       kernel then fails every client waiting on camd (focusd's request returns an error) and
+ *       superd, camd's parent, learns of the death.
+ *   clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, ...)  c/clock_nanosleep.html: the hang:
+ *       sleep until a CLOCK_MONOTONIC time, receiving nothing meanwhile. SIGKILL (from superd)
+ *       still ends the process during the sleep.
  */
 
 #include <errno.h>
@@ -231,6 +254,114 @@ static void log_add(const struct log_row *r)
     log_rows[log_n++] = *r;
 }
 
+/* ---- fault injection (task 13) ----------------------------------------------------------- */
+
+/* The armed fault, set by FAULT. Only one at a time; a new FAULT replaces it. */
+static struct {
+    int     armed;
+    int     kind;               /* CS_FAULT_ */
+    int     tile;               /* or CS_FAULT_ANY_TILE */
+    int64_t hang_ns;
+    int     after;              /* fire on this many'th matching focusd capture */
+    int     seen;               /* matching focusd captures so far */
+} fault;
+static int64_t hang_before_ns;  /* > 0: a hang_before is due once the current reply is sent */
+
+static const char *fault_name(int kind)
+{
+    switch (kind) {
+    case CS_FAULT_CRASH:        return "crash";
+    case CS_FAULT_HANG_BEFORE:  return "hang_before";
+    case CS_FAULT_HANG_HOLDING: return "hang_holding";
+    default:                    return NULL;
+    }
+}
+
+/* Rows of this camd's fault-log file, kept as text so the file can be written whole again. */
+#define FAULT_ROWS_MAX 8
+static char fault_rows[FAULT_ROWS_MAX][128];
+static int  fault_n;
+static int  fault_file_written;  /* the file exists: later writes replace it whole */
+static const char *outdir;
+
+static int write_fault_log(void);
+
+static void fault_row(const char *event, const char *detail, long long value, int has_value)
+{
+    if (fault_n == FAULT_ROWS_MAX)
+        return;   /* cannot happen: at most fault_start, log_rows_dropped, dispatch_failed */
+    char v[32] = "";
+    if (has_value)
+        snprintf(v, sizeof v, "%lld", value);
+    snprintf(fault_rows[fault_n++], sizeof fault_rows[0], "%lld,camd,%s,,%s,%s",
+             (long long)now_ns(), event, detail ? detail : "", v);
+}
+
+/* The fault fires: write the fault_start row to disk first (docs/results-format.md, "Format
+ * fault-log"), then crash or hang. Runs while camd holds focusd's capture. */
+static void sleep_until(int64_t t);
+
+/* The fault_start row, written to disk at once (or printed, without -o). */
+static void record_fault_start(int kind)
+{
+    const char *name = fault_name(kind);
+    fault_row("fault_start", name, 0, 0);
+    if (outdir) {
+        if (write_fault_log() != 0)
+            fprintf(stderr, "camd: the fault_start row could not be written\n");
+    } else {
+        printf("camd: fault_start row not written (no -o): %s\n", fault_rows[fault_n - 1]);
+    }
+    printf("camd: injected fault %s starts now%s\n", name,
+           kind == CS_FAULT_CRASH ? ": abort()" : "");
+    fflush(stdout);
+}
+
+static void fire_fault(void)
+{
+    fault.armed = 0;
+    switch (fault.kind) {
+    case CS_FAULT_CRASH:
+        record_fault_start(CS_FAULT_CRASH);
+        abort();                                 /* holding focusd's request */
+    case CS_FAULT_HANG_HOLDING:
+        record_fault_start(CS_FAULT_HANG_HOLDING);
+        sleep_until(now_ns() + fault.hang_ns);   /* holding focusd's request, unreplied */
+        printf("camd: hang_holding ended after %.3f s; carrying on\n", fault.hang_ns / 1e9);
+        fflush(stdout);
+        break;
+    case CS_FAULT_HANG_BEFORE:
+        hang_before_ns = fault.hang_ns;          /* the main loop starts it after this reply */
+        break;
+    }
+}
+
+/* FAULT: check and arm. */
+static int do_fault(const struct cs_fault_in *in)
+{
+    if (!fault_name(in->kind) || in->zero != 0 || in->after_captures < 1 ||
+        (in->tile < 0 && in->tile != CS_FAULT_ANY_TILE))
+        return EINVAL;
+    if (in->kind == CS_FAULT_CRASH ? in->hang_ns != 0
+                                   : !(in->hang_ns >= INT64_C(1000000) &&
+                                       in->hang_ns <= INT64_C(3600000000000)))
+        return EINVAL;
+    fault.armed = 1;
+    fault.kind = in->kind;
+    fault.tile = in->tile;
+    fault.hang_ns = in->hang_ns;
+    fault.after = in->after_captures;
+    fault.seen = 0;
+    char len[48] = "";
+    if (in->kind != CS_FAULT_CRASH)
+        snprintf(len, sizeof len, " for %.3f s", in->hang_ns / 1e9);
+    printf("camd: fault armed: %s%s, on focusd's capture %d on tile %d%s\n",
+           fault_name(in->kind), len, in->after_captures, in->tile,
+           in->tile == CS_FAULT_ANY_TILE ? " (any tile)" : "");
+    fflush(stdout);
+    return EOK;
+}
+
 /* ---- the commands ------------------------------------------------------------------------ */
 
 /* CAPTURE_LATEST. Returns EOK with *out filled, or an error number. */
@@ -266,6 +397,14 @@ static int do_capture(struct cam_ocb *ocb, const struct cs_capture_in *in,
     struct log_row r = { k, tk, m.o.true_z_um, store->frames[slot].z_um, m.o.tile,
                          (int8_t)in->client, (int8_t)out_of_stack, 0 };
     log_add(&r);
+
+    /* An armed fault fires on focusd's after-th capture on its tile (task 13). A crash never
+     * returns from fire_fault(); a hang_holding returns after the hang, and the reply below
+     * then goes out late. */
+    if (fault.armed && in->client == CS_CLIENT_FOCUSD &&
+        (fault.tile == CS_FAULT_ANY_TILE || fault.tile == m.o.tile) &&
+        ++fault.seen >= fault.after)
+        fire_fault();
 
     memset(out, 0, sizeof *out);
     out->frame_no = k;
@@ -315,6 +454,16 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb_
     }
     case CS_DCMD_PING:
         break;
+    case CS_DCMD_FAULT: {
+        struct cs_fault_in f;
+        if (have < sizeof f)
+            return EINVAL;
+        memcpy(&f, in, sizeof f);
+        int rc = do_fault(&f);
+        if (rc != EOK)
+            return rc;
+        break;
+    }
     default:
         return ENOTTY;
     }
@@ -389,9 +538,65 @@ static void write_frame_rows(FILE *f)
     }
 }
 
-static void write_dropped_row(FILE *f)
+static void write_fault_rows(FILE *f)
 {
-    fprintf(f, "%lld,camd,log_rows_dropped,,,%ld\n", (long long)now_ns(), log_dropped);
+    for (int i = 0; i < fault_n; i++)
+        fprintf(f, "%s\n", fault_rows[i]);
+}
+
+/* Write <log folder>/fault-log-camd-<t0 ns>.csv with every fault row so far. The first time
+ * the file is created (O_EXCL: a new name for each camd); later, it is replaced whole through
+ * a temporary file and rename(), so it is never seen half-written. */
+static int write_fault_log(void)
+{
+    char name[96];
+    snprintf(name, sizeof name, "fault-log-camd-%lld.csv", (long long)t0_ns);
+    if (!fault_file_written) {
+        if (write_csv(outdir, name, STAMP_FAULT_LOG, write_fault_rows) != 0)
+            return -1;
+        fault_file_written = 1;
+        return 0;
+    }
+    char tmp[112], from[1100], to[1100];
+    snprintf(tmp, sizeof tmp, "%s.tmp", name);
+    snprintf(from, sizeof from, "%s/%s", outdir, tmp);
+    snprintf(to, sizeof to, "%s/%s", outdir, name);
+    remove(from);
+    if (write_csv(outdir, tmp, STAMP_FAULT_LOG, write_fault_rows) != 0)
+        return -1;
+    if (rename(from, to) != 0) {
+        remove(from);
+        return fail_msg("rename %s to %s: %s", from, to, strerror(errno));
+    }
+    return 0;
+}
+
+/* The name of an error number, for the dispatch_failed row (the format wants a name, for
+ * example EFAULT; QNX has no function that gives it). */
+static const char *errno_name(int e)
+{
+    static char other[24];
+    switch (e) {
+    case EFAULT: return "EFAULT";
+    case EINVAL: return "EINVAL";
+    case ENOMEM: return "ENOMEM";
+    case ESRCH:  return "ESRCH";
+    case EBADF:  return "EBADF";
+    case ENOSYS: return "ENOSYS";
+    case EPERM:  return "EPERM";
+    case EAGAIN: return "EAGAIN";
+    case EIO:    return "EIO";
+    default:
+        snprintf(other, sizeof other, "errno_%d", e);
+        return other;
+    }
+}
+
+static void sleep_until(int64_t t)
+{
+    struct timespec ts = { .tv_sec = t / 1000000000, .tv_nsec = t % 1000000000 };
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR)
+        ;
 }
 
 /* ---- start-up ---------------------------------------------------------------------------- */
@@ -450,8 +655,7 @@ int main(int argc, char **argv)
 {
     t0_ns = now_ns();   /* camd's start: frame 0 is exposed now, and the log files' name */
 
-    const char *conf = NULL, *store_name = CS_STORE_NAME, *outdir = NULL, *runinfo = NULL,
-               *pingshm = NULL;
+    const char *conf = NULL, *store_name = CS_STORE_NAME, *runinfo = NULL, *pingshm = NULL;
     int opt;
     while ((opt = getopt(argc, argv, "c:s:o:r:p:")) != -1) {
         switch (opt) {
@@ -554,29 +758,43 @@ int main(int argc, char **argv)
            store->height, store->tile_count, LOG_ROWS, outdir ? outdir : "not written (no -o)");
     fflush(stdout);
 
+    int dispatch_err = 0;
     while (!stop_requested) {
         dispatch_context_t *got = dispatch_block(ctp);
         if (!got) {
             if (errno == EINTR)
                 continue;
-            return fail_msg("dispatch_block: %s", strerror(errno)), 1;
+            /* Leave through the log-writing path below, then exit 1 (m11 review). */
+            dispatch_err = errno;
+            fail_msg("dispatch_block: %s; writing the log and stopping", strerror(errno));
+            break;
         }
         ctp = got;
         dispatch_handler(ctp);
+        if (hang_before_ns > 0) {
+            /* hang_before: the trigger capture has been answered; now receive nothing. */
+            int64_t ns = hang_before_ns;
+            hang_before_ns = 0;
+            record_fault_start(CS_FAULT_HANG_BEFORE);
+            sleep_until(now_ns() + ns);
+            printf("camd: hang_before ended after %.3f s; carrying on\n", ns / 1e9);
+            fflush(stdout);
+        }
     }
 
-    /* Stopped, between requests: write the log. */
-    int rc = 0;
+    /* Stopped, between requests (or after dispatch_block failed): write the log. */
+    int rc = dispatch_err ? 1 : 0;
     char name[96];
+    if (dispatch_err)
+        fault_row("dispatch_failed", errno_name(dispatch_err), 0, 0);
     if (outdir) {
         snprintf(name, sizeof name, "camd-frame-%lld.csv", (long long)t0_ns);
         if (write_csv(outdir, name, STAMP_CAMD_FRAME, write_frame_rows) != 0)
             rc = 1;
-        if (log_dropped > 0) {
-            snprintf(name, sizeof name, "fault-log-camd-%lld.csv", (long long)t0_ns);
-            if (write_csv(outdir, name, STAMP_FAULT_LOG, write_dropped_row) != 0)
-                rc = 1;
-        }
+        if (log_dropped > 0)
+            fault_row("log_rows_dropped", NULL, log_dropped, 1);
+        if ((log_dropped > 0 || dispatch_err) && write_fault_log() != 0)
+            rc = 1;
         printf("camd: stopped; %ld frames handed out, %ld refused; %ld log rows written to "
                "%s/camd-frame-%lld.csv, %ld dropped%s\n", n_frames, n_errors, log_n, outdir,
                (long long)t0_ns, log_dropped, rc ? "; WRITING FAILED" : "");
