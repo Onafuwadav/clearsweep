@@ -20,6 +20,7 @@
 # qnx/deploy-frames.sh (which copies nothing if the guest already holds that folder).
 # Exit code 0 only if every scan ran and every check passed.
 #
+# The scans share one frame store, /cs-scan-test-frames, removed at the end.
 # Holds the guest lock for the whole run.
 set -euo pipefail
 . "$(dirname "$0")/../qnx/common.sh"
@@ -66,6 +67,10 @@ for s in $SCANS; do
         failed=$((failed + 1))
     fi
 done
+
+# The four scans shared one frame store; remove it, so it does not keep about 500 MB of the
+# guest's memory (/dev/shmem is RAM).
+"$QNX_SCRIPT_DIR/guest.sh" "rm -f /dev/shmem/cs-scan-test-frames" >/dev/null
 
 rm -rf "$out"
 mkdir -p "$out"
