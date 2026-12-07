@@ -59,6 +59,15 @@
 #                       statuses from FOCUSD_TIME_RESULTS (default results/focusd-time)
 #   make focusd-time-rerun    the run again into build/focusd-time/ (never results/), then
 #                       make check-results and the summary on that copy, for the Reviewer
+#
+# Scan, supervisor and faults (task 13; guest running, after make qnx and make run-info):
+#   make scan-test      run tools/scan_test.sh: four 20-tile blood scans in the guest (a crash,
+#                       a hang before receive and a hang holding a request, each at scan
+#                       position 10; and scand killed mid-scan and started again), run folders
+#                       into build/scan-test/ (never results/), then tools/check_results.py and
+#                       tools/scan_test_check.py on them: 0 lost tiles, 1 fault repeat per
+#                       fault, the fault/camera-back/resume times, the resume position. About
+#                       ten minutes; copies FRAMES into the guest first if not already there
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -80,6 +89,7 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 .PHONY: qnx qnx-test image guest-start guest-stop guest run-info deploy-frames
 .PHONY: bench bench-checks bench-summary bench-rerun
 .PHONY: focusd-time focusd-time-summary focusd-time-rerun
+.PHONY: scan-test
 
 all: $(LIB_OBJ) $(TEST_BIN) $(BUILD)/libfocus.so
 
@@ -322,6 +332,11 @@ focusd-time-rerun:
 	tools/focusd_time.sh $(BUILD)/focusd-time $(FRAMES)
 	python3 tools/check_results.py $(BUILD)/focusd-time
 	python3 tools/focusd_time_summary.py $(BUILD)/focusd-time
+
+# ---- scan, supervisor and faults (task 13) ----------------------------------------------------
+# A check of the scan, not a measurement: build/ only. tools/scan_test.sh runs both checkers.
+scan-test:
+	tools/scan_test.sh $(BUILD)/scan-test $(FRAMES)
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
