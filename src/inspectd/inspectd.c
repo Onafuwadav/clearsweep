@@ -105,7 +105,7 @@
  * LOG_MAX_MINUTES, the longest time limit tools/run_matrix gives a config
  * (tools/test_run_matrix.py checks that the three agree): 120 x 60 x minutes rows of 16 bytes.
  */
-#define INSPECTD_LOG_MAX_MINUTES 30
+#define INSPECTD_LOG_MAX_MINUTES 32
 #define BURST_ROWS (120 * 60 * INSPECTD_LOG_MAX_MINUTES)
 
 /* ---- settings ---------------------------------------------------------------------------- */

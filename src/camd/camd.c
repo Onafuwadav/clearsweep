@@ -131,11 +131,12 @@
 
 /*
  * Log size (docs/results-format.md, "Memory bound per config"): at most 3 rows per frame
- * period (1 for focusd, 2 for inspectd), 90 rows a second at 30 fps. ASSUMPTION until task 14
- * sets run_matrix's time limit per config: a config runs at most 30 minutes, so 162,000 rows
- * of 40 bytes, 6.5 MB, allocated once at start.
+ * period (1 for focusd, 2 for inspectd), 90 rows a second at 30 fps. LOG_MAX_MINUTES is the
+ * longest time limit tools/run_matrix gives a config (its LIMIT_MIN_m3, 32 minutes; task 14,
+ * decisions.md m11 review), so no config can outgrow the log: 172,800 rows of 40 bytes,
+ * 6.9 MB, allocated once at start. tools/test_run_matrix.py checks the two agree.
  */
-#define LOG_MAX_MINUTES 30
+#define LOG_MAX_MINUTES 32
 #define LOG_ROWS        (90 * 60 * LOG_MAX_MINUTES)
 
 #define OCB_MAX 32              /* open connections at once (focusd, inspectd, superd, ...) */

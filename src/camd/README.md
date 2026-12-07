@@ -28,10 +28,10 @@ for the timestamp jitter.
 | `camd.inheritance` | on | on, off | off creates `camd`'s channel with `_NTO_CHF_FIXED_PRIORITY`, so `camd` stays at its own priority 10 whoever it serves; on keeps QNX's priority inheritance | plan, Flow D; measurement 3 |
 | `camd.pin_core0` | on | on, off | on pins `camd`'s receiving thread to core 0 at start-up (`ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET)`), the core `focusd` and `inspectd` are pinned to | plan, "`focusd`, `camd` and `inspectd` share one core" |
 
-Not keys: base priority 10 (plan), t0 (the moment `camd` started), the log's size (162,000
-rows: 3 rows per frame period at 30 fps for 30 minutes; ASSUMPTION until task 14 sets the time
-limit per config), at most 32 connections open at once. Turning priority inheritance off for
-measurement 3 is task 14.
+Not keys: base priority 10 (plan), t0 (the moment `camd` started), the log's size (172,800
+rows: 3 rows per frame period at 30 fps for `LOG_MAX_MINUTES` = 32 minutes, the longest time
+limit `tools/run_matrix` gives a config; `tools/test_run_matrix.py` checks they agree), at most
+32 connections open at once.
 
 Because the jitter depends only on (seed, frame number), two clients asking for the same frame
 get the same timestamp, and a run can be repeated exactly.

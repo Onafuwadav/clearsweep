@@ -92,9 +92,14 @@ launch() {
     fi
     guest_lock
     require_guest_up
-    guest_ssh "cd '$GDIR' && mkdir -p 'out/$batch' && nohup sh run_matrix$opts -b bin \
+    # The ( ... & ) puts only run_matrix in the background, with every output redirected, and
+    # the subshell itself exits at once; so nothing keeps SSH's connection open and this
+    # returns. (With "a && b && nohup c &" the shell backgrounds the whole && list, whose output
+    # is SSH's: SSH then stayed connected for the whole run, and the watchdog, waiting for this
+    # command, could not watch. Found in the dry run.) timeout: SSH gets at most 60 s.
+    guest_ssh_within 60 "cd '$GDIR' && mkdir -p 'out/$batch' && ( nohup sh run_matrix$opts -b bin \
 -f '$GUEST_WORK_DIR/frames' -l '$GUEST_WORK_DIR/stacks.conf' -k config-keys.txt \
--r run-info.txt -o 'out/$batch' $list >> 'out/$batch/console.out' 2>&1 < /dev/null &"
+-r run-info.txt -o 'out/$batch' $list >> 'out/$batch/console.out' 2>&1 < /dev/null & )"
     echo "tools/matrix.sh: started run_matrix for batch $batch in the guest ($GDIR/out/$batch)"
 }
 

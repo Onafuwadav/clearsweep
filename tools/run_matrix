@@ -50,14 +50,17 @@
 #   A config that runs past its time limit (below) is killed (SIGKILL to scand or af_client,
 #   then SIGTERM, and SIGKILL after 20 s, to the rest) and logged as failed; the next starts.
 #
-# Time limit per config, by measurement: about 3 times the config's expected length, worked out
-# from the dry run's per-sweep times (agents/handoff/14.md). The longest is camd's
+# Time limit per config, by measurement, in minutes: 3 times the longest expected length of
+# that measurement's configs, rounded up, as tools/matrix_summary.py worked it out from the dry
+# run (make matrix-dry, task 14: startup and stop + N x (one sweep + the XY move)). The m4
+# figure is generous: its one dry-run sweep included the first move from z -81 um up to zea/8,
+# which later sweeps do not repeat. The longest is camd's
 # LOG_MAX_MINUTES and inspectd's INSPECTD_LOG_MAX_MINUTES, so no config can outgrow their
 # in-memory logs; tools/test_run_matrix.py checks that they agree.
-LIMIT_MIN_m2=10
-LIMIT_MIN_m3=30
-LIMIT_MIN_m4=15
-LIMIT_MIN_m5=10
+LIMIT_MIN_m2=8
+LIMIT_MIN_m3=32
+LIMIT_MIN_m4=31
+LIMIT_MIN_m5=7
 M4_SWEEPS=10            # plan, measurement 4: 3 repeats x 10 sweeps
 STORE=/cs-matrix-frames
 PINGS=/cs-matrix-pings

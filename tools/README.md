@@ -39,3 +39,25 @@ data from `test_analyse.py`, into its own folder `build/analysis-test/out/`.
   picks file committed, and only if every check passed.
 - `make m6-check FRAMES=<dir>`: reruns into `build/m6/` and compares with `results/`, leaving out
   the `git_commit` line and the lines marked `[host timing, not QNX]`.
+
+## The run matrix (task 14): make_configs.py, config_keys.py, run_matrix, matrix.sh, matrix_summary.py
+
+- `make configs`: `make_configs.py` writes `configs/`, one file per run of measurements 2 to 5
+  (105: m2 18, m3 27, m4 45, m5 15). Each file starts `# mN: <condition>, repeat R` and writes
+  out every condition key and the decided values (`docs/notes/decisions.md`); why each value
+  is what it is, and the seeds, are at the top of `make_configs.py`. `test_run_matrix.py`
+  checks the committed `configs/` is exactly what the tool writes.
+- `config_keys.py`: every key the programs know, read from the `config_get_*()` calls in
+  `src/*/*.c` (a key that is not a plain string literal is an error). `make_configs.py` and
+  `run_matrix` check every key of every config against it.
+- `run_matrix` (a `sh` script that runs in the guest): runs configs one by one; restarts every
+  process for each; runs the scan (m2, m3, m5; `csctl fault` first for m5) or 10 `af_client`
+  sweeps on zea/8 (m4); prints a line on the serial console after each sweep; kills a config
+  that passes its time limit; moves a config's folder to `runs/` only if every step passed;
+  skips configs that are already in `runs/`. Its own comment has the details.
+- `matrix.sh` (host): `deploy`, `launch`, `run` (deploy, then `qnx/watchdog.sh`), `collect`
+  (into a host folder, never `results/`; then `check_results.py` and `matrix_summary.py`),
+  `status`. `make matrix BATCH=<name> [SWEEPS=1] [CONFIGS=...]`, `make matrix-dry`,
+  `make matrix-collect BATCH=<name>`; output in `build/matrix/<name>/`.
+- `matrix_summary.py`: the time each finished config took, and from a dry run each config's
+  estimated full length and the time limit (3 × the longest estimate) per measurement.
