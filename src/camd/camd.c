@@ -85,6 +85,8 @@
  *   abort()  a/abort.html: end the process at once with SIGABRT, as a real crash would; the
  *       kernel then fails every client waiting on camd (focusd's request returns an error) and
  *       superd, camd's parent, learns of the death.
+ *   setrlimit(RLIMIT_CORE, {0, 0})  s/setrlimit.html: a core-file size limit of 0, so the
+ *       system's dumper writes no core file when the crash fault calls abort().
  *   clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, ...)  c/clock_nanosleep.html: the hang:
  *       sleep until a CLOCK_MONOTONIC time, receiving nothing meanwhile. SIGKILL (from superd)
  *       still ends the process during the sleep.
@@ -104,6 +106,7 @@
 #include <sys/iofunc.h>
 #include <sys/mman.h>
 #include <sys/neutrino.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -699,6 +702,14 @@ int main(int argc, char **argv)
     sigaddset(&stop_sigs, SIGINT);
     if (pthread_sigmask(SIG_BLOCK, &stop_sigs, NULL) != 0)
         return fail_msg("pthread_sigmask failed"), 1;
+
+    /* No core file when a crash fault calls abort(): the guest's dumper would otherwise write
+     * camd's whole memory, the 530 MB frame store included, to /data, which took about 2 s in
+     * the guest before camd's death was even reported (task 13). RLIMIT_CORE = 0 tells it to
+     * write nothing; the crash itself (SIGABRT) is unchanged. */
+    struct rlimit no_core = { 0, 0 };
+    if (setrlimit(RLIMIT_CORE, &no_core) == -1)
+        return fail_msg("setrlimit(RLIMIT_CORE, 0): %s", strerror(errno)), 1;
 
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
