@@ -48,6 +48,17 @@
 #                       BENCH_RESULTS (default results/bench)
 #   make bench-rerun    both runs again into build/bench/ (never results/), then
 #                       make check-results and the summary on that copy, for the Reviewer
+#
+# focusd's time per tile (task 12; guest running, after make qnx and make run-info from a clean
+# commit):
+#   make focusd-time    run tools/focusd_time.sh: the four methods on blood tiles 0 to 9 in the
+#                       guest, focusd's stamped CSVs into results/focusd-time/ (nothing written
+#                       there if the run or the check fails); copies FRAMES into the guest first
+#                       if it is not already there
+#   make focusd-time-summary  print each method's time per tile (median, p95, max) and
+#                       statuses from FOCUSD_TIME_RESULTS (default results/focusd-time)
+#   make focusd-time-rerun    the run again into build/focusd-time/ (never results/), then
+#                       make check-results and the summary on that copy, for the Reviewer
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -68,6 +79,7 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 .PHONY: all test clean check-results neighbour-check m1 m1-check analysis analysis-test
 .PHONY: qnx qnx-test image guest-start guest-stop guest run-info deploy-frames
 .PHONY: bench bench-checks bench-summary bench-rerun
+.PHONY: focusd-time focusd-time-summary focusd-time-rerun
 
 all: $(LIB_OBJ) $(TEST_BIN) $(BUILD)/libfocus.so
 
@@ -295,6 +307,21 @@ bench-rerun:
 	bench/checks/run.sh $(BUILD)/bench
 	python3 tools/check_results.py $(BUILD)/bench
 	python3 tools/bench_summary.py $(BUILD)/bench
+
+# ---- focusd's time per tile (task 12) -------------------------------------------------------
+FOCUSD_TIME_RESULTS ?= results/focusd-time
+
+focusd-time:
+	tools/focusd_time.sh results/focusd-time $(FRAMES)
+
+focusd-time-summary:
+	python3 tools/focusd_time_summary.py $(FOCUSD_TIME_RESULTS)
+
+# Timing, so a rerun is checked, not compared with the committed files.
+focusd-time-rerun:
+	tools/focusd_time.sh $(BUILD)/focusd-time $(FRAMES)
+	python3 tools/check_results.py $(BUILD)/focusd-time
+	python3 tools/focusd_time_summary.py $(BUILD)/focusd-time
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
