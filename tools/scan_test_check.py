@@ -7,9 +7,12 @@ The folder holds one subfolder per scan, as tools/scan_test.sh copies them from 
                                         position 10 (csctl fault, from the scan's config);
   resume/                               a 20-tile blood scan, no fault, with scand killed
                                         mid-scan (SIGKILL) and started again.
-  drift_on/, drift_off/                 a 20-tile blood scan, no fault, at staged.drift_um_s
-                                        0.01, one seed for both, scand.drift_tracking on and
-                                        off (task 24).
+  drift_meas_on/, drift_meas_off/       a 20-tile blood scan, no fault, at the measurement
+                                        drift (staged.drift_um_s not set: staged's default
+                                        0.001), one seed for both, scand.drift_tracking on and
+                                        off (task 24);
+  drift_stress_on/, drift_stress_off/   the same at staged.drift_um_s 0.01: a labelled stress
+                                        test.
 Each has log/ (every process's CSVs), the programs' output, and for resume/ the progress
 file's next_pos at the kill (killed-next-pos.txt) and the output of one more scand run on the
 finished scan (scand-again.out).
@@ -26,25 +29,29 @@ Checks (agents/tasks/13-scand-superd.md, "Done when"):
     position the progress file named when scand was killed, and that is the first position
     with no done or flagged row before it; scand run once more says the scan is complete.
   drift scans (agents/tasks/24-drift-tolerance.md; docs/notes/decisions.md, "Drift tracking
-    (m24)" and "Out-of-stack tolerance (m24)"):
-    - both configs: staged.drift_um_s 0.01, the same seed, csctl.fault none, tracking on / off;
-      0 lost tiles and no fault repeat;
+    (m24)", "Drift tracking subtracts the scan's baseline", "The measurement drift is staged's
+    default", "Out-of-stack tolerance (m24)"):
+    - each pair: staged.drift_um_s absent (measurement pair) or 0.01 (stress pair), the same
+      seed in both, csctl.fault none, tracking on / off; 0 lost tiles and no fault repeat;
     - every scand-tile row's centre_offset_um is the offset rule replayed on the rows before it
-      (the rule of lib/scan's scan_next_offset(), written again below), with the stack middles
-      and half-ranges from the frames' index.txt; with tracking off, every offset is 0; every
-      offset_reset row in scand's fault log is at a position where the replay resets;
-    - the later sweep centres move with the drift: over the last LAST_N tiles of the tracking-on
-      scan, the mean offset cancels at least half of the mean drift staged measured there
-      (|mean offset + mean drift| < |mean drift| / 2). The drift at a tile is staged-move's
-      true_z_end_um - z_target_um of the sweep's final approach (an upward move, after which
-      true z is commanded z plus the drift). A mean drift under 0.25 um there fails, as too
-      small to show anything;
-    - fewer scored frames out of stack (tools/analyse.py's rule: true z more than half a plane
-      spacing beyond the first or last plane) with tracking on than off.
-    Printed for both: the sweep centres (stack middle + offset) of the first and last tiles,
-    the drift there, and the numbers of out-of-stack frames and of sweeps with one. If more
-    than a quarter of the tracking-on sweeps have an out-of-stack frame, a line says so: that
-    is the owner's decision (task 24, "the owner decides"), not a failed check.
+      (the rule of lib/scan's scan_next_offset(), written again below: the last OK tile's
+      peak - stack middle, minus the baseline set by the first OK tile since a reset), with the
+      stack middles and half-ranges from the frames' index.txt; with tracking off, every offset
+      is 0; the offset_reset rows in scand's fault log are exactly where the replay resets;
+    - stress pair only (the measurement drift is too small to show either):
+      - the later sweep centres move with the drift: over the last LAST_N tiles of the
+        tracking-on scan, the mean offset cancels at least half of the drift since the baseline
+        tile (|mean offset + d| < |d| / 2, d = the mean drift there minus the drift at the
+        first OK tile). The drift at a tile is staged-move's true_z_end_um - z_target_um of the
+        sweep's final approach (an upward move, after which true z is commanded z plus the
+        drift). |d| under 0.25 um fails, as too small to show anything;
+      - fewer scored frames out of stack (tools/analyse.py's rule: true z more than half a plane
+        spacing beyond the first or last plane) with tracking on than off.
+    Printed for all four, and as a table at the end: the numbers of out-of-stack frames and of
+    sweeps with one, and the sweep centres (stack middle + offset) of the first and last tiles.
+    For the measurement pair a line says whether tracking on gave more sweeps with an
+    out-of-stack frame than off (decisions.md, "Tracking stays on unless ..."): reported, not a
+    check.
 
 Prints, for each fault, the three times as milliseconds after the fault. These are a check's
 output, not a measurement: nothing here is written under results/.
@@ -61,12 +68,13 @@ import analyse  # noqa: E402  (tools/ is not a package; for the frames index and
 
 FAULTS = ("crash", "hang_before", "hang_holding")
 KILL_AT_LEAST = 6   # tools/qnx/scan-test-one.sh kills scand once next_pos is 6 or more
-DRIFT_SCANS = ("drift_on", "drift_off")
-DRIFT_UM_S = "0.01"     # task 24: the drift the scan test runs at
+# The drift pairs: (label, staged.drift_um_s in the config (None: not set, staged's default),
+# tracking-on folder, tracking-off folder).
+DRIFT_PAIRS = (("measurement drift 0.001 um/s", None, "drift_meas_on", "drift_meas_off"),
+               ("stress drift 0.01 um/s", "0.01", "drift_stress_on", "drift_stress_off"))
 LAST_N = 5              # tiles at the end of the scan whose centres are compared with the drift
-MIN_DRIFT_UM = 0.25     # smaller mean drift there cannot show tracking (half a blood plane)
+MIN_DRIFT_UM = 0.25     # smaller drift there cannot show tracking (half a blood plane)
 OFFSET_TOL_UM = 2e-6    # scand writes offsets and peaks with 6 decimals
-QUARTER = 0.25          # task 24, "the owner decides": more than this share of sweeps is reported
 
 
 def read_rows(path):
@@ -187,42 +195,57 @@ def check_resume_scan(c, folder):
 
 # ---- drift scans (task 24) -------------------------------------------------------------------
 
-def next_offset(prev, last_status, last_peak, last_mid, half):
-    """lib/scan's scan_next_offset(), written again for the replay: (offset, reset_for_size).
-    last_status: 'none' (start or resume), 'same' (fault repeat or EDGE retry), or the previous
-    tile's last scand-tile status ('ok', 'edge', 'low_signal', 'camera_fault', 'call_failed')."""
-    if last_status == "same":
-        return prev, False
-    if last_status == "ok":
-        v = last_peak - last_mid
-        if abs(v) > half:
-            return 0.0, True
-        return v, False
-    return 0.0, False
+class Track:
+    """lib/scan's scan_next_offset() and struct scan_track, written again for the replay."""
+
+    def __init__(self):
+        self.have_base, self.base, self.offset = False, 0.0, 0.0
+
+    def next(self, last_status, last_peak=0.0, last_mid=0.0, half=0.0):
+        """Update for the next call; returns True if the size cap reset it (offset_reset).
+        last_status: 'none' (start or resume), 'same' (fault repeat or EDGE retry), or the
+        previous tile's last scand-tile status ('ok', 'edge', 'low_signal', 'camera_fault',
+        'call_failed')."""
+        if last_status == "same":
+            return False
+        if last_status == "ok" and last_peak == last_peak:     # not NaN
+            e = last_peak - last_mid
+            if not self.have_base:
+                self.have_base, self.base, self.offset = True, e, 0.0
+                return False
+            v = e - self.base
+            if abs(v) > half:
+                self.have_base, self.offset = False, 0.0
+                return True
+            self.offset = v
+            return False
+        self.have_base, self.offset = False, 0.0
+        return False
+
+
+def mid_half(refs, tile):
+    lo, hi = refs.planes[tile][0]["z_um"], refs.planes[tile][-1]["z_um"]
+    return (lo + hi) / 2, (hi - lo) / 2
 
 
 def replay_offsets(rows, refs, tracking):
     """The offset each scand-tile row should carry, and the positions where the size cap resets
     it, by the rule, from the rows in order."""
     want, resets = [], set()
-    prev_off, prev_row = 0.0, None
+    tr, prev_row = Track(), None
     for r in rows:
-        tile = int(r["tile"])
-        lo, hi = refs.planes[tile][0]["z_um"], refs.planes[tile][-1]["z_um"]
-        half = (hi - lo) / 2
+        mid, half = mid_half(refs, int(r["tile"]))
         if not tracking or prev_row is None or r["reason"] == "resume":
-            off, reset = 0.0, False
+            tr.next("none")
         elif r["reason"] in ("fault_repeat", "edge_retry"):
-            off, reset = next_offset(prev_off, "same", 0, 0, half)
+            tr.next("same")
         else:
-            pt = int(prev_row["tile"])
-            pmid = (refs.planes[pt][0]["z_um"] + refs.planes[pt][-1]["z_um"]) / 2
+            pmid, _ = mid_half(refs, int(prev_row["tile"]))
             peak = float(prev_row["peak_z_um"]) if prev_row["peak_z_um"] else float("nan")
-            off, reset = next_offset(prev_off, prev_row["status"], peak, pmid, half)
-            if reset:
+            if tr.next(prev_row["status"], peak, pmid, half):
                 resets.add(int(r["scan_pos"]))
-        want.append(off)
-        prev_off, prev_row = off, r
+        want.append(tr.offset)
+        prev_row = r
     return want, resets
 
 
@@ -233,13 +256,13 @@ def read_all(log, pattern):
     return rows
 
 
-def drift_scan(c, folder, refs, tracking):
-    """Checks one drift scan; returns its numbers for the comparison, or None."""
+def drift_scan(c, folder, refs, tracking, drift_um_s):
+    """Checks one drift scan; returns its numbers for the comparison."""
     log = os.path.join(folder, "log")
     rows, config = read_rows(os.path.join(log, "scand-tile.csv"))
     tiles = int(config.get("scand.tiles", "0"))
     want_track = "on" if tracking else "off"
-    c.check(config.get("staged.drift_um_s") == DRIFT_UM_S and
+    c.check(config.get("staged.drift_um_s") == drift_um_s and
             config.get("scand.drift_tracking") == want_track and
             config.get("csctl.fault") == "none" and tiles > 0,
             f"config: staged.drift_um_s {config.get('staged.drift_um_s')}, "
@@ -295,7 +318,8 @@ def drift_scan(c, folder, refs, tracking):
                         raise ValueError(f"camd frame {f['frame_no']} is beyond the tolerance "
                                          "but not flagged by camd")
                     oos += 1
-        per_tile.append({"pos": int(r["scan_pos"]), "tile": tile, "offset": off,
+        per_tile.append({"pos": int(r["scan_pos"]), "tile": tile, "status": r["status"],
+                         "offset": off,
                          "centre": mid + off, "drift": drift, "oos": oos})
     n_frames = sum(t["oos"] for t in per_tile)
     n_sweeps = sum(1 for t in per_tile if t["oos"] > 0)
@@ -315,38 +339,62 @@ def drift_scan(c, folder, refs, tracking):
             (config.get("run.base_seed"), config.get("run.repeat"))}
 
 
-def check_drift(c, top, frames_dir):
-    refs = analyse.References(frames_dir, "")   # the index only; no reference focus needed
+def check_pair(c, top, refs, label, drift_um_s, on_name, off_name):
+    """One pair of drift scans, tracking on and off. Returns {name: numbers} of those read."""
     got = {}
-    for name in DRIFT_SCANS:
-        print(f"== {name}")
+    for name, tracking in ((on_name, True), (off_name, False)):
+        print(f"== {name} ({label})")
         try:
-            got[name] = drift_scan(c, os.path.join(top, name), refs, name == "drift_on")
+            got[name] = drift_scan(c, os.path.join(top, name), refs, tracking, drift_um_s)
         except (OSError, KeyError, ValueError, IndexError, StopIteration,
                 analyse.AnalysisError) as e:
             c.check(False, f"cannot read the {name} scan: {e}")
     if len(got) != 2:
-        return
-    on, off = got["drift_on"], got["drift_off"]
-    print("== drift tracking on against off")
+        return got
+    on, off = got[on_name], got[off_name]
+    print(f"== {label}: tracking on against off")
     c.check(on["seed"] == off["seed"], f"same seed in both scans: {on['seed']} and {off['seed']}")
+    if drift_um_s is None:
+        more = on["sweeps"] > off["sweeps"]
+        print(f"        {label}: sweeps with an out-of-stack frame: tracking on {on['sweeps']}, "
+              f"off {off['sweeps']}; tracking on gives "
+              f"{'MORE' if more else 'not more'} (decisions.md: scand.drift_tracking's default "
+              f"is {'off' if more else 'on'} by this)")
+        return got
+    # Stress pair: the drift is large enough to show tracking.
+    oks = [t for t in on["tiles"] if t["status"] == "ok" and t["drift"] is not None]
     last = [t for t in on["tiles"][-LAST_N:] if t["drift"] is not None]
-    if c.check(len(last) > 0, f"tracking on: an OK final approach among the last {LAST_N} tiles "
-                              f"({len(last)})"):
-        d = sum(t["drift"] for t in last) / len(last)
+    if c.check(len(last) > 0 and len(oks) > 0,
+               f"tracking on: an OK final approach among the last {LAST_N} tiles ({len(last)}) "
+               "and a first OK tile"):
+        d = sum(t["drift"] for t in last) / len(last) - oks[0]["drift"]
         o = sum(t["offset"] for t in last) / len(last)
         c.check(abs(d) >= MIN_DRIFT_UM and abs(o + d) < abs(d) / 2,
                 f"later sweep centres move with the drift: over the last {len(last)} tiles, "
-                f"mean drift {d:+.3f} um, mean offset {o:+.3f} um, left after the offset "
-                f"{o + d:+.3f} um (must be under half the drift, and the drift at least "
-                f"{MIN_DRIFT_UM} um)")
+                f"drift since the first OK tile {d:+.3f} um, mean offset {o:+.3f} um, left "
+                f"after the offset {o + d:+.3f} um (must be under half the drift, and the drift "
+                f"at least {MIN_DRIFT_UM} um)")
     c.check(on["frames"] < off["frames"],
             f"fewer out-of-stack frames with tracking on ({on['frames']}; {on['sweeps']} sweeps) "
             f"than off ({off['frames']}; {off['sweeps']} sweeps)")
-    n = len(on["tiles"])
-    if n and on["sweeps"] > QUARTER * n:
-        print(f"        FOR DAVID (task 24, \"the owner decides\"): with tracking on, {on['sweeps']} "
-              f"of {n} sweeps have an out-of-stack frame, more than a quarter")
+    return got
+
+
+def check_drift(c, top, frames_dir):
+    refs = analyse.References(frames_dir, "")   # the index only; no reference focus needed
+    table = []
+    for label, drift_um_s, on_name, off_name in DRIFT_PAIRS:
+        got = check_pair(c, top, refs, label, drift_um_s, on_name, off_name)
+        for name, tracking in ((on_name, "on"), (off_name, "off")):
+            if name in got:
+                table.append((label, tracking, got[name]))
+    print("== drift scans: summary")
+    print(f"        {'drift':<30} {'tracking':<8} {'oos frames':>10} {'oos sweeps':>10} "
+          f"{'first centre um':>16} {'last centre um':>15}")
+    for label, tracking, g in table:
+        print(f"        {label:<30} {tracking:<8} {g['frames']:>10} "
+              f"{g['sweeps']:>5} of {len(g['tiles']):<2} {g['tiles'][0]['centre']:>16.3f} "
+              f"{g['tiles'][-1]['centre']:>15.3f}")
 
 
 def main(argv):

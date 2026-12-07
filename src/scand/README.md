@@ -33,12 +33,14 @@ Any other `scand.*` key, or an unknown `run.*` key, is refused at start (exit 1)
 
 1. MOVE_XY to the tile on `staged`'s `/dev/focus`.
 2. AUTOFOCUS to `focusd`, covering all of that tile's own stack, centred on its middle plus the
-   drift-tracking offset (`docs/notes/decisions.md`, "Option 1 is dropped" and "Drift tracking
-   (m24)"). The offset is the last OK tile's fitted peak minus that tile's stack middle. It is 0
-   at the start, after a resume and after any tile that did not end OK; if it would be more
-   than half the tile's stack range (2 µm on a blood tile) it is 0 and an `offset_reset` row
-   goes to the fault log. A fault repeat or EDGE retry keeps the tile's starting offset. The
-   rule is `scan_next_offset()` in `lib/scan`.
+   drift-tracking offset (`docs/notes/decisions.md`, "Option 1 is dropped", "Drift tracking
+   (m24)" and "Drift tracking subtracts the scan's baseline"). For an OK tile, e = its fitted
+   peak minus its stack middle; the first OK tile since a reset sets the baseline, and the
+   offset is the last OK tile's e minus the baseline. Resets (offset 0, baseline cleared): the
+   start, a resume, any tile that did not end OK, and an offset that would be more than half
+   the tile's stack range (2 µm on a blood tile), which also writes an `offset_reset` row to
+   the fault log. A fault repeat or EDGE retry keeps the tile's starting offset. The rule is
+   `scan_next_offset()` in `lib/scan`.
 3. By the reply: OK → done; LOW_SIGNAL → flagged; EDGE → flagged on a blood tile, widened and
    tried once more on zea or USAF; CAMERA_FAULT → WAIT_CAMERA_OK to `superd`, then the tile
    again from the start (reason `fault_repeat`); BUSY → the same call again after 100 ms;

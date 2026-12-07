@@ -15,15 +15,18 @@
  *     own stack and centred on its middle plus the drift-tracking offset, both read from
  *     index.txt (docs/notes/decisions.md, "Option 1 is dropped" and "Drift tracking (m24)").
  *     scand stays blocked until focusd replies.
- *   - Drift tracking (task 24; lib/scan's scan_next_offset() holds the rule): the offset is the
- *     last OK tile's fitted peak (focusd's reply) minus that tile's stack middle, so the window
- *     follows the stage's slow drift. It is 0 at the start and after a resume (it is never
- *     saved), and after any tile whose last result was not OK. If its size would be more than
- *     half the next tile's stack range (2 um on blood tiles), it is 0 instead and an
- *     offset_reset row goes to the fault log (detail: the offset that was dropped, um). A fault
+ *   - Drift tracking (task 24; lib/scan's scan_next_offset() holds the rule; decisions.md,
+ *     "Drift tracking subtracts the scan's baseline"): for an OK tile, e = its fitted peak
+ *     (focusd's reply) minus its stack middle. The first OK tile since a reset sets the
+ *     baseline; the offset is the last OK tile's e minus the baseline, so the window follows
+ *     how far focus has moved (the stage's slow drift), not each tile's own focus position.
+ *     Resets (offset 0, baseline cleared): the start and a resume (the tracker is never
+ *     saved), any tile whose last result was not OK, and an offset whose size would be more
+ *     than half the next tile's stack range (2 um on blood tiles), which also writes an
+ *     offset_reset row to the fault log (detail: the offset that was dropped, um). A fault
  *     repeat or an EDGE retry keeps the offset the tile started with. Every method gets the
  *     same centre. scand.drift_tracking = off keeps the offset at 0 (task 24's scan test uses
- *     it for the comparison; the default is on).
+ *     it for the comparison).
  *   - After each reply, by lib/scan's scan_decide():
  *       OK               the tile is done.
  *       LOW_SIGNAL       the tile is flagged.
@@ -518,7 +521,9 @@ int main(int argc, char **argv)
     /* Drift tracking: what the previous tile ended with. A new scand (a fresh start or a
      * resume) has nothing before it, so its first offset is 0. */
     int prev_status = SCAN_PREV_NONE;
-    double prev_peak = 0, prev_mid = 0, offset = 0;
+    double prev_peak = 0, prev_mid = 0;
+    struct scan_track track;
+    memset(&track, 0, sizeof track);
     for (int pos = prog.next_pos; pos <= set.tiles && !rc; pos++) {
         if (atomic_load(&stop_requested))
             break;
@@ -535,13 +540,14 @@ int main(int argc, char **argv)
         /* This tile's offset, from the previous tile's last result (lib/scan). It stays the
          * same for every attempt at this position: fault repeats and EDGE retries keep the
          * offset the tile started with. */
-        enum scan_offset_why why = scan_next_offset(offset,
+        enum scan_offset_why why = scan_next_offset(&track,
                                                     set.drift_tracking ? prev_status
                                                                        : SCAN_PREV_NONE,
-                                                    prev_peak, prev_mid, range / 2, &offset);
+                                                    prev_peak, prev_mid, range / 2);
+        const double offset = track.offset_um;
         if (why == SCAN_OFFSET_RESET_SIZE) {
             char d[32];
-            snprintf(d, sizeof d, "%.6f", prev_peak - prev_mid);   /* the offset dropped */
+            snprintf(d, sizeof d, "%.6f", track.dropped_um);   /* the offset dropped */
             fault_event_detail("offset_reset", pos, d);
         }
         const double centre = mid + offset;

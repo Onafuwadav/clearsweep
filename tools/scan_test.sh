@@ -2,7 +2,7 @@
 # tools/scan_test.sh <output folder> <frames folder>: task 13's scan test in the QNX guest
 # (make scan-test, into build/scan-test; never results/).
 #
-# Six 20-tile blood scans, each with superd, staged, camd, focusd and scand running as a scan
+# Eight 20-tile blood scans, each with superd, staged, camd, focusd and scand running as a scan
 # runs them, every log written (tools/qnx/scan-test-one.sh):
 #   crash, hang_before, hang_holding   csctl arms that fault in camd for scan position 10
 #                                      (tools/qnx/scan-test-<fault>.conf), then scand runs the
@@ -10,15 +10,19 @@
 #   resume                             csctl starts scand; it is killed with SIGKILL once
 #                                      position 6 or later is next, started again, and run once
 #                                      more on the finished scan;
-#   drift_on, drift_off                no fault (csctl.fault = none arms nothing); staged.drift_um_s
-#                                      0.01 and one seed for both; scand.drift_tracking on, then
-#                                      off (task 24).
+#   drift_meas_on, drift_meas_off      no fault (csctl.fault = none arms nothing); the measurement
+#                                      drift (staged's default 0.001 um/s) and the settings and seed
+#                                      of configs/m2-clearsweep-backlash-on-r1.conf;
+#                                      scand.drift_tracking on, then off (task 24);
+#   drift_stress_on, drift_stress_off  the same at staged.drift_um_s 0.01, seed 10: a labelled
+#                                      stress test, not the measurement value.
 # Then the run folders are copied to <output folder>/<scan>/, tools/check_results.py checks
 # every CSV's stamp and columns, and tools/scan_test_check.py checks the scans: 0 lost tiles,
 # exactly 1 fault repeat per fault, the fault log's fault, camera-back and resume times, and the
 # resume at the first unfinished tile; for the drift scans, the offset rule replayed on scand's
-# rows, the later sweep centres following the drift staged measured, and fewer out-of-stack
-# frames with tracking on than off (both counts printed). It takes about fifteen minutes.
+# rows, and for the stress pair the later sweep centres following the drift staged measured and
+# fewer out-of-stack frames with tracking on than off; for all four, the out-of-stack counts and
+# first and last sweep centres are printed. It takes about twenty minutes.
 #
 # Run first: make qnx && make run-info (guest running: make guest-start). The stamp's commit is
 # build/qnx/run-info.txt's. It copies the frames folder into the guest with
@@ -37,7 +41,7 @@ frames=$2
 case "$out" in
     results|results/*|*/results|*/results/*) die "scan_test.sh never writes under results/" ;;
 esac
-SCANS="crash hang_before hang_holding resume drift_on drift_off"
+SCANS="crash hang_before hang_holding resume drift_meas_on drift_meas_off drift_stress_on drift_stress_off"
 
 qbuild=$REPO_DIR/build/qnx
 for p in bin/staged bin/superd bin/camd bin/focusd bin/scand bin/csctl; do

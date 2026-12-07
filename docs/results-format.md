@@ -376,6 +376,7 @@ Events:
 | `scand` | `wait_ok_sent`: WAIT_CAMERA_OK sent | – | – |
 | `scand` | `wait_ok_returned`: `superd` replied | – | – |
 | `scand` | `scan_resumed`: the repeat's AUTOFOCUS is sent | – | – |
+| `scand` | `offset_reset`: the drift-tracking offset would have been more than half the tile's stack range, so it was set to 0 and the baseline cleared (`docs/notes/decisions.md`, "Drift tracking (m24)") | the offset that was dropped, µm | – |
 | `camd`, `staged` | `log_rows_dropped`: the row array was full (see "When rows go to disk") | – | rows not kept |
 | `camd` | `dispatch_failed`: waiting for the next message failed with an error other than an interruption; `camd` writes its log and exits 1 | the error name (for example `EFAULT`) | – |
 
