@@ -42,7 +42,18 @@ get the same timestamp, and a run can be repeated exactly.
   connection's missed count (frames skipped since its previous capture), and the store slot.
   Errors: `EINVAL` for a bad client number or non-zero padding, `ENODATA` when the stage is on
   a tile that has no stack in the store, and `staged`'s own error if POS_AT fails.
-- `PING`: answered at once.
+- `PING`: answered at once (`superd`'s liveness check).
+- `FAULT` (task 13; sent by `csctl fault`): arms one injected fault, `struct cs_fault_in`. It
+  fires on `focusd`'s n-th capture (`after_captures`) on the armed tile (or on any tile), so it
+  lands mid-sweep, while `camd` holds `focusd`'s request:
+  - `crash`: `camd` calls `abort()` (the process dies at once, as a real crash would);
+  - `hang_before`: `camd` answers that capture, then sleeps for the hang length before it
+    receives again, so the next request waits unreceived;
+  - `hang_holding`: `camd` sleeps for the hang length while holding that capture, unanswered.
+  A hang lasts 1 ms to 1 h; after it `camd` carries on, unless `superd` has killed it first
+  (it does once a ping misses its 2 s deadline). Errors: `EINVAL` for an unknown kind, a hang
+  length on a crash or outside the range, `after_captures` below 1, or non-zero padding. A
+  restarted `camd` has no fault armed, so one FAULT gives one fault.
 
 Outside a tile's stack the nearest edge plane is served; the out-of-stack flag goes only into
 `camd`'s log.
@@ -56,10 +67,24 @@ reopens an old file. If more rows come than fit, the rest are counted and
 `<log folder>/fault-log-camd-<t0 ns>.csv` gets one `log_rows_dropped` row. Without `-o`,
 nothing is written. A `camd` killed with SIGKILL writes nothing.
 
-The ping count for the closing `# pings:` line is read from `-p` with the same layout
-ASSUMPTION as `staged` (the first 8 bytes are a `uint64_t` count) until task 13.
+The fault log `<log folder>/fault-log-camd-<t0 ns>.csv` (format `fault-log`) is made only when
+there is something to say:
+- `fault_start` (detail: the fault's kind): written to disk at once, before the crash or the
+  hang begins, so it survives both;
+- `dispatch_failed` (detail: the error name, for example `EFAULT`): waiting for the next
+  message failed with an error other than an interruption (m11 review). `camd` then leaves its
+  loop the normal way, writes its frame log and this row, and exits 1;
+- `log_rows_dropped` (value: the count), as above.
+
+`camd` sets its core-file size limit to 0 (`setrlimit(RLIMIT_CORE)`), so a `crash` fault never
+makes the system write a core file. Otherwise the guest's dumper writes one of over 500 MB (it
+includes the mapped frame store) to `/data`, and `superd` learns of the death about 2 s late.
+
+The ping count for the closing `# pings:` line is read from `-p`: `superd`'s counters
+(`include/clearsweep.h`, "superd"), whose first 8 bytes are the ping count.
 
 ## Test
 
 `tests/qnx/test_camd.c`, run in the guest by `make qnx-test`. It writes its own small frames
-folder, so it does not need the real frames in the guest.
+folder, so it does not need the real frames in the guest. FAULT is tested by
+`tests/qnx/test_superd.c` (`make qnx-test`) and, on whole scans, by `make scan-test`.

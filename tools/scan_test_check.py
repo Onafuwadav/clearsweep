@@ -32,6 +32,7 @@ import os
 import sys
 
 FAULTS = ("crash", "hang_before", "hang_holding")
+KILL_AT_LEAST = 6   # tools/qnx/scan-test-one.sh kills scand once next_pos is 6 or more
 
 
 def read_rows(path):
@@ -141,7 +142,7 @@ def check_resume_scan(c, folder):
     before = finished_positions(rows[:i])
     first_unfinished = next(p for p in range(1, tiles + 2) if p not in before)
     at = int(rows[i]["scan_pos"])
-    c.check(killed >= 6 and at == killed == first_unfinished,
+    c.check(killed >= KILL_AT_LEAST and at == killed == first_unfinished,
             f"scand killed with next_pos {killed}; started again, its first call is at "
             f"position {at}; the first position with no done or flagged row was "
             f"{first_unfinished}")
