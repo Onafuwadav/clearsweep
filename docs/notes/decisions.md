@@ -149,6 +149,18 @@ file; only the owner changes it.
     the 832 × 624 resolution is cited to `camera/pi.py` at v2.11.0.
 - **`camd`'s in-memory log size comes from `run_matrix`'s per-config time limit** (task 14), not
   the 30-minute ASSUMPTION in `src/camd/camd.c`. (m11 review)
+- **Stop-and-go step on USAF/11 for the m12 bring-up test only: 6 µm** (`focusd.stopgo_step_um`),
+  so the nine stops span the 47.5 µm stack. Every measurement keeps the decided 0.5 µm step on
+  blood tiles; stop-and-go is not run on USAF or zea in any measurement. (m12)
+- **Time-per-tile runs start every method from the same place:** before each timed request the
+  stage is moved, outside the timing, to the tile's stack middle, so no method's time includes
+  another method's leftover height. In measurement 2 each config scans with one method only, so
+  each method starts every tile from its own previous peak, as a real scan would. (m12 review)
+- **A stand-in that is not a measurement is labelled in the stamp.** A run without the real
+  `superd` ping counter says so in its config comment, and its `pings` values are not used. (m12
+  review)
+- **`z_start_um` / `z_end_um` are always the requested range**, for stop-and-go too, as
+  `docs/results-format.md` defines them. (m12 review)
 
 ## Open
 - None.
