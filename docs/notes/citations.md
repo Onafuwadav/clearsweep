@@ -15,6 +15,9 @@ How to read an entry:
     something different, the entry says what.
   - **NOT CHECKABLE**: the source's own text could not be read (paywalled, blocked to
     scripts, or abstract only), so the claim was neither confirmed nor ruled out.
+  - **Not checked in m18**: a claim this task did not re-check. Each is listed once, under the
+    heading of that name at the end of this file, and points back to its entry. None of them may
+    be cited in the README until checked (`docs/notes/decisions.md`, "Citations (m18 review)").
 - A search snippet, a secondary source (including machine summaries) or memory never counts as
   CONFIRMED. Where one was seen, it is noted as background only.
 
@@ -31,13 +34,14 @@ check, so it was not done. DBLP sent a bot challenge.
 | Claim | Status |
 | --- | --- |
 | Costa et al. 2019: Brenner best of nine focus functions on malaria thick-smear stacks | NOT CHECKABLE (paywalled; no abstract readable) |
-| Qiu et al. 2013: Brenner recommended for blood scanning | NOT FOUND, and the abstract says otherwise: Brenner best for **bone marrow**, threshold pixel counting for **blood** |
+| Qiu et al. 2013: Brenner recommended for blood scanning | NOT CHECKABLE (abstract only); the abstract points the other way: Brenner best for **bone marrow**, threshold pixel counting for **blood** |
 | Brenner formula in `focus.c` matches its source | NOT CHECKABLE (Brenner 1976, Sun 2004 and Santos 1997 all unreadable) |
 | Tenengrad formula in `focus.c` matches its source | NOT CHECKABLE (Tenenbaum 1970, Krotkov 1987/88 and Sun 2004 all unreadable) |
 | Laplacian formula in `focus.c` matches Knapper et al. p. 5, eq. 1 | CONFIRMED (arXiv v2, p. 5, eq. 1); edge handling not stated there, as `focus.c` already says |
 | Normalised variance formula in `focus.c` matches Groen 1985 | NOT FOUND: Groen divides the variance by the **squared** mean (p. 85); `focus.c` divides by the mean |
 | Knapper et al.: backlash 6.9 ± 1.0 µm | CONFIRMED (arXiv v2, p. 7, Section 4) |
 | OpenFlexure merge request !106: 30 fps default | CONFIRMED (merge request description, "Limit the stream framerate") |
+| Stream resolution 832 × 624 (plan, cited to `camera/pi.py` at v2.11.0) | CONFIRMED (`camera/pi.py` line 91; entry 13) |
 
 ---
 
@@ -155,8 +159,7 @@ check, so it was not done. DBLP sent a bot challenge.
   - 7-image Laplacian stack, 14.9 s mean, 1.0 s standard deviation over 10 trials
     (`stop-and-go.md`): CONFIRMED, p. 5.
   - Sweep range "typically 100 µm" (`stop-and-go.md`): CONFIRMED, p. 5.
-  - The other page-cited facts in `stop-and-go.md` (pp. 4, 6, 8, 11, 12) were not re-checked
-    one by one in this task.
+  - The other page-cited facts in `stop-and-go.md`: Not checked in m18 (see that heading).
 - **Quote:** "squared and averaged over the image to give an image sharpness score" (p. 5).
 
 ## 7. Santos et al. 1997
@@ -206,7 +209,8 @@ check, so it was not done. DBLP sent a bot challenge.
   not certain.
 - **Read:** abstract only (Crossref and PMC; the PDF could not be fetched).
 - **Supports:**
-  - "Brenner recommended for blood scanning": NOT FOUND. The abstract (Results) says Brenner and
+  - "Brenner recommended for blood scanning": NOT CHECKABLE (abstract only; the PDF could not
+    be fetched). The abstract points the other way: its Results section says Brenner and
     threshold pixel counting were the best methods for bone marrow and blood specimens
     respectively, so Brenner was best for bone marrow, not blood. The samples are metaphase
     chromosome images, not blood smears. The body text was not read.
@@ -225,12 +229,15 @@ check, so it was not done. DBLP sent a bot challenge.
 - **Supports:**
   - 30 fps is the default camera acquisition rate: CONFIRMED, description section "Limit the
     stream framerate". The diff's framerate menu labels 30 fps "Normal". The plan's quotation
-    "by default, we use 30fps for camera acquisition" is not word for word: the merge request says
-    "reducing the camera acquisition framerate. By default, we use 30fps."
+    "by default, we use 30fps for camera acquisition" was not word for word: in the merge
+    request, the default sentence follows one about lowering the acquisition frame rate, and
+    the two are not joined as the plan joined them. Per `docs/notes/decisions.md` ("Citations
+    (m18 review)"), the plan on `main` now paraphrases the frame rate instead of quoting it.
   - "the same code sets the stream resolution to 832 × 624" (plan): NOT FOUND as worded. The merge
     request's diff offers 832 × 624 as the "Higher" option and 640 × 480 as "Normal", and the
     description speaks of reducing to 640 × 480. The default 832 × 624 is set in the server's
-    `camera/pi.py` (entry 13), not in this merge request.
+    `camera/pi.py` (entry 13), not in this merge request. Per the same decision, the plan on
+    `main` now cites `camera/pi.py` at v2.11.0 for the resolution.
   - Detailed samples can exceed the bitrate limit so the GPU outputs incomplete frames (plan):
     CONFIRMED, description section "The problem".
 - **Quote:** "By default, we use 30fps." (description).
@@ -241,8 +248,10 @@ check, so it was not done. DBLP sent a bot challenge.
 - **Record checked:** GitLab API, merge request 583: "Measure framerate", merged 2026-05-14.
 - **Matched:** number and subject.
 - **Read:** record only (title and state).
-- **Supports:** that !583 added a frame-rate monitor: CONFIRMED from the title only. The cited line
-  numbers were not re-checked.
+- **Supports:**
+  - that !583 added a frame-rate monitor: CONFIRMED from the merge request's title.
+  - the cited line numbers (`camera/__init__.py` lines 532-633): Not checked in m18 (see that
+    heading).
 - **Quote:** none.
 
 ## 12. OpenFlexure server v3 (tag v3.0.0-beta1)
@@ -260,18 +269,21 @@ check, so it was not done. DBLP sent a bot challenge.
   - Settle time 0.05 s default (`stop-and-go.md`): CONFIRMED, `things/autofocus.py` line 72.
   - Scan workflows' autofocus range 1000 steps, 400 to 3000 (`flowb-method.md`): CONFIRMED,
     `things/scan_workflows.py` line 228.
-  - The other line-cited facts in `flowb-method.md` and `camera-and-stage.md` were not re-checked
-    in this task.
+  - The other line-cited facts in `flowb-method.md` and `camera-and-stage.md`: Not checked in
+    m18 (see that heading).
 - **Quote:** none (GPL code; not quoted).
 
 ## 13. OpenFlexure server v2.11.0
 
 - **Citation:** tag `v2.11.0` (commit `ac454237`), `openflexure_microscope/camera/pi.py` line 91
-  sets the stream resolution to 832 × 624 (`camera-and-stage.md`).
+  sets the stream resolution to 832 × 624 (`camera-and-stage.md`; and, per
+  `docs/notes/decisions.md` "Citations (m18 review)", the plan on `main`, "The frame period T is
+  1/30 s", which cites this file for the resolution in place of merge request !106).
 - **Record checked:** GitLab API: the tag resolves to `ac45423739a3...`, committed 2023-04-12.
 - **Matched:** commit hash.
 - **Read:** spot-checked line.
-- **Supports:** stream resolution 832 × 624: CONFIRMED, `camera/pi.py` line 91.
+- **Supports:** stream resolution 832 × 624 is the default (`camera-and-stage.md`, and the
+  plan as corrected): CONFIRMED, `camera/pi.py` line 91.
 - **Quote:** none (GPL code; not quoted).
 
 ## 14. smart-stack (Knapper's code)
@@ -284,7 +296,7 @@ check, so it was not done. DBLP sent a bot challenge.
 - **Supports:**
   - Settle time 1.5 s, initial sweep 3000 steps, second sweep 900, backlash 100, fit "chevy"
     (`stop-and-go.md` table): CONFIRMED, `smart_stack/ofm_extension.py` lines 239-247.
-  - The `decisions_pi.py` lines in the table were not re-checked in this task.
+  - The `decisions_pi.py` lines in the table: Not checked in m18 (see that heading).
 - **Quote:** none (no licence; not quoted).
 
 ## 15. Sangaboard firmware
@@ -298,7 +310,7 @@ check, so it was not done. DBLP sent a bot challenge.
 - **Supports:**
   - Default minimum step delay 1000 µs and default ramp time 0 (`camera-and-stage.md`):
     CONFIRMED, `src/modules/stage/stage.cpp` lines 56-67.
-  - The other line-cited facts were not re-checked in this task.
+  - The other line-cited facts in `camera-and-stage.md`: Not checked in m18 (see that heading).
 - **Quote:** none.
 
 ## 16. Original Sangaboard repository
@@ -316,10 +328,15 @@ check, so it was not done. DBLP sent a bot challenge.
 
 - **Citation:** the `sangaboard` Python package, version 0.4.1 from PyPI (`camera-and-stage.md`).
 - **Record checked:** PyPI JSON API, <https://pypi.org/pypi/sangaboard/0.4.1/json>: name and
-  version exist, with a wheel and an sdist.
+  version exist, with a wheel and an sdist; source package `sangaboard-0.4.1.tar.gz` read.
 - **Matched:** name and version.
-- **Read:** record only.
-- **Supports:** the help-text facts about step delay and ramp time: not re-checked in this task.
+- **Read:** the cited lines of `sangaboard/sangaboard.py` (fix round 1).
+- **Supports:**
+  - The step delay in µs and the maximum speed in steps per second are reciprocals through one
+    million (`camera-and-stage.md`): CONFIRMED, `sangaboard/sangaboard.py` lines 91-100.
+  - A ramp time of zero starts the motor at full speed with acceleration uncontrolled; with a
+    ramp time, the motor speeds up and slows down over that time, and a short move never
+    reaches full speed (`camera-and-stage.md`): CONFIRMED, lines 102-115.
 - **Quote:** none.
 
 ## 18. Picamera2 0.3.27
@@ -352,6 +369,51 @@ check, so it was not done. DBLP sent a bot challenge.
   (2021-08-11), notebook `z_dist_measure/z_measure.ipynb` (`camera-and-stage.md`).
 - **Record checked:** GitLab API: commit exists, committed 2021-08-11; notebook read at that commit.
 - **Matched:** hash and date.
-- **Read:** the stored output of cell 9; the rest not re-checked.
+- **Read:** the stored output of cell 9. The other cells: Not checked in m18 (see that heading).
 - **Supports:** average step 50.06 nm ± 1.51 nm: CONFIRMED, cell 9 output.
 - **Quote:** "Average step size is 50.06+/-1.51 nanometers" (cell 9 output).
+
+---
+
+## Not checked in m18
+
+The claims below were not re-checked against their source in m18. Each is cited in a note file
+with a page, line or cell, and was written down when that note was made; m18 checked only the
+record (commit, version or paper) and the claims its entry marks CONFIRMED. None of them may be
+cited in the README until checked (`docs/notes/decisions.md`, "Citations (m18 review)").
+
+- **Entry 6, Knapper et al. (arXiv v2), page-cited facts in `stop-and-go.md`:**
+  - the Laplacian method works on down-sampled 832 × 624 images and fails at full resolution
+    (pp. 4, 6);
+  - the sweep autofocus took 4.1 s mean, 0.4 s standard deviation over 10 trials (p. 6);
+  - the smart stack's z-stack: Sections 4 and 5 (pp. 7-11); the first sweep, the second, shorter
+    curve that estimates the lag, and the undershot move to the stack's start (p. 8); upward-only
+    moves (p. 8); the fourth-order Chebyshev fit (p. 8); how the peak is picked (pp. 8 and 11);
+    9 images at dz = 0.5 µm (p. 11 and the Figure 8 caption, p. 12).
+  - Also the captions of Figures 3 and 5 for the z step (`camera-and-stage.md`); the z step
+    itself is CONFIRMED on p. 7.
+- **Entry 11, merge request !583:** the frame-rate monitor's line numbers, `camera/__init__.py`
+  lines 532-633 (`camera-and-stage.md`).
+- **Entry 12, OpenFlexure server v3 (tag v3.0.0-beta1):**
+  - `flowb-method.md`: every `autofocus.py` line citation except lines 493-494 (lines 52, 345-371,
+    353-355, 357-359, 382-408, 393-402, 394, 401, 410-443, 427-441, 430-436, 438-440, 442,
+    445-453, 448-452, 490-538, 495, 523-525, 524-525, 526-530, 533-536, 575-646, 631-643);
+    `scan_workflows.py` lines 608-610 and 795-797; `stage/__init__.py` lines 145-148;
+    `stage/sangaboard.py` lines 119-127, 191-219, 217-219; `camera/picamera.py` lines 88-109 and
+    985; and that the `v3` branch tip `072f9fbb` differs from the tag in `autofocus.py` only in
+    two import lines.
+  - `camera-and-stage.md`: `pyproject.toml` lines 22 and 51; `ofm_config_full.json` line 3;
+    `camera/picamera.py` lines 304-315, 461-466 and 984-987; `stage/sangaboard.py` lines 60-62
+    and 185-189.
+- **Entry 14, smart-stack:** the `smart_stack/decisions_pi.py` lines in the `stop-and-go.md`
+  table (line 235, the 0.5 s settle default; lines 150-211, the fit; lines 157 and 201-203, the
+  peak window; line 420, the break height).
+- **Entry 15, Sangaboard firmware** (`camera-and-stage.md`): `stage.cpp` lines 106-143, 157-180,
+  291-307 and 398-399; `help.cpp` line 47; `StepperF_alt.cpp` line 4; and that no commit after
+  `2f78522` changes either default line.
+- **Entry 16, original Sangaboard repository** (`camera-and-stage.md`): that the 1000 µs default
+  dates from commit `da8f428` and that the file was last changed in commit `7fc6b4a` (the commits
+  and their dates are CONFIRMED; what they changed is not).
+- **Entry 20, z-step-measurements** (`camera-and-stage.md`): the method steps cited to cells 0, 3,
+  4, 6, 7 and 8, including the 4.07 nm figure in the cell 8 output. Only cell 9's output is
+  CONFIRMED.
