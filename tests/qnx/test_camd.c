@@ -1083,7 +1083,7 @@ int main(void)
     printf("== superd builds the store and starts camd\n");
     char *da[] = { "./bin/superd", "-c", WORK "/main.conf", "-f", WORK "/frames", "-l",
                    WORK "/stacks.conf", "-s", STORE, "-x", "./bin/camd", "-o", WORK "/log",
-                   "-r", RUNINFO, "-p", PING_SHM, NULL };
+                   "-r", RUNINFO, "-p", PING_SHM, "-n", NULL };
     pid_t superd = start_prog(da, "superd");
     if (wait_path(CS_PATH_CAM, superd) != 0) {
         read_file(WORK "/superd.err", file_buf, sizeof file_buf);
@@ -1256,7 +1256,7 @@ int main(void)
           "in place", code);
     char *ra[] = { "./bin/superd", "-c", WORK "/main.conf", "-f", WORK "/frames", "-l",
                    WORK "/stacks.conf", "-s", STORE, "-x", "./bin/camd", "-o", WORK "/log4",
-                   "-r", RUNINFO, "-p", PING_SHM, NULL };
+                   "-r", RUNINFO, "-p", PING_SHM, "-n", NULL };
     pid_t superd2 = start_prog(ra, "superd2");
     if (wait_path(CS_PATH_CAM, superd2) == 0) {
         int fd_e = open(CS_PATH_CAM, O_RDWR);
@@ -1276,7 +1276,7 @@ int main(void)
     write_file(WORK "/stacks-usaf.conf", "USAF/11\n");
     char *ba[] = { "./bin/superd", "-c", WORK "/main.conf", "-f", WORK "/frames", "-l",
                    WORK "/stacks-usaf.conf", "-s", STORE, "-x", "./bin/camd", "-o", WORK "/log5",
-                   "-r", RUNINFO, "-p", PING_SHM, NULL };
+                   "-r", RUNINFO, "-p", PING_SHM, "-n", NULL };
     pid_t superd3 = start_prog(ba, "superd3");
     wait_path(CS_PATH_CAM, superd3);
     kill(superd3, SIGTERM);

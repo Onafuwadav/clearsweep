@@ -637,7 +637,7 @@ int main(void)
     }
     fd_focus = open(CS_PATH_FOCUS, O_RDWR);
     char *da[] = { "./bin/superd", "-c", WORK "/main.conf", "-f", FRAMES, "-l",
-                   WORK "/stacks.conf", "-s", STORE, "-x", "./bin/camd", NULL };
+                   WORK "/stacks.conf", "-s", STORE, "-x", "./bin/camd", "-n", NULL };
     superd_pid = start_prog(da, "superd");
     if (wait_path(CS_PATH_CAM, superd_pid) != 0) {
         read_file(WORK "/superd.err", file_buf, sizeof file_buf);

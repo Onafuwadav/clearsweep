@@ -76,7 +76,7 @@ if ! wait_for /dev/focus "$staged" 20; then
     rm -f "/dev/shmem$PINGS"
     exit 1
 fi
-./superd -c "$conf" -f "$frames" -l "$stacks" -s "$STORE" -x ./camd &
+./superd -c "$conf" -f "$frames" -l "$stacks" -s "$STORE" -x ./camd -n &
 superd=$!
 if ! wait_for /dev/cam0 "$superd" 300; then
     echo "focusd-time-one.sh: camd did not appear" >&2
