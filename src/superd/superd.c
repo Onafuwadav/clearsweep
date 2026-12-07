@@ -36,7 +36,8 @@
  *        - the main loop receives those pulses and scand's WAIT_CAMERA_OK requests:
  *            camd exited       log camd_exit; start a new camd (camd_started);
  *            a ping missed     log ping_missed (with the wait); kill camd with SIGKILL
- *                              (camd_killed); its exit then starts a new one;
+ *                              (camd_killed); its exit then starts a new one. The ping
+ *                              thread's open() still blocked after 2 s counts the same;
  *            a ping answered   the first after a start: log camd_ok; answer every
  *                              WAIT_CAMERA_OK that arrived before that ping was sent
  *                              (wait_ok_reply);
@@ -108,15 +109,18 @@
  *       t/timertimeout.html: a 2 s deadline on the ping's devctl(): if camd has not answered
  *       by then, devctl() returns ETIMEDOUT (CLAUDE.md hard rule 5). Its return value is
  *       checked (decisions.md): on -1 no ping is sent and the attempt counts as missed.
- *       open() itself has no deadline (decisions.md: TimerTimeout() does not reach it). The
- *       ping thread keeps one connection open and opens a new one only after camd has died,
- *       when the new camd has just started and has no armed fault.
+ *       open() itself has no deadline (decisions.md: TimerTimeout() does not reach it; it is
+ *       bounded by superd). The ping thread keeps one connection open and opens a new one at
+ *       once after camd has died. That open() is watched by a timer (below): if it has not
+ *       returned within the 2 s ping deadline (a new camd that hung at once), the main loop
+ *       counts a missed ping and kills camd, which also frees the ping thread.
  *   pthread_cond_timedwait() with a CLOCK_MONOTONIC condition variable
  *       the ping thread's wait for the next ping time, or for the main loop asking for a ping
  *       at once.
  *   kill(pid, SIGKILL), kill(pid, SIGTERM)  end camd at once / ask it to stop and write its log.
- *   timer_create(CLOCK_MONOTONIC, SIGEV_PULSE), timer_settime()  the 10 s stop deadline, as a
- *       pulse.
+ *   timer_create(CLOCK_MONOTONIC, SIGEV_PULSE), timer_settime()  the 10 s stop deadline, and
+ *       the 2 s watch on the ping thread's open(), each as a pulse on superd's own channel;
+ *       timer_settime() with all zeros disarms a timer.
  *   pthread_sigmask(), sigwait()  the stop thread waits for SIGTERM/SIGINT as plain events and
  *       turns the first into a pulse, as in every ClearSweep process.
  */
@@ -163,6 +167,7 @@ extern char **environ;
 #define PULSE_PING_GONE   (_PULSE_CODE_MINAVAIL + 3)  /* value: as above */
 #define PULSE_STOP        (_PULSE_CODE_MINAVAIL + 4)  /* SIGTERM or SIGINT arrived */
 #define PULSE_STOP_LATE   (_PULSE_CODE_MINAVAIL + 5)  /* camd did not stop within 10 s */
+#define PULSE_OPEN_LATE   (_PULSE_CODE_MINAVAIL + 6)  /* the ping thread's open() timer ran out */
 
 static struct config cfg;               /* about 90 KB: kept off the stack */
 static struct store_plan plan;          /* about 300 KB */
@@ -331,6 +336,11 @@ static void event(const char *name, int64_t value, int has_value)
 static int chid, self_coid;
 static atomic_int  camd_gen;            /* +1 at each camd start: which camd a ping reached */
 static atomic_long ping_started_seq;    /* the last ping's sequence number (from 1) */
+/* The ping thread's open() of /dev/cam0, watched by the main loop (open() can take no
+ * TimerTimeout() deadline): when it started (0: no open() in progress), and for which camd. */
+static atomic_llong open_started_ns;
+static atomic_int  open_gen;
+static timer_t     open_timer;          /* sends PULSE_OPEN_LATE 2 s after an open() starts */
 static atomic_int  stopping;
 
 /* The exit thread's findings, read by the main loop on PULSE_EXIT. */
@@ -394,8 +404,23 @@ static void *ping_thread(void *arg)
         next = t0 + PING_INTERVAL_NS;
 
         if (fd == -1) {
+            /* open() is a message to camd too, and takes no deadline (see the top). A camd
+             * that hangs right after its start (an armed fault) would hold this thread in
+             * open() for good, with no ping ever missed. So a timer watches it: if open() has
+             * not returned after the ping deadline, the main loop counts a missed ping and
+             * kills that camd, which also ends this open() with an error. */
             fd_gen = atomic_load(&camd_gen);
-            fd = open(CS_PATH_CAM, O_RDWR);   /* no deadline possible: see the top */
+            atomic_store(&open_gen, fd_gen);
+            atomic_store(&open_started_ns, (long long)now_ns());
+            struct itimerspec its;
+            memset(&its, 0, sizeof its);
+            its.it_value.tv_sec = PING_DEADLINE_NS / 1000000000;
+            its.it_value.tv_nsec = PING_DEADLINE_NS % 1000000000;
+            timer_settime(open_timer, 0, &its, NULL);
+            fd = open(CS_PATH_CAM, O_RDWR);
+            memset(&its, 0, sizeof its);
+            timer_settime(open_timer, 0, &its, NULL);   /* all zero: disarm */
+            atomic_store(&open_started_ns, 0);
             if (fd == -1) {
                 /* camd is not registered (yet): no ping sent; try again in 50 ms. */
                 next = t0 + 50 * INT64_C(1000000);
@@ -432,6 +457,7 @@ static void *ping_thread(void *arg)
             code = PULSE_PING_GONE;   /* ESRCH or EBADF: that camd has died; reopen next time */
             close(fd);
             fd = -1;
+            next = now_ns();          /* reopen at once: the new camd is pinged within 50 ms */
         }
         MsgSendPulse(self_coid, SUPERD_PRIO, code, (int)seq);
     }
@@ -686,6 +712,9 @@ int main(int argc, char **argv)
     SIGEV_PULSE_INIT(&ev, self_coid, SUPERD_PRIO, PULSE_STOP_LATE, 0);
     if (timer_create(CLOCK_MONOTONIC, &ev, &stop_timer) == -1)
         return fail_msg("timer_create: %s", strerror(errno)), 1;
+    SIGEV_PULSE_INIT(&ev, self_coid, SUPERD_PRIO, PULSE_OPEN_LATE, 0);
+    if (timer_create(CLOCK_MONOTONIC, &ev, &open_timer) == -1)
+        return fail_msg("timer_create: %s", strerror(errno)), 1;
 
     if (sem_init(&child_started, 0, 0) == -1)
         return fail_msg("sem_init: %s", strerror(errno)), 1;
@@ -843,6 +872,23 @@ int main(int argc, char **argv)
                 waiter_n = k;
             } else if (waiter_n > 0) {
                 ask_ping();   /* gone, or a ping to an old camd: a waiter needs a fresh one */
+            }
+        } else if (code == PULSE_OPEN_LATE) {
+            /* The ping thread's open() has not returned within the ping deadline: camd is
+             * hung. This counts as a ping sent and missed. A late pulse from an open() that
+             * has since returned (or a newer one not yet due) is ignored. */
+            int64_t t = (int64_t)atomic_load(&open_started_ns);
+            int64_t wait = now_ns() - t;
+            if (t == 0 || wait < PING_DEADLINE_NS)
+                continue;
+            __atomic_add_fetch(&counters->pings, 1, __ATOMIC_RELEASE);
+            if (wait > __atomic_load_n(&counters->ping_wait_max_ns, __ATOMIC_ACQUIRE))
+                __atomic_store_n(&counters->ping_wait_max_ns, wait, __ATOMIC_RELEASE);
+            event("ping_missed", wait, 1);
+            if (atomic_load(&open_gen) == atomic_load(&camd_gen) && pid > 0 &&
+                !atomic_load(&stopping)) {
+                kill(pid, SIGKILL);
+                event("camd_killed", 0, 0);
             }
         } else if (code == PULSE_STOP) {
             if (atomic_load(&stopping))
