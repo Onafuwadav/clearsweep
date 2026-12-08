@@ -28,7 +28,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TILES_KEYS = {"archive": str, "folder": str, "stack": str, "planes": int, "spacing_steps": int}
 SINGLE_KEYS = {"archive": str, "folder": str, "stack": str, "spacing_steps": int}
 # Stack names become folders under --out, so only these characters are allowed.
-STACK_NAME_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
+STACK_NAME_RE = re.compile(r"[A-Za-z0-9_./-]+")
 
 INDEX_FIRST_LINE = "# ClearSweep frame index, written by tools/convert.py"
 
@@ -78,7 +78,7 @@ def check_entry(where, entry, keys):
 
 # ConvertError unless name stays inside --out as a folder path.
 def check_stack_name(where, name):
-    if (name.startswith("/") or ".." in name or "\\" in name or not STACK_NAME_RE.match(name)
+    if (name.startswith("/") or ".." in name or "\\" in name or not STACK_NAME_RE.fullmatch(name)
             or any(part in ("", ".") for part in name.split("/"))):
         raise ConvertError(f"{where}.stack {name!r} is not a safe folder name (allowed: "
                            "A-Z a-z 0-9 _ . / -, no leading /, no .., no empty or . parts)")

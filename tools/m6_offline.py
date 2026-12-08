@@ -873,6 +873,7 @@ def add_stack_options(ap):
                     help=f"seed for drawing the tiles (default {d.seed})")
 
 
+# Parsed arguments -> the StackChoice their four stack options give.
 def stack_choice(a):
     return StackChoice(a.fixed_stacks, a.blood_stack, a.n_blood, a.stack_seed)
 

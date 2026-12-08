@@ -541,6 +541,8 @@ class SourcesTest(ConvertTestBase):
             "backslash": (set_(s0 + ("stack",), "zea\\8"), "is not a safe folder"),
             "space": (set_(s0 + ("stack",), "zea 8"), "is not a safe folder"),
             "colon": (set_(s0 + ("stack",), "c:x"), "is not a safe folder"),
+            "trailing newline": (set_(s0 + ("stack",), "zea/8\n"),
+                                 r"single_stacks\[0\].stack 'zea/8\\n' is not a safe folder"),
             "trailing slash": (set_(s0 + ("stack",), "zea/"), "is not a safe folder"),
             "dot part": (set_(s0 + ("stack",), "./zea"), "is not a safe folder"),
             "stack inside stack": (set_(("single_stacks", 1, "stack"), "zea/8/x"),
