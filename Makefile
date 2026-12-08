@@ -141,6 +141,24 @@ m6-check: $(BUILD)/libfocus.so
 	    else echo "m6-check: $$f DIFFERS; first differences:"; head -n 20 $(BUILD)/m6/diff-$$f.txt; bad=1; fi; \
 	done; exit $$bad
 
+# A default rerun into build/m6-same/ against an earlier run's files in BASE_DIR, compared like
+# m6-check; the rule's time test uses BASE_DIR's stored timings.
+.PHONY: m6-same
+m6-same: $(BUILD)/libfocus.so
+	@if [ -z "$(BASE_DIR)" ] || [ ! -f "$(BASE_DIR)/m6-rule.md" ]; then \
+	    echo "m6-same: set BASE_DIR to a folder holding m6-rule.md and the other M6_FILES"; exit 1; fi
+	@mkdir -p $(BUILD)/m6-same && cd $(BUILD)/m6-same && rm -f $(M6_FILES)
+	python3 tools/m6_offline.py --frames $(FRAMES) --out $(BUILD)/m6-same \
+	    --rule-timings-from $(BASE_DIR)/m6-rule.md
+	@set -e; bad=0; for f in $(M6_FILES); do \
+	    if [ ! -f $(BASE_DIR)/$$f ]; then echo "m6-same: $(BASE_DIR)/$$f is missing"; bad=1; continue; fi; \
+	    grep -v -e 'git_commit:' -e '\[host timing, not QNX\]' $(BASE_DIR)/$$f > $(BUILD)/m6-same/base-$$f.txt; \
+	    grep -v -e 'git_commit:' -e '\[host timing, not QNX\]' $(BUILD)/m6-same/$$f > $(BUILD)/m6-same/rerun-$$f.txt; \
+	    if diff -u $(BUILD)/m6-same/base-$$f.txt $(BUILD)/m6-same/rerun-$$f.txt > $(BUILD)/m6-same/diff-$$f.txt; then \
+	        echo "m6-same: $$f matches ($$(wc -l < $(BUILD)/m6-same/rerun-$$f.txt) lines compared)"; \
+	    else echo "m6-same: $$f DIFFERS; first differences:"; head -n 20 $(BUILD)/m6-same/diff-$$f.txt; bad=1; fi; \
+	done; exit $$bad
+
 # ---- QNX side: qnx/qcc.sh runs the SDP's qcc with its environment loaded.
 QCC     := qnx/qcc.sh
 QBUILD  := $(BUILD)/qnx

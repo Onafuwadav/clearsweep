@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Frames and by-eye picks -> five-metric test of 20 stacks, loop-metric rule, reference focus.
+# Frames, by-eye picks -> five-metric test of the chosen stacks, loop-metric rule, reference focus.
 import argparse
 import ctypes
 import io
@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -27,14 +28,34 @@ DEFAULT_PICKS = REPO / "docs" / "notes" / "by-eye-picks.csv"
 DEFAULT_OUT = REPO / "build" / "m6"
 
 INDEX_COLUMNS = ["stack", "tile_x", "tile_y", "plane", "z_steps", "z_um", "width", "height", "file"]
-BLOOD = "tile_example"
-FIXED_STACKS = ["zea/8", "USAF/11"]
-N_BLOOD = 18
-N_STACKS = len(FIXED_STACKS) + N_BLOOD
 
-# Seeds: fixed once and written in every output, so reruns are exact. Which 18 blood tiles:
-STACK_SEED = 19
-# the noisy condition
+# The test stacks: fixed stacks, whose reference focus is the by-eye pick, then n_blood tiles of
+# the tiled stack `blood` drawn with `seed`. Defaults fit tools/sources.json; options replace them.
+class StackChoice(NamedTuple):
+    fixed: tuple = ("zea/8", "USAF/11")
+    blood: str = "tile_example"
+    n_blood: int = 18
+    seed: int = 19
+
+    def is_default(self):
+        return self == DEFAULT_CHOICE
+
+    # The options that give this choice, as typed on the command line.
+    def options(self):
+        fixed = ",".join(self.fixed) or "''"
+        return (f"--fixed-stacks {fixed} --blood-stack {self.blood} --n-blood {self.n_blood} "
+                f"--stack-seed {self.seed}")
+
+    # The choice in words for headers, e.g. "zea/8, USAF/11 and 18 blood tiles drawn with seed 19".
+    def describe(self):
+        tiles = f"{self.n_blood} blood tiles drawn with seed {self.seed}"
+        return f"{', '.join(self.fixed)} and {tiles}" if self.fixed else tiles
+
+
+DEFAULT_CHOICE = StackChoice()
+
+# Seeds: fixed once and written in every output, so reruns are exact. The stacks' seed is in
+# StackChoice. The noisy condition:
 NOISE_SEED = 1902
 # the dark_frame condition
 DARK_SEED = 1903
@@ -89,15 +110,16 @@ class PicksError(M6Error):
 
 # ================================================================ index and stacks
 
-# The name used for a stack everywhere: zea/8, USAF/11 or tile_example/<x>_<y>.
-def stack_id(row):
-    if row["stack"] == BLOOD:
-        return f"{BLOOD}/{row['tile_x']}_{row['tile_y']}"
+# The name used for a stack everywhere: <blood>/<x>_<y> for a tile of the tiled stack `blood`,
+# else the stack name (zea/8, USAF/11).
+def stack_id(row, blood=DEFAULT_CHOICE.blood):
+    if row["stack"] == blood:
+        return f"{blood}/{row['tile_x']}_{row['tile_y']}"
     return row["stack"]
 
 
-# frames_dir/index.txt -> (um_per_step, {stack id: [rows sorted by z_steps]}).
-def read_index(frames_dir):
+# frames_dir/index.txt, tiled stack name -> (um_per_step, {stack id: [rows sorted by z_steps]}).
+def read_index(frames_dir, blood=DEFAULT_CHOICE.blood):
     path = Path(frames_dir) / "index.txt"
     try:
         lines = path.read_text().splitlines()
@@ -123,37 +145,50 @@ def read_index(frames_dir):
             raise M6Error(f"{path} line {n}: a number field is not an integer") from None
         r["z_um_text"] = r["z_um"]
         r["z_um"] = float(r["z_um"])
-        stacks.setdefault(stack_id(r), []).append(r)
+        stacks.setdefault(stack_id(r, blood), []).append(r)
     if um_per_step is None:
         raise M6Error(f"{path}: no '# um_per_step:' header line")
     for sid, rows in stacks.items():
         rows.sort(key=lambda r: r["z_steps"])
         zs = [r["z_steps"] for r in rows]
         if len(set(zs)) != len(zs):
-            raise M6Error(f"{path}: stack {sid} has two planes with the same z")
+            # Rows of several tiles under one name: a tiled stack not named by --blood-stack.
+            tiles = {(r["tile_x"], r["tile_y"]) for r in rows}
+            hint = (f" (it has {len(tiles)} tiles; is it the tiled stack? --blood-stack is "
+                    f"{blood})") if len(tiles) > 1 else ""
+            raise M6Error(f"{path}: stack {sid} has two planes with the same z{hint}")
         if len(zs) < 3:
             raise M6Error(f"{path}: stack {sid} has {len(zs)} planes, fewer than 3")
     return um_per_step, stacks
 
 
 # The stack's plane spacing in steps; every gap must be the same.
-def spacing_steps(rows):
+def spacing_steps(sid, rows):
     gaps = {b["z_steps"] - a["z_steps"] for a, b in zip(rows, rows[1:])}
     if len(gaps) != 1:
-        raise M6Error(f"stack {stack_id(rows[0])}: planes are not evenly spaced ({sorted(gaps)})")
+        raise M6Error(f"stack {sid}: planes are not evenly spaced ({sorted(gaps)})")
     return gaps.pop()
 
 
-# stacks -> the 20 test stacks: zea/8, USAF/11, then 18 blood tiles drawn by random.Random(seed)
-# .sample from the name-sorted list, listed in name order.
-def choose_stacks(stacks, seed=STACK_SEED):
-    for s in FIXED_STACKS:
+# stacks, choice -> the test stacks: the fixed ones, then n_blood tiles drawn by
+# random.Random(seed).sample from the name-sorted other tiles, listed in name order.
+# M6Error if a fixed stack is missing or repeated, n_blood is out of range, or none is chosen.
+def choose_stacks(stacks, choice=DEFAULT_CHOICE):
+    fixed = list(choice.fixed)
+    for s in fixed:
+        if fixed.count(s) > 1:
+            raise M6Error(f"--fixed-stacks names {s} twice")
         if s not in stacks:
-            raise M6Error(f"index.txt has no stack {s}")
-    blood = sorted(s for s in stacks if s.startswith(BLOOD + "/"))
-    if len(blood) < N_BLOOD:
-        raise M6Error(f"index.txt has {len(blood)} blood tiles, fewer than {N_BLOOD}")
-    return FIXED_STACKS + sorted(random.Random(seed).sample(blood, N_BLOOD))
+            raise M6Error(f"--fixed-stacks: index.txt has no stack {s}")
+    blood = sorted(s for s in stacks if s.startswith(choice.blood + "/") and s not in fixed)
+    if choice.n_blood < 0:
+        raise M6Error(f"--n-blood is {choice.n_blood}, below 0")
+    if choice.n_blood > len(blood):
+        raise M6Error(f"--n-blood is {choice.n_blood}, but index.txt has only {len(blood)} "
+                      f"tiles of {choice.blood} to draw from")
+    if not fixed and choice.n_blood == 0:
+        raise M6Error("no test stacks: --fixed-stacks is empty and --n-blood is 0")
+    return fixed + sorted(random.Random(choice.seed).sample(blood, choice.n_blood))
 
 
 # One plane as a 2-D uint8 array.
@@ -195,7 +230,8 @@ def read_picks(path, chosen, stacks):
             raise PicksError(f"picks file {path}: line {line!r} has fewer than 2 fields")
         sid, ztext = f[0], f[1]
         if sid not in chosen:
-            raise PicksError(f"picks file {path}: {sid!r} is not one of the 20 test stacks")
+            raise PicksError(f"picks file {path}: {sid!r} is not one of the {len(chosen)} "
+                             f"test stacks")
         if sid in picks:
             raise PicksError(f"picks file {path}: {sid} has two rows")
         if ztext == "":
@@ -489,11 +525,13 @@ def library_versions():
             f"Pillow {PIL.__version__}, Pillow libjpeg {jpeg}")
 
 
-# The shared header (without comment markers).
+# The shared header (without comment markers); the stack options appear only when not the
+# defaults, so a default run's files stay as before.
 def header_lines(info):
-    return [
-        f"git_commit: {info['commit']}",
-        f"seeds: stacks={STACK_SEED} noise={NOISE_SEED} dark_frame={DARK_SEED}",
+    choice = info["choice"]
+    stack_options = [] if choice.is_default() else [f"stack_options: {choice.options()}"]
+    return [f"git_commit: {info['commit']}"] + stack_options + [
+        f"seeds: stacks={choice.seed} noise={NOISE_SEED} dark_frame={DARK_SEED}",
         f"jpeg_quality: {JPEG_QUALITY} (source: {JPEG_QUALITY_SOURCE})",
         JPEG_LABEL,
         f"picks_file: {info['picks_path']} git_hash {info['picks_hash']}",
@@ -519,14 +557,15 @@ def md_header(title, info):
 
 # ---- the measurement
 
-# frames, picks -> ({file name: text}, [failed checks], rule line), all in memory; PicksError or
-# M6Error first if the input is unusable. rule_timings_from (m6-check) never with results_mode.
-def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timings_from=None):
+# frames, picks, stack choice -> ({file name: text}, [failed checks], rule line), all in memory;
+# PicksError or M6Error first if the input is unusable. rule_timings_from never with results_mode.
+def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timings_from=None,
+        choice=DEFAULT_CHOICE):
     if rule_timings_from is not None and results_mode:
         raise M6Error("--rule-timings-from is for checking a rerun only, not with --results")
     stored_ms = read_rule_timings(rule_timings_from) if rule_timings_from is not None else None
-    um_per_step, stacks = read_index(frames)
-    chosen = choose_stacks(stacks)
+    um_per_step, stacks = read_index(frames, choice.blood)
+    chosen = choose_stacks(stacks, choice)
     # refuses before any scoring
     picks = read_picks(picks_path, chosen, stacks)
     lib = lib or focuslib.FocusLib()
@@ -541,9 +580,10 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timing
     pp = Path(picks_path).resolve()
     shown = pp.relative_to(REPO).as_posix() if pp.is_relative_to(REPO) else str(pp)
     info = {"commit": sha if clean else sha + "-dirty", "picks_path": shown,
-            "picks_hash": picks_hash(picks_path), "frames": "index.txt of the --frames folder"}
+            "picks_hash": picks_hash(picks_path), "frames": "index.txt of the --frames folder",
+            "choice": choice}
 
-    # ---- scoring, criteria, robustness on the 20 stacks
+    # ---- scoring, criteria, robustness on the chosen stacks
     offline_rows = []
     fooled = {m: 0 for m in METRICS}
     fooled_by_cond = {(m, c): 0 for m in METRICS for c in CONDITIONS[1:]}
@@ -553,7 +593,7 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timing
     fit_rows = []
     for k, sid in enumerate(chosen):
         rows = stacks[sid]
-        sp = spacing_steps(rows)
+        sp = spacing_steps(sid, rows)
         um_plane = sp * um_per_step
         pos = [r["z_steps"] / sp for r in rows]
         pick_pos = picks[sid] / sp
@@ -632,10 +672,10 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timing
                 "for_review": "yes" if (not ok and not pick_at_end) else "no",
             })
 
-    # ---- guard on every plane of index.txt, host timing, consensus for blood tiles
+    # ---- guard on every plane of index.txt, host timing, consensus for every stack not fixed
     guard_rows = []
     timings = {m: [] for m in C_METRICS}
-    blood_best = {}
+    consensus_best = {}
     out_d = ctypes.c_double()
     n_timed = 0
     for sid in sorted(stacks):
@@ -666,21 +706,22 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timing
                                "tile_y": r["tile_y"], "plane": r["plane"],
                                "z_steps": r["z_steps"], "planes": "", "rejected": "",
                                "mean": fmt(mean, 2), "bright_level": bright})
-        if sid.startswith(BLOOD + "/"):
-            blood_best[sid] = [rows[sharpest_index(best_scores[m])]["z_steps"] for m in C_METRICS]
+        if sid not in choice.fixed:
+            consensus_best[sid] = [rows[sharpest_index(best_scores[m])]["z_steps"]
+                                   for m in C_METRICS]
     if n_timed < MIN_TIMED_FRAMES:
         failed.append(f"host timing over {n_timed} frames, fewer than {MIN_TIMED_FRAMES}")
     time_ms = {m: statistics.median(timings[m]) for m in C_METRICS}
 
     # ---- reference focus, one row per stack of index.txt
     ref_rows = []
-    for sid in sorted(stacks, key=lambda s: (s not in FIXED_STACKS, s)):
+    for sid in sorted(stacks, key=lambda s: (s not in choice.fixed, s)):
         rows = stacks[sid]
         zs = [r["z_steps"] for r in rows]
-        if sid in FIXED_STACKS:
+        if sid in choice.fixed:
             z, rule = picks[sid], "by_eye_pick"
         else:
-            z, rule = nearest_plane(zs, consensus_z(blood_best[sid])), "four_metric_consensus"
+            z, rule = nearest_plane(zs, consensus_z(consensus_best[sid])), "four_metric_consensus"
         row = next((r for r in rows if r["z_steps"] == z), None)
         if row is None:
             failed.append(f"reference focus for {sid}: z {z} is not a plane")
@@ -793,19 +834,47 @@ def render(info, chosen, offline_rows, fooled_by_cond, fooled, time_ms, n_timed,
         extra=["rows: 'stack' = one per stack (planes, rejected); 'rejected' = one per rejected "
                "plane (mean grey level, brightest-1 % level)"])
     files["m6-fit.csv"] = csv_text(
-        f"{title}: peak fit (focus_params defaults) on the 20 stacks, written by "
+        f"{title}: peak fit (focus_params defaults) on the {len(chosen)} stacks, written by "
         f"tools/m6_offline.py", info,
         ["stack", "metric", "status", "reason", "rejected", "n_fit", "best_z_steps", "peak_z_um",
          "pick_z_um", "peak_minus_pick_planes", "pick_at_end", "for_review"], fit_rows,
         extra=["for_review: yes when the status is not ok and the by-eye pick is not an end plane"])
+    fixed_text = ", ".join(info["choice"].fixed) or "none"
     files["reference-focus.csv"] = csv_text(
         f"{title}: reference focus per stack (docs/notes/decisions.md, \"Reference focus for the "
         f"analysis\"), written by tools/m6_offline.py; read by tools/analyse.py", info,
         ["stack", "tile_x", "tile_y", "z_um", "rule"], ref_rows,
-        extra=["rule: by_eye_pick = the by-eye pick (zea/8, USAF/11); four_metric_consensus = "
+        extra=[f"rule: by_eye_pick = the by-eye pick ({fixed_text}); "
+               "four_metric_consensus = "
                "median of the four C metrics' sharpest-plane z, rounded to the nearest plane "
                "(lower on a tie)"])
     return files
+
+
+# argparse type for --fixed-stacks: "a,b" -> ("a", "b"); "" -> no fixed stacks.
+def stack_list(text):
+    names = tuple(n.strip() for n in text.split(",")) if text.strip() else ()
+    if any(not n for n in names):
+        raise argparse.ArgumentTypeError(f"{text!r} has an empty stack name")
+    return names
+
+
+# The four stack options, shared with m6_sheet.py.
+def add_stack_options(ap):
+    d = DEFAULT_CHOICE
+    ap.add_argument("--fixed-stacks", type=stack_list, default=d.fixed, metavar="A,B",
+                    help="stacks always tested, each with a by-eye pick as its reference focus "
+                         f"(default {','.join(d.fixed)}; empty for none)")
+    ap.add_argument("--blood-stack", default=d.blood,
+                    help=f"the tiled stack in index.txt to draw tiles from (default {d.blood})")
+    ap.add_argument("--n-blood", type=int, default=d.n_blood,
+                    help=f"how many of its tiles to draw (default {d.n_blood})")
+    ap.add_argument("--stack-seed", type=int, default=d.seed,
+                    help=f"seed for drawing the tiles (default {d.seed})")
+
+
+def stack_choice(a):
+    return StackChoice(a.fixed_stacks, a.blood_stack, a.n_blood, a.stack_seed)
 
 
 OUTPUT_FILES = ["m6-offline.csv", "m6-offline.md", "m6-rule.md", "m6-guard.csv", "m6-fit.csv",
@@ -825,10 +894,12 @@ def main(argv=None):
     ap.add_argument("--rule-timings-from", metavar="M6_RULE_MD",
                     help="apply the rule's time test to the timings stored in this m6-rule.md "
                          "instead of this run's (make m6-check)")
+    add_stack_options(ap)
     a = ap.parse_args(argv)
     try:
         files, failed, rule_line = run(a.frames, a.picks, results_mode=a.results,
-                                       rule_timings_from=a.rule_timings_from)
+                                       rule_timings_from=a.rule_timings_from,
+                                       choice=stack_choice(a))
     except PicksError as e:
         print(f"m6_offline: refused, nothing written: {e}", file=sys.stderr)
         return 1
