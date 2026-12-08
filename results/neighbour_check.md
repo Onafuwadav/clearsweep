@@ -1,11 +1,11 @@
 # Neighbouring-tile focus check
 
 ```
-git_commit: 649f4fa16f3e48706a058eee7199a55b7132885b
-options: --frames ~/clearsweep-data/frames --out results --row-axis y --threshold-um 2.0
+git_commit: b241e583b2a458b5bb206c036bcd4812c1c15eb9
+options: --row-axis y --threshold-um 2.0
 um_per_step: 0.05
 um_per_step_source: index.txt header
-frames_index_git_commit: 559eda2f011d093fc380a8312e513fd5f1cf813c
+frames_index_git_commit: 3de48579204e4b03080fe407e6ffc57c8126c410
 kind: host check (Python on the host, not the QNX focus library)
 brenner: sum over every row r and column c = 0..W-3 of (I[r,c+2] - I[r,c])^2, 8-bit grey, 64-bit integers, no threshold (Brenner et al. 1976)
 order: snake, rows share one y, rows in increasing y, first row in increasing x, then alternating
