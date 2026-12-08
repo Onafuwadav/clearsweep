@@ -1,5 +1,5 @@
 # ClearSweep measurement 6, offline half: peak fit (focus_params defaults) on the 20 stacks, written by tools/m6_offline.py
-# git_commit: 12e3d5815452fa1e0d7b6d1ae6aded6a508a2211
+# git_commit: 7a128e579317e94f28866e63978c095db56aa4d1
 # seeds: stacks=19 noise=1902 dark_frame=1903
 # jpeg_quality: 75 (source: OpenFlexure server v2.10.1, openflexure_microscope/camera/pi.py line 96 (self.mjpeg_quality: int = 75) used for the MJPEG stream at line 419, with bitrate control off (line 97: mjpeg_bitrate = -1; line 420); read only, not copied. The v3.0.0-beta1 server states no quality: its low-resolution stream uses MJPEGEncoder(100000000), a bitrate of 100 Mbit/s (things/camera/picamera.py line 510))
 # jpeg_size: an approximation of OpenFlexure's colour hardware encoder; computed on grey frames (Pillow, in memory, quality 75)
@@ -8,8 +8,8 @@
 # libfocus: build/libfocus.so built from lib/focus/focus.c
 # versions: python 3.12.3, numpy 1.26.4, Pillow 10.2.0, Pillow libjpeg 8.0
 # synthetic: dimmed x0.5 (ASSUMPTION); noisy sigma 5.0 (ASSUMPTION); dark_frame mean 10.0 sigma 2.0 (ASSUMPTION). SYNTHETIC: the conditions dimmed, noisy and dark_frame are made-up changes of the real stacks (seeded), not real frames
-# for_david: yes when the status is not ok and the by-eye pick is not an end plane
-stack,metric,status,reason,rejected,n_fit,best_z_steps,peak_z_um,pick_z_um,peak_minus_pick_planes,pick_at_end,for_david
+# for_review: yes when the status is not ok and the by-eye pick is not an end plane
+stack,metric,status,reason,rejected,n_fit,best_z_steps,peak_z_um,pick_z_um,peak_minus_pick_planes,pick_at_end,for_review
 zea/8,brenner,ok,none,0,7,7835,391.7023,392.7500,-1.0477,no,no
 zea/8,tenengrad,ok,none,0,8,7835,391.4606,392.7500,-1.2894,no,no
 zea/8,laplacian,ok,none,0,6,7835,392.3637,392.7500,-0.3863,no,no

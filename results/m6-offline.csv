@@ -1,5 +1,5 @@
 # ClearSweep measurement 6, offline half: Sun et al. criteria per stack, metric and condition, written by tools/m6_offline.py
-# git_commit: 12e3d5815452fa1e0d7b6d1ae6aded6a508a2211
+# git_commit: 7a128e579317e94f28866e63978c095db56aa4d1
 # seeds: stacks=19 noise=1902 dark_frame=1903
 # jpeg_quality: 75 (source: OpenFlexure server v2.10.1, openflexure_microscope/camera/pi.py line 96 (self.mjpeg_quality: int = 75) used for the MJPEG stream at line 419, with bitrate control off (line 97: mjpeg_bitrate = -1; line 420); read only, not copied. The v3.0.0-beta1 server states no quality: its low-resolution stream uses MJPEGEncoder(100000000), a bitrate of 100 Mbit/s (things/camera/picamera.py line 510))
 # jpeg_size: an approximation of OpenFlexure's colour hardware encoder; computed on grey frames (Pillow, in memory, quality 75)

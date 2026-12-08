@@ -1,6 +1,6 @@
 # ClearSweep measurement 6, offline half: summary
 
-- git_commit: 12e3d5815452fa1e0d7b6d1ae6aded6a508a2211
+- git_commit: 7a128e579317e94f28866e63978c095db56aa4d1
 - seeds: stacks=19 noise=1902 dark_frame=1903
 - jpeg_quality: 75 (source: OpenFlexure server v2.10.1, openflexure_microscope/camera/pi.py line 96 (self.mjpeg_quality: int = 75) used for the MJPEG stream at line 419, with bitrate control off (line 97: mjpeg_bitrate = -1; line 420); read only, not copied. The v3.0.0-beta1 server states no quality: its low-resolution stream uses MJPEGEncoder(100000000), a bitrate of 100 Mbit/s (things/camera/picamera.py line 510))
 - jpeg_size: an approximation of OpenFlexure's colour hardware encoder; computed on grey frames (Pillow, in memory, quality 75)
@@ -90,12 +90,12 @@ CPU: 11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz [host timing, not QNX]
 
 | metric | median ms per frame |
 | --- | --- |
-| brenner | 0.3709 [host timing, not QNX] |
-| tenengrad | 1.0521 [host timing, not QNX] |
-| laplacian | 0.5508 [host timing, not QNX] |
-| normvar | 0.2537 [host timing, not QNX] |
+| brenner | 0.3848 [host timing, not QNX] |
+| tenengrad | 1.1082 [host timing, not QNX] |
+| laplacian | 0.5825 [host timing, not QNX] |
+| normvar | 0.2707 [host timing, not QNX] |
 
-## For the owner (task 19, "the owner decides")
+## For review
 
 - Dark-frame guard: 0 planes of index.txt rejected (listed in m6-guard.csv with mean and brightest-1 % level).
-- Peak fit: 1 stack and metric pairs with EDGE or LOW_SIGNAL whose by-eye pick is not an end plane (m6-fit.csv, for_david = yes).
+- Peak fit: 1 stack and metric pairs with EDGE or LOW_SIGNAL whose by-eye pick is not an end plane (m6-fit.csv, for_review = yes).

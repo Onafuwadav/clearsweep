@@ -1,5 +1,5 @@
 # ClearSweep measurement 6, offline half: reference focus per stack (docs/notes/decisions.md, "Reference focus for the analysis"), written by tools/m6_offline.py; read by tools/analyse.py
-# git_commit: 12e3d5815452fa1e0d7b6d1ae6aded6a508a2211
+# git_commit: 7a128e579317e94f28866e63978c095db56aa4d1
 # seeds: stacks=19 noise=1902 dark_frame=1903
 # jpeg_quality: 75 (source: OpenFlexure server v2.10.1, openflexure_microscope/camera/pi.py line 96 (self.mjpeg_quality: int = 75) used for the MJPEG stream at line 419, with bitrate control off (line 97: mjpeg_bitrate = -1; line 420); read only, not copied. The v3.0.0-beta1 server states no quality: its low-resolution stream uses MJPEGEncoder(100000000), a bitrate of 100 Mbit/s (things/camera/picamera.py line 510))
 # jpeg_size: an approximation of OpenFlexure's colour hardware encoder; computed on grey frames (Pillow, in memory, quality 75)
@@ -8,7 +8,7 @@
 # libfocus: build/libfocus.so built from lib/focus/focus.c
 # versions: python 3.12.3, numpy 1.26.4, Pillow 10.2.0, Pillow libjpeg 8.0
 # synthetic: dimmed x0.5 (ASSUMPTION); noisy sigma 5.0 (ASSUMPTION); dark_frame mean 10.0 sigma 2.0 (ASSUMPTION). SYNTHETIC: the conditions dimmed, noisy and dark_frame are made-up changes of the real stacks (seeded), not real frames
-# rule: by_eye_pick = the owner's pick (zea/8, USAF/11); four_metric_consensus = median of the four C metrics' sharpest-plane z, rounded to the nearest plane (lower on a tie)
+# rule: by_eye_pick = the by-eye pick (zea/8, USAF/11); four_metric_consensus = median of the four C metrics' sharpest-plane z, rounded to the nearest plane (lower on a tie)
 stack,tile_x,tile_y,z_um,rule
 USAF/11,0,0,91.7000,by_eye_pick
 zea/8,0,0,392.7500,by_eye_pick
