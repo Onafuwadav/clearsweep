@@ -213,5 +213,16 @@ file; only the project owner changes it.
 - **Agent files live outside the repo** in a private folder: prompts, tasks, handoffs, reviews,
   overseer scripts and the rules file. The public repo holds only the project.
 
+- **Stopped scans are an m3 result.** In the first measurement batch, every repeat of m3 at
+  4 x T load with inheritance off stopped early at `scand`'s camera-fault limit. The faults were
+  `focusd`'s frame-clock deadline running out while `camd` was alive but starved: `superd` made
+  no restarts and `camd` exited normally. The same load with inheritance on completed.
+  - The stopped runs are kept as data, from the guest's `failed/` folder, and reported by script:
+    how far each scan got, which faults stopped it, and `superd`'s ping waits. They are not rerun.
+  - The fault limit, the immediate retries and the deadline are unchanged; changing them after
+    seeing the data would be tuning.
+  - The analysis counts a stopped scan as a result of its config, never drops it, and says
+    plainly when the retries used up the limit before `superd`'s hang detection could act.
+
 ## Open
 - None.
