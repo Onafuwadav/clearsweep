@@ -25,7 +25,7 @@ running (start order: `src/superd/README.md`).
 | `scand.method` | `clearsweep` | the method `focusd` uses: `clearsweep`, `flowb`, `flowb_ramps` or `stopgo` |
 | `scand.tiles` | 100 | how many tiles to scan, the first ones in snake order |
 | `scand.stack` | `tile_example` | the stack whose tiles are scanned: `tile_example` (blood), `zea/8` or `USAF/11` |
-| `scand.drift_tracking` | `off` | `on`: each sweep is centred on its stack middle plus the drift-tracking offset (below); `off`: on the stack middle alone. Off by default: at the measurement drift (staged's default 0.001 µm/s) task 24's scan test found 4 of 20 sweeps with an out-of-stack frame with tracking on, 0 of 20 with it off (`docs/notes/decisions.md`, "Tracking stays on unless ...") |
+| `scand.drift_tracking` | `off` | `on`: each sweep is centred on its stack middle plus the drift-tracking offset (below); `off`: on the stack middle alone. Off by default, by the owner's decision in `docs/notes/decisions.md` ("Tracking stays on unless ..."): at the measurement drift, tracking on gave more sweeps with an out-of-stack frame than off in `make scan-test`, which reproduces it |
 
 Any other `scand.*` key, or an unknown `run.*` key, is refused at start (exit 1).
 
