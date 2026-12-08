@@ -9,3 +9,8 @@ __pycache__/
 /qnx-guest
 skills-lock.json
 .claude/skills/
+agents/
+CLAUDE.md
+.claude/
+dev.mk
+README_info.md
