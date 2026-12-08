@@ -1,21 +1,5 @@
 #!/usr/bin/env bash
-# qnx/deploy-frames.sh <frames folder> <stacks.conf>: copy the converted frames folder and the
-# stack list into the QNX guest's data area, for superd to load into the frame store.
-#
-#   <frames folder>  the folder tools/convert.py wrote (index.txt and one folder per stack)
-#   <stacks.conf>    the list of stacks superd loads (src/superd/stacks.conf)
-#
-# In the guest they become $GUEST_WORK_DIR/frames/ and $GUEST_WORK_DIR/stacks.conf
-# ($GUEST_WORK_DIR is in qnx/config.sh, on the persistent /data partition).
-#
-# The frames are copied once. After a copy the script leaves a marker file,
-# frames/.deployed, holding a fingerprint of the host folder: a SHA-256 of index.txt and of the
-# list of every file's size and path. When the guest's marker matches the host folder, nothing
-# is copied again. A changed folder is copied in full into frames.new/, checked (same number
-# of files and bytes as the host), and only then put in place of the old frames/, so a copy
-# that stops half way never looks complete. stacks.conf is small and is copied every time.
-#
-# Waits for, and holds, the guest lock while it works.
+# deploy-frames.sh <frames> <stacks.conf>: copies both to the guest's work folder for superd.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 

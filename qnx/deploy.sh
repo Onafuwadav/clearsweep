@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# qnx/deploy.sh [-d <guest folder>] <files or folders...>: copy files into the QNX guest.
-# The default guest folder is $GUEST_WORK_DIR (qnx/config.sh), on the persistent /data
-# partition; it is created if missing. Folders are copied with everything in them; file modes
-# (so "executable") are kept.
-#
-# Waits for, and holds, the guest lock while copying.
+# deploy.sh [-d <guest folder>] <files...>: copies files into the guest, keeping modes.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 

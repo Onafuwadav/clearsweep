@@ -1,26 +1,5 @@
-/*
- * tests/qnx/test_staged.c: starts staged in the QNX guest and sends it every command.
- * Run by `make qnx-test`, from the guest folder qnx/qnx-test.sh copies into: there it finds
- * ./bin/staged, ./tests/fixtures/tiles/index.txt (8 made-up tiles, numbered as in
- * tests/fixtures/README.md) and ./tests/fixtures/run-info.txt (made up). It writes its own
- * config files and staged's logs under ./staged-test/, emptied first.
- *
- * Needs root (staged registers /dev paths) and no other staged running.
- *
- * Main run (staged.cmd_delay_ms = 50, drift 0, backlash 6.9, speed 10, accel 100, step 0.05,
- * xy delay 300 ms). Expected values are worked out by hand in the comments, from the
- * trapezoid formulas in tests/test_motion.c: with v = 10 and a = 100, speeding up takes 0.1 s
- * and 0.5 um, and so does slowing down.
- *
- * Exit code 0 if every check passed.
- *
- * QNX calls, besides staged's own (see src/staged/staged.c):
- *   devctl(fd, cmd, &buf, size, NULL)   d/devctl.html: send one command; EOK or an error.
- *   TimerTimeout()  t/timertimeout.html: a deadline on the next blocking kernel call.
- *   open("/proc/<pid>/ctl"), devctl(DCMD_PROC_TIDSTATUS)  read a thread's priority and policy.
- *   shm_open(), ftruncate(), mmap()  make the stand-in ping counter.
- *   fork(), execv(), kill(), waitpid()  start and stop staged.
- */
+// Guest test (root): starts staged and checks every command against hand-worked motion.
+
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -47,7 +26,8 @@
 #define S  INT64_C(1000000000)
 #define WORK "staged-test"
 #define PING_SHM "/cs-test-staged-pings"
-#define DELAY (50 * MS)       /* staged.cmd_delay_ms in the main run */
+// staged.cmd_delay_ms in the main run
+#define DELAY (50 * MS)
 
 static int passed, failed;
 
@@ -97,7 +77,7 @@ static int write_file(const char *path, const char *text)
     return fclose(f);
 }
 
-/* Whole file into buf (NUL-terminated); returns its length or -1. */
+// Whole file into buf (NUL-terminated); returns its length or -1.
 static long read_file(const char *path, char *buf, size_t size)
 {
     FILE *f = fopen(path, "r");
@@ -108,10 +88,10 @@ static long read_file(const char *path, char *buf, size_t size)
     return (long)n;
 }
 
-/* ---- starting and stopping staged ------------------------------------------------------- */
+// ---- starting and stopping staged -------------------------------------------------------
 
-/* Start ./bin/staged with the given config (and the log options if logdir); stdout and
- * stderr go to WORK/<tag>.out and WORK/<tag>.err. Returns the pid, or -1. */
+// Start ./bin/staged with the given config (and the log options if logdir); stdout and
+// stderr go to WORK/<tag>.out and WORK/<tag>.err. Returns the pid, or -1.
 static pid_t start_staged(const char *conf, const char *logdir, const char *tag)
 {
     char out[256], err[256];
@@ -140,8 +120,8 @@ static pid_t start_staged(const char *conf, const char *logdir, const char *tag)
     return pid;
 }
 
-/* Wait for /dev/focus to appear (staged registered it). 0 if it did, -1 if staged exited or
- * 5 s passed. */
+// Wait for /dev/focus to appear (staged registered it). 0 if it did, -1 if staged exited or
+// 5 s passed.
 static int wait_ready(pid_t pid)
 {
     for (int i = 0; i < 500; i++) {
@@ -155,8 +135,8 @@ static int wait_ready(pid_t pid)
     return -1;
 }
 
-/* Wait up to 5 s for pid to exit; its exit code, or -1 (killed, or did not exit: then it is
- * killed with SIGKILL). */
+// Wait up to 5 s for pid to exit; its exit code, or -1 (killed, or did not exit: then it is
+// killed with SIGKILL).
 static int wait_exit(pid_t pid)
 {
     for (int i = 0; i < 500; i++) {
@@ -170,7 +150,7 @@ static int wait_exit(pid_t pid)
     return -1;
 }
 
-/* ---- commands ------------------------------------------------------------------------- */
+// ---- commands -------------------------------------------------------------------------
 
 static int fd_focus = -1, fd_sim = -1;
 
@@ -223,7 +203,7 @@ static int cmd_pos_at(int fd, int64_t t, struct cs_pos_at_out *out)
     return rc;
 }
 
-/* True z at t from /dev/focus_sim; NAN if refused. */
+// True z at t from /dev/focus_sim; NAN if refused.
 static double true_at(int64_t t)
 {
     struct cs_pos_at_out o;
@@ -235,8 +215,7 @@ static int tile_at(int64_t t)
     return cmd_pos_at(fd_sim, t, &o) == EOK ? o.tile : -99;
 }
 
-/* The plan's commanded z at t, worked out the way a controller would: lib/motion from the
- * plan's fields alone. */
+// plan, t -> commanded z at t, as a controller would work it out from the plan's fields alone.
 static double commanded(const struct cs_plan *p, int64_t t)
 {
     struct motion_move m;
@@ -254,14 +233,14 @@ static void check_plan(const struct cs_plan *p, double z0, double z1, double spe
           "%s: plan z %.4f -> %.4f, speed %g, accel %g, %.3f ms (expected %.4f -> %.4f, %g, "
           "%g, %.3f ms)", what, p->z0_um, p->z1_um, p->speed_um_s, p->accel_um_s2,
           (double)(p->t_end_ns - p->t0_ns) / 1e6, z0, z1, speed, accel, (double)duration / 1e6);
-    /* lib/motion, given only the plan's fields, finds the same end time. */
+    // lib/motion, given only the plan's fields, finds the same end time.
     struct motion_move m;
     CHECK(motion_move_plan(&m, p->t0_ns, p->z0_um, p->z1_um, p->speed_um_s, p->accel_um_s2)
           == MOTION_OK && m.t_end_ns == p->t_end_ns,
           "%s: the plan's fields rebuild its end time with lib/motion", what);
 }
 
-/* ---- the XY move in a second thread ---------------------------------------------------- */
+// ---- the XY move in a second thread ----------------------------------------------------
 
 struct xy_call {
     int tile, rc;
@@ -278,15 +257,15 @@ static void *xy_thread(void *arg)
     return NULL;
 }
 
-/* ---- the tests ------------------------------------------------------------------------- */
+// ---- the tests -------------------------------------------------------------------------
 
 static void test_paths_and_start(pid_t pid)
 {
     printf("== start position, paths, priority\n");
     struct cs_pos p;
     int rc = cmd_get_pos(&p);
-    /* Tile 0 of the fixture is (-4000, 800), planes -83.1 and -82.6: middle -82.85, which is
-     * -1657 whole steps of 0.05. */
+    // Tile 0 of the fixture is (-4000, 800), planes -83.1 and -82.6: middle -82.85, which is
+    // -1657 whole steps of 0.05.
     CHECK(rc == EOK && p.tile == 0 && near(p.z_reported_um, -82.85) && near(p.step_um, 0.05),
           "GET_POS at start: %s, tile %d, reported z %.4f, step %g (expected tile 0, -82.85, "
           "0.05)", ename(rc), p.tile, p.z_reported_um, p.step_um);
@@ -305,7 +284,7 @@ static void test_paths_and_start(pid_t pid)
           stat(CS_PATH_FOCUS_SIM, &st) == 0 && (st.st_mode & 0777) == 0600,
           "both paths are root-only (mode 0600) until secpol is set up");
 
-    /* staged's receiving thread (thread 1) at rest: SCHED_FIFO, priority 10. */
+    // staged's receiving thread (thread 1) at rest: SCHED_FIFO, priority 10.
     char path[64];
     snprintf(path, sizeof path, "/proc/%d/ctl", (int)pid);
     int fd = open(path, O_RDONLY);
@@ -320,14 +299,14 @@ static void test_paths_and_start(pid_t pid)
           ts.priority, ts.real_priority, ts.policy == SCHED_FIFO ? "FIFO" : "other");
 }
 
-/* Take-up down, up to the sweep's start, the sweep, then a reversal down. */
+// Take-up down, up to the sweep's start, the sweep, then a reversal down.
 static void test_moves(void)
 {
     struct cs_plan p1, p2, p3, p4, pb;
     int rc;
 
     printf("== MOVE 1: take-up down, -82.85 -> -97 (14.15 um)\n");
-    /* 0.1 s up to speed + (14.15 - 1.0) / 10 = 1.315 s cruise + 0.1 s down = 1.515 s. */
+    // 0.1 s up to speed + (14.15 - 1.0) / 10 = 1.315 s cruise + 0.1 s down = 1.515 s.
     rc = cmd_move(-97.0, 0, &p1);
     CHECK(rc == EOK, "MOVE -97 at speed 0 (= the stage's 10): %s", ename(rc));
     check_plan(&p1, -82.85, -97.0, 10.0, 100.0, 1515 * MS, "MOVE 1");
@@ -346,12 +325,8 @@ static void test_moves(void)
     rc = cmd_move(200000.0, 0, &pb);
     CHECK(rc == EINVAL, "MOVE to 200000 um: %s (expected EINVAL)", ename(rc));
 
-    /* True z going down: the stage hangs backlash (6.9) above the command, starting from
-     * -82.85, and the true motion runs 50 ms late. t = T1 + delay + tau, commanded at tau:
-     *   tau 0.03 s before the delay (t = T1 + 30 ms): not moving, -82.85.
-     *   tau 0.5: s = 0.5 + 10 * 0.4 = 4.5, c = -87.35, c + 6.9 = -80.45 > -82.85: -82.85.
-     *   tau 1.0: s = 0.5 + 10 * 0.9 = 9.5, c = -92.35, c + 6.9 = -85.45.
-     *   end: -97 + 6.9 = -90.1. */
+    // Down with the 50 ms delay, true z hangs 6.9 above the command from -82.85: still -82.85 at
+    // tau 0.03 s and 0.5 s (c + 6.9 = -80.45), -85.45 at tau 1.0 s, -90.1 at the end.
     int64_t T1 = p1.t0_ns;
     double z;
     z = true_at(T1 + 30 * MS);
@@ -370,10 +345,8 @@ static void test_moves(void)
           "(expected -97.0; the controller does not see the backlash)", pos.z_reported_um);
 
     printf("== MOVE 2: up to the sweep start, -97 -> -88 (9 um, more than the backlash)\n");
-    /* 0.1 + (9 - 1) / 10 + 0.1 = 1.0 s. Going up, true z = max(-90.1, commanded):
-     *   tau 0.5: s = 0.5 + 10 * 0.4 = 4.5, c = -92.5: still -90.1 (taking up the backlash).
-     *   tau 0.9: s = 0.5 + 10 * 0.8 = 8.5, c = -88.5: -88.5 (backlash taken up).
-     *   end: -88.0. */
+    // Up 1.0 s, true z = max(-90.1, commanded): -90.1 at tau 0.5 s (c -92.5, taking up backlash),
+    // -88.5 at tau 0.9 s, -88.0 at the end.
     rc = cmd_move(-88.0, 10.0, &p2);
     CHECK(rc == EOK, "MOVE -88: %s", ename(rc));
     check_plan(&p2, -97.0, -88.0, 10.0, 100.0, 1000 * MS, "MOVE 2");
@@ -389,12 +362,12 @@ static void test_moves(void)
     rc = cmd_sweep(-87.0, -78.0, 0, &pb);
     CHECK(rc == EINVAL, "SWEEP from -87 while the stage is at -88: %s (expected EINVAL)",
           ename(rc));
-    /* 0.1 + (10 - 1) / 10 + 0.1 = 1.1 s. */
+    // 0.1 + (10 - 1) / 10 + 0.1 = 1.1 s.
     rc = cmd_sweep(-88.0, -78.0, 10.0, &p3);
     CHECK(rc == EOK, "SWEEP -88 -> -78: %s", ename(rc));
     check_plan(&p3, -88.0, -78.0, 10.0, 100.0, 1100 * MS, "SWEEP");
-    /* Reported z during the sweep: the plan's commanded z at the reply's time, rounded to a
-     * whole step of 0.05 (a controller can work this out; checked at 5 points). */
+    // Reported z during the sweep: the plan's commanded z at the reply's time, rounded to a 0.05 µm
+    // step (a controller can work this out; checked at 5 points).
     int ok_rep = 1, ok_step = 1, n = 0;
     for (int64_t t = p3.t0_ns + 150 * MS; t < p3.t_end_ns; t += 200 * MS, n++) {
         sleep_until(t);
@@ -410,9 +383,8 @@ static void test_moves(void)
     CHECK(ok_rep && n == 5, "reported z = commanded z rounded to a whole step, at %d points", n);
     CHECK(ok_step, "every reported z is a whole number of 0.05 um steps");
     sleep_until(p3.t_end_ns + DELAY + 20 * MS);
-    /* True z lags the commanded path by the 50 ms command delay. At tau 0.55 s commanded
-     * z = -88 + 0.5 + 10 * 0.45 = -83.0; true z at T3 + 0.55 s is the commanded z of
-     * tau 0.50: -88 + 0.5 + 10 * 0.4 = -83.5, and true z at T3 + 0.60 s is -83.0. */
+    // True z lags commanded by the 50 ms delay: commanded at tau 0.55 s is -83.0, true is -83.5
+    // (commanded at tau 0.50 s), and true at tau 0.60 s is -83.0.
     double c55 = commanded(&p3, p3.t0_ns + 550 * MS);
     CHECK(near(c55, -83.0), "commanded z at T3 + 0.55 s: %.6f (expected -83.0)", c55);
     z = true_at(p3.t0_ns + 550 * MS);
@@ -427,8 +399,8 @@ static void test_moves(void)
           "z 50 ms earlier, %.6f)", z, c_end);
 
     printf("== MOVE 4: reversal, -78 -> -88 (10 um down)\n");
-    /* 1.1 s. Going down from true -78: true = min(-78, c + 6.9); end -88 + 6.9 = -81.1.
-     * At tau 0.3: s = 0.5 + 10 * 0.2 = 2.5, c = -80.5, c + 6.9 = -73.6 > -78: still -78. */
+    // 1.1 s. Going down from true -78: true = min(-78, c + 6.9); end -88 + 6.9 = -81.1.
+    // At tau 0.3: s = 0.5 + 10 * 0.2 = 2.5, c = -80.5, c + 6.9 = -73.6 > -78: still -78.
     rc = cmd_move(-88.0, 0, &p4);
     CHECK(rc == EOK, "MOVE -88: %s", ename(rc));
     check_plan(&p4, -78.0, -88.0, 10.0, 100.0, 1100 * MS, "MOVE 4");
@@ -441,8 +413,8 @@ static void test_moves(void)
     CHECK(near(z, -81.1) && near(pos.z_reported_um, -88.0), "after the reversal: true %.6f, "
           "reported %.6f (expected -81.1 and -88.0: 6.9 um of backlash)", z, pos.z_reported_um);
 
-    /* Five moves since start (start, 1, 2, sweep, 4): lib/motion keeps 4, so a time before
-     * MOVE 1 can no longer be answered. */
+    // Five moves since start (start, 1, 2, sweep, 4): lib/motion keeps 4, so a time before
+    // MOVE 1 can no longer be answered.
     struct cs_pos_at_out o;
     rc = cmd_pos_at(fd_sim, T1 - 10 * MS, &o);
     CHECK(rc == ERANGE, "POS_AT from before the 4 kept moves: %s (expected ERANGE)", ename(rc));
@@ -462,7 +434,7 @@ static void test_move_xy(void)
           "MOVE_XY to the current tile 0: %s, no delay (%lld ns)", ename(rc),
           (long long)(out.t_arrive_ns - out.t_cmd_ns));
 
-    /* To tile 3 in a second thread; meanwhile staged must keep answering others. */
+    // To tile 3 in a second thread; meanwhile staged must keep answering others.
     struct xy_call c = { .tile = 3 };
     pthread_t th;
     pthread_create(&th, NULL, xy_thread, &c);
@@ -493,7 +465,7 @@ static void test_move_xy(void)
     double z = true_at(c.out.t_arrive_ns);
     CHECK(near(z, -81.1), "true z after the XY move: %.6f (expected -81.1: z does not change)", z);
 
-    /* A client that gives up while staged holds its MOVE_XY: TimerTimeout() of 50 ms. */
+    // A client that gives up while staged holds its MOVE_XY: TimerTimeout() of 50 ms.
     uint64_t deadline = 50 * MS;
     t = now_ns();
     TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline, NULL);
@@ -507,22 +479,22 @@ static void test_move_xy(void)
           "(expected 6)", pos.tile);
 }
 
-/* Second run: no ramp, drift from the seed, no command delay. */
+// Second run: no ramp, drift from the seed, no command delay.
 static void test_no_ramp_and_drift(void)
 {
     printf("== no ramp (staged.accel_um_s2 = 0) and seeded drift (0.01 um/s, seed 1002)\n");
     struct cs_plan p;
     int rc = cmd_move(-81.85, 0, &p);
-    /* From -82.85 up 1 um at a constant 10 um/s: 1 / 10 = 0.1 s, accel 0 in the plan. */
+    // From -82.85 up 1 µm at a constant 10 µm/s: 0.1 s, accel 0 in the plan.
     CHECK(rc == EOK, "MOVE -81.85: %s", ename(rc));
     check_plan(&p, -82.85, -81.85, 10.0, 0.0, 100 * MS, "no-ramp MOVE");
-    /* Half way: 0.05 s at 10 um/s = 0.5 um, a straight line: -82.35 (with drift added). */
+    // Half way: 0.05 s at 10 um/s = 0.5 um, a straight line: -82.35 (with drift added).
     usleep(300000);
     double c = commanded(&p, p.t0_ns + 50 * MS);
     CHECK(near(c, -82.35), "commanded z half way: %.6f (expected -82.35)", c);
 
-    /* Drift at rest: true z changes by rate * time. The rate, drawn from seed 1002 by
-     * lib/motion (pinned by hand in tests/test_motion.c for another seed). */
+    // Drift at rest: true z changes by rate * time. The rate, drawn from seed 1002 by
+    // lib/motion (pinned by hand in tests/test_motion.c for another seed).
     struct motion_params mp;
     motion_params_default(&mp);
     mp.drift_um_s = 0.01;
@@ -533,14 +505,14 @@ static void test_no_ramp_and_drift(void)
     double za = true_at(ta), zb = true_at(tb);
     CHECK(fabs((zb - za) - rate) < 1e-9 && rate != 0.0, "true z over 1 s at rest moved %.10f "
           "um (expected the seed's rate x 1 s = %.10f)", zb - za, rate);
-    /* And at the move's end the true z is the target plus the drift so far. */
+    // And at the move's end the true z is the target plus the drift so far.
     struct cs_pos pos;
     cmd_get_pos(&pos);
     CHECK(near(pos.z_reported_um, -81.85), "reported z %.6f (expected -81.85: drift is not "
           "reported)", pos.z_reported_um);
 }
 
-/* ---- the log ----------------------------------------------------------------------------- */
+// ---- the log -----------------------------------------------------------------------------
 
 static char file_buf[65536];
 
@@ -562,7 +534,7 @@ static void test_log(void)
     CHECK(len > clen && strcmp(file_buf + len - clen, closing) == 0,
           "ends with the ping counter's value: # pings: 7");
 
-    /* The rows, in order: every accepted move command, refused ones not logged. */
+    // The rows, in order: every accepted move command, refused ones not logged.
     const char *want[] = {
         ",move,0,-97.000000,-90.100000\n",
         ",move,0,-88.000000,-88.000000\n",
@@ -589,8 +561,8 @@ static void test_log(void)
           "kind, tile, target and true end z (%d matched)", rows);
 }
 
-/* The log array holds 13,000 rows. The no-ramp run has logged 1 (its MOVE); 13,000 instant
- * MOVE_XY commands to the current tile make 13,001: 1 must be dropped and reported. */
+// The log array holds 13,000 rows. The no-ramp run has logged 1 (its MOVE); 13,000 instant
+// MOVE_XY commands to the current tile make 13,001: 1 must be dropped and reported.
 static void test_log_full(void)
 {
     printf("== log full: 13000 more commands\n");
@@ -636,7 +608,7 @@ int main(void)
         printf("FAIL: cannot make %s\n", WORK);
         return 1;
     }
-    /* The stand-in for superd's ping counter: 8 bytes holding 7. */
+    // The stand-in for superd's ping counter: 8 bytes holding 7.
     shm_unlink(PING_SHM);
     int sfd = shm_open(PING_SHM, O_RDWR | O_CREAT, 0600);
     uint64_t *pings = MAP_FAILED;
@@ -648,7 +620,7 @@ int main(void)
     }
     *pings = 7;
 
-    /* ---- config refusals ---- */
+    // ---- config refusals ----
     printf("== config: unknown keys are refused\n");
     const char *bad[][2] = {
         { "bad-key", "run.base_seed = 1\nrun.repeat = 0\nstaged.sped_um_s = 10\n" },
@@ -668,7 +640,7 @@ int main(void)
               "%s: exit %d, message: %s", bad[i][0], code, strtok(file_buf, "\n"));
     }
 
-    /* ---- main run ---- */
+    // ---- main run ----
     write_file(WORK "/main.conf",
                "# test_staged main run\n"
                "run.base_seed = 1\nrun.repeat = 0\n"
@@ -701,7 +673,7 @@ int main(void)
           "paths gone", code);
     test_log();
 
-    /* ---- second run: no ramp, seeded drift ---- */
+    // ---- second run: no ramp, seeded drift ----
     write_file(WORK "/noramp.conf",
                "run.base_seed = 1000\nrun.repeat = 2\n"
                "staged.accel_um_s2 = 0\nstaged.drift_um_s = 0.01\n");

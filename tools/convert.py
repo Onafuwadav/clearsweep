@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""Convert the OpenFlexure focal stacks into raw grey frames plus an index.
-
-Reads three archives in place (never unpacks them to disk):
-  tile_example.zip  100 blood-smear tiles, 9 full-resolution JPEGs each
-  zea.zip           stack 8, uses the <z>_SD.jpeg copies
-  USAF.zip          stack 11, uses the <z>_SD.jpeg copies
-
-Produces the folder --out holding:
-  <stack>/.../<z>.raw  one file per plane: 832 x 624 bytes, 8-bit grey, row by row, no header
-  index.txt            one line per plane, for C code (plain text, whitespace separated)
-  index.json           the same content, for people
-
-Everything is first written into a fresh temporary folder next to --out and checked there.
-Only then does that folder replace --out, so the frames and the index always come from the
-same run and no frame from an older run survives. Any problem stops the run with
-"convert.py: STOPPED: ..." and leaves --out as it was.
-
-Every z is the absolute stage height in steps, taken from the file name and, for blood tiles,
-checked against the tile's data.json. Nothing is renumbered from zero.
-
-See docs/notes/dataset-layout.md for the archive layout this relies on.
-"""
+# OpenFlexure zips, read in place -> --out: 832 x 624 8-bit .raw frames, index.txt and index.json.
 import argparse
 import io
 import json
@@ -44,8 +23,10 @@ FRAME_BYTES = WIDTH * HEIGHT
 TILE_ZIP = "tile_example.zip"
 TILE_ROOT = "tile_example"
 TILE_STACK = "tile_example"
-TILE_PLANES = 9        # every blood tile must have exactly this many images
-TILE_SPACING = 10      # steps between neighbouring planes of a blood tile
+# every blood tile must have exactly this many images
+TILE_PLANES = 9
+# steps between neighbouring planes of a blood tile
+TILE_SPACING = 10
 
 # (archive file, folder inside the archive, stack name used in the index, steps between planes)
 SD_STACKS = [
@@ -72,19 +53,16 @@ SD_IMG_RE = re.compile(r"^(-?\d+)_SD\.jpeg$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
+# A problem that must stop the conversion.
 class ConvertError(Exception):
-    """A problem that must stop the conversion."""
+    pass
 
 
 # ---------------------------------------------------------------- image work
 
+# grey (2-D uint8) -> out_h x out_w block means, rounded half up; block r covers source rows
+# floor(r H / out_h) to floor((r+1) H / out_h), so each pixel counts exactly once.
 def box_downscale(grey, out_w=WIDTH, out_h=HEIGHT):
-    """Shrink a 2-D uint8 array to out_h x out_w by averaging blocks of pixels.
-
-    Output row r covers source rows floor(r*H/out_h) up to (not including)
-    floor((r+1)*H/out_h); columns the same way. Every source pixel falls in exactly one
-    block and counts once. The block mean is rounded half up to an integer.
-    """
     h, w = grey.shape
     if h < out_h or w < out_w:
         raise ConvertError(f"image {w}x{h} is smaller than {out_w}x{out_h}")
@@ -100,20 +78,20 @@ def box_downscale(grey, out_w=WIDTH, out_h=HEIGHT):
     return out.astype(np.uint8)
 
 
+# Decode JPEG bytes held in memory and return a 2-D uint8 grey array.
 def to_grey(jpeg_bytes):
-    """Decode JPEG bytes held in memory and return a 2-D uint8 grey array."""
     with Image.open(io.BytesIO(jpeg_bytes)) as im:
         return np.asarray(im.convert("L"), dtype=np.uint8)
 
 
+# (width, height) of a JPEG inside a zip, read from its header without decoding pixels.
 def jpeg_size(zf, member):
-    """(width, height) of a JPEG inside a zip, read from its header without decoding pixels."""
     with zf.open(member) as f, Image.open(f) as im:
         return im.size
 
 
+# Write one frame as raw bytes.
 def write_frame(path, grey):
-    """Write one frame as raw bytes."""
     if grey.shape != (HEIGHT, WIDTH) or grey.dtype != np.uint8:
         raise ConvertError(f"{path}: frame is {grey.shape} {grey.dtype}, expected ({HEIGHT}, {WIDTH}) uint8")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -123,8 +101,8 @@ def write_frame(path, grey):
 
 # ---------------------------------------------------------------- archive scanning
 
+# Stop unless the sorted heights zs are exactly `spacing` steps apart.
 def check_spacing(where, zs, spacing):
-    """Stop unless the sorted heights zs are exactly `spacing` steps apart."""
     gaps = sorted({b - a for a, b in zip(zs, zs[1:])})
     if gaps and gaps != [spacing]:
         raise ConvertError(f"{where}: planes must be {spacing} steps apart, found gaps {gaps} in z {zs}")
@@ -134,11 +112,9 @@ def is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+# where, data.json bytes -> (location, heights of the successful stack).
+# ConvertError naming the problem if it is not JSON or has a missing key or wrong type.
 def parse_tile_json(where, raw_bytes):
-    """Read one tile's data.json and return (location, heights of the successful stack).
-
-    Anything malformed (not JSON, a missing key, a wrong type) is a ConvertError naming it.
-    """
     try:
         data = json.loads(raw_bytes)
     except (ValueError, UnicodeDecodeError) as e:
@@ -173,17 +149,13 @@ def parse_tile_json(where, raw_bytes):
     return location, heights
 
 
+# zip -> tiles [(x, y, [(z, member) by z])]; ConvertError unless each has a valid data.json whose
+# location matches x_y, TILE_PLANES images TILE_SPACING apart, every z among its stack's heights.
 def scan_tiles(zf):
-    """Return a list of tiles: (x, y, [(z, member name), ...] sorted by z).
-
-    Stops with ConvertError unless, for every tile:
-      - it has a data.json that parses (see parse_tile_json)
-      - folder name x_y equals data.json overall.location
-      - it has exactly TILE_PLANES images, TILE_SPACING steps apart
-      - every image file's z is in the successful stack's heights list
-    """
-    images = {}   # folder -> list of (z, member)
-    jsons = {}    # folder -> member
+    # folder -> list of (z, member)
+    images = {}
+    # folder -> member
+    jsons = {}
     for name in zf.namelist():
         parts = name.split("/")
         if len(parts) != 3 or parts[0] != TILE_ROOT or not parts[2]:
@@ -231,12 +203,9 @@ def scan_tiles(zf):
     return tiles
 
 
+# zip, folder, spacing -> [(z, member)] of its <z>_SD.jpeg files by z; ConvertError unless
+# they are `spacing` apart and WIDTH x HEIGHT (from the JPEG header only).
 def scan_sd_stack(zf, archive, folder, spacing):
-    """Return [(z, member name), ...] of the <z>_SD.jpeg files in folder, sorted by z.
-
-    Stops unless the planes are `spacing` steps apart and every image is WIDTH x HEIGHT
-    (read from the JPEG header only).
-    """
     planes = []
     for name in zf.namelist():
         parts = name.split("/")
@@ -260,11 +229,8 @@ def scan_sd_stack(zf, archive, folder, spacing):
 
 # ---------------------------------------------------------------- index and git
 
+# -> this repository's commit, with -dirty if files are changed; ConvertError if git cannot say.
 def git_commit():
-    """Commit of the repository this script lives in, with -dirty if files are changed.
-
-    Stops with ConvertError if git cannot report it.
-    """
     here = os.path.dirname(os.path.abspath(__file__))
     try:
         sha = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True,
@@ -279,13 +245,14 @@ def git_commit():
     return sha + ("-dirty" if dirty else "")
 
 
+# Stage height in micrometres, rounded to 4 decimal places.
 def z_um(z, um_per_step):
-    """Stage height in micrometres, rounded to 4 decimal places."""
     return round(z * um_per_step, 4)
 
 
+# The lines of index.txt, without newlines. z stays the absolute stage height in steps from
+# the file name (checked against data.json for blood tiles); nothing is renumbered from zero.
 def index_lines(header, rows):
-    """The lines of index.txt, without newlines."""
     lines = [
         INDEX_FIRST_LINE,
         f"# git_commit: {header['git_commit']}",
@@ -310,8 +277,8 @@ def write_index(folder, header, rows):
 
 # ---------------------------------------------------------------- output folder handling
 
+# Every file under folder, as paths relative to it with / separators.
 def files_under(folder):
-    """Every file under folder, as paths relative to it with / separators."""
     found = set()
     for root, _, files in os.walk(folder):
         for f in files:
@@ -319,12 +286,9 @@ def files_under(folder):
     return found
 
 
+# Before the temporary folder replaces --out: exactly the indexed frames and two index files,
+# each frame WIDTH*HEIGHT bytes, both index files reading back as written; ConvertError if not.
 def verify_output(folder, header, rows):
-    """Check the finished temporary folder before it replaces --out.
-
-    The files on disk must be exactly the indexed frames plus index.txt and index.json;
-    every frame must be WIDTH*HEIGHT bytes; both index files must read back as written.
-    """
     want = {r["file"] for r in rows}
     if len(want) != len(rows):
         raise ConvertError("two index rows name the same frame file")
@@ -346,11 +310,9 @@ def verify_output(folder, header, rows):
             raise ConvertError("output check: index.json does not read back as written")
 
 
+# ConvertError unless --out is missing, empty, or written by this converter before, so the
+# final replace never deletes anything else.
 def check_replaceable(out):
-    """Stop unless --out is missing, empty, or a folder this converter wrote before.
-
-    This keeps the final replace step from ever deleting a folder of something else.
-    """
     if not os.path.lexists(out):
         return
     if os.path.islink(out) or not os.path.isdir(out):
@@ -370,8 +332,8 @@ def check_replaceable(out):
             f"(index.txt first line {first!r}, other files {sorted(others)[:5]}); refusing to replace it")
 
 
+# Put the finished folder `new` at `out`. An old `out` is moved aside, then deleted.
 def replace_folder(new, out):
-    """Put the finished folder `new` at `out`. An old `out` is moved aside, then deleted."""
     parent, base = os.path.split(out)
     if not os.path.lexists(out):
         os.rename(new, out)
@@ -382,13 +344,16 @@ def replace_folder(new, out):
     try:
         os.rename(new, out)
     except OSError:
-        os.rename(old, out)   # put the previous output back
+        # put the previous output back
+        os.rename(old, out)
         raise
     shutil.rmtree(holder)
 
 
 # ---------------------------------------------------------------- main work
 
+# raw folder, out -> frames written to a fresh temporary folder, checked, then swapped in for out,
+# so frames and index always come from one run; on ConvertError out is left as it was.
 def convert(raw, out, um_per_step, log=print):
     raw = os.path.realpath(raw)
     out = os.path.realpath(out)
@@ -433,8 +398,8 @@ def convert(raw, out, um_per_step, log=print):
     return header, rows
 
 
+# Write every frame and both index files into the folder tmp.
 def write_all(tmp, out, raw, um_per_step, commit, tile_zf, tiles, sd, log):
-    """Write every frame and both index files into the folder tmp."""
     rows = []
     stacks = {}
 

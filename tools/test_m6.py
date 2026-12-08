@@ -1,11 +1,5 @@
-"""Tests for measurement 6's offline half: tools/m6_offline.py, tools/m6_sheet.py and
-tools/focuslib.py (task 19).
-
-TEST DATA: every stack here is made up inside the tests (tiny frames with a known sharpest
-plane), never the real dataset. Every expected value is worked out by hand in the comment next
-to it. Needs build/libfocus.so (make builds it before make test runs this).
-Run with: python3 -m unittest discover -s tools -p "test_*.py"
-"""
+# Tests for m6_offline.py, m6_sheet.py and focuslib.py on made-up TEST DATA stacks, worked by hand.
+# Needs build/libfocus.so (make builds it before make test).
 import contextlib
 import io
 import re
@@ -30,16 +24,15 @@ PLANES = 5
 BASE = 100
 
 
+# W x H frame of columns base, base, base+a, base+a: each pixel differs by a from two to its right,
+# so Brenner = a^2 (W-2) H, every metric grows with a, normvar = (a^2/4) / (base + a/2).
 def stripe_frame(a, base=BASE):
-    """A W x H frame of columns repeating base, base, base+a, base+a. Every pixel then differs
-    by exactly a from the pixel two columns to its right, so Brenner = a^2 * (W-2) * H, and every
-    metric grows with a (normalised variance = (a^2/4) / (base + a/2))."""
     row = np.array([base, base, base + a, base + a] * (W // 4), dtype=np.uint8)
     return np.tile(row, (H, 1))
 
 
+# Stripe contrast per plane: 120 at the sharpest plane, 40 less per plane away from it.
 def contrasts(sharpest):
-    """Stripe contrast per plane: 120 at the sharpest plane, 40 less per plane away from it."""
     return [max(0, 120 - 40 * abs(k - sharpest)) for k in range(PLANES)]
 
 
@@ -52,11 +45,12 @@ def test_stacks():
     return s
 
 
-DARK_TILE = "tile_example/0_0"     # its plane 0 is near-black: every pixel 5
+# its plane 0 is near-black: every pixel 5
+DARK_TILE = "tile_example/0_0"
 
 
+# Writes the TEST DATA frames and index.txt under root; returns the stack table.
 def write_frames(root):
-    """Writes the TEST DATA frames and index.txt under root; returns the stack table."""
     stacks = test_stacks()
     lines = ["# TEST DATA for tools/test_m6.py", "# um_per_step: 0.05",
              "# columns: stack tile_x tile_y plane z_steps z_um width height file"]
@@ -75,8 +69,8 @@ def write_frames(root):
     return stacks
 
 
+# Picks at each stack's sharpest plane; drop removes the last rows; override {sid: z}.
 def write_picks(path, stacks, chosen, drop=0, override=None):
-    """Picks at each stack's sharpest plane; drop removes the last rows; override {sid: z}."""
     rows = []
     for sid in chosen[:len(chosen) - drop]:
         _, _, _, z0, sp, sharp = stacks[sid]
@@ -111,8 +105,8 @@ class Fixture(unittest.TestCase):
 
 # ---------------------------------------------------------------- the library through ctypes
 
+# libfocus.so gives the same scores as tests/test_focus.c's hand-worked images.
 class LibraryMatchesHandWorked(unittest.TestCase):
-    """libfocus.so gives the same scores as tests/test_focus.c's hand-worked images."""
 
     IMG_A = np.array([[10, 20, 30, 40], [10, 50, 30, 40], [10, 20, 30, 40]], dtype=np.uint8)
 
@@ -145,8 +139,8 @@ class LibraryMatchesHandWorked(unittest.TestCase):
 
 # ---------------------------------------------------------------- Sun et al.'s criteria
 
+# Curve 1: positions 0..6, scores 1 3 2 8 5 6 0; the pick at position 2.
 class Criteria(unittest.TestCase):
-    """Curve 1: positions 0..6, scores 1 3 2 8 5 6 0; the pick at position 2."""
 
     POS = [0, 1, 2, 3, 4, 5, 6]
     S = [1, 3, 2, 8, 5, 6, 0]
@@ -169,24 +163,18 @@ class Criteria(unittest.TestCase):
         self.assertEqual(self.c()["false_maxima"], 2)
 
     def test_width(self):
-        # Scaled n = s/8 (min 0, max 8): 1/8 3/8 2/8 1 5/8 6/8 0.
-        # Left: pos 2 has n = 0.25 < 0.5; crossing 2 + (0.5 - 0.25)/(1 - 0.25) = 2 + 1/3.
-        # Right: n = 0.625, 0.75, then 0 at pos 6; crossing 5 + (0.75 - 0.5)/(0.75 - 0) = 5 + 1/3.
-        # Width = 3.
+        # Scaled n = s/8: 1/8 3/8 2/8 1 5/8 6/8 0; left crossing 2 + 0.25/0.75 = 2 + 1/3,
+        # right 5 + 0.25/0.75 = 5 + 1/3; width 3.
         self.assertAlmostEqual(self.c()["width"], 3.0, places=12)
 
     def test_noise_level(self):
-        # In eighths, -n[i-1] + 2 n[i] - n[i+1] for i = 1, 2, 4, 5 (i = 3, the peak, left out):
-        #   i=1: -1 + 6 - 2 = 3;  i=2: -3 + 4 - 8 = -7;  i=4: -8 + 10 - 6 = -4;  i=5: -5 + 12 - 0 = 7
-        # Sum of squares: (9 + 49 + 16 + 49) / 64 = 123/64.
+        # In eighths, second differences at i = 1, 2, 4, 5 (peak left out): 3, -7, -4, 7;
+        # sum of squares (9 + 49 + 16 + 49) / 64 = 123/64.
         self.assertAlmostEqual(self.c()["noise_level"], 123.0 / 64.0, places=12)
 
     def test_plateaus_and_ends(self):
-        # Scores 5 5 1 4 4 2 9: the peak 9 is the last frame. Runs: (5 5) (1) (4 4) (2) (9).
-        # Maxima: the first run (an end, 5 > 1) and (4 4) (1 < 4 > 2): 2 false maxima.
-        # Range: left of pos 6, 2 <= 9, then 4 > 2: left minimum pos 5; right is the end, pos 6.
-        # Width: scaled (s - 1)/8: .5 .5 0 .375 .375 .125 1; left crossing between pos 5 (.125)
-        #   and 6 (1): 5 + .375/.875 = 5 + 3/7; right end pos 6; width 4/7.
+        # Scores 5 5 1 4 4 2 9 (peak last): maxima (5 5) and (4 4), so 2 false; range pos 5 to 6;
+        # scaled (s-1)/8 crosses 0.5 at 5 + 3/7, right end 6: width 4/7.
         c = m6.criteria(self.POS, [5, 5, 1, 4, 4, 2, 9], 6)
         self.assertEqual((c["best"], c["accuracy"], c["false_maxima"], c["range"]), (6, 0, 2, 1))
         self.assertAlmostEqual(c["width"], 4.0 / 7.0, places=12)
@@ -204,8 +192,8 @@ class Criteria(unittest.TestCase):
 
 # ---------------------------------------------------------------- the rule
 
+# Made-up numbers for 4 stacks. Brenner's error per stack is 1, 1, 1, 1 planes.
 class Rule(unittest.TestCase):
-    """Made-up numbers for 4 stacks. Brenner's error per stack is 1, 1, 1, 1 planes."""
 
     def run_rule(self, err, fooled, ms):
         errors = {"brenner": [1, 1, 1, 1]}
@@ -213,9 +201,8 @@ class Rule(unittest.TestCase):
         return m6.apply_rule(errors, fooled, ms, 4)
 
     def test_passes_two_of_three_brenner_stays(self):
-        # tenengrad: closer on 3 stacks (0 < 1 three times; 2 > 1 once): 3 > 1, test 1 PASS.
-        # fooled 2 vs Brenner 1: test 2 FAIL. Time 1.0 vs 0.5: ratio 2 <= 3, test 3 PASS.
-        # 2 of 3, so Brenner stays.
+        # tenengrad: closer on 3 of 4 stacks (test 1 pass), fooled 2 vs 1 (test 2 fail), time ratio
+        # 2 (test 3 pass): 2 of 3, so Brenner stays.
         rows, winner, _ = self.run_rule(
             {"tenengrad": [0, 0, 0, 2], "laplacian": [1, 1, 1, 1], "normvar": [2, 2, 2, 2]},
             {"brenner": 1, "tenengrad": 2, "laplacian": 0, "normvar": 0},
@@ -286,7 +273,8 @@ class StacksAndPicks(Fixture):
     def test_twenty_stacks_seeded(self):
         self.assertEqual(len(self.chosen), 20)
         self.assertEqual(self.chosen[:2], ["zea/8", "USAF/11"])
-        self.assertEqual(self.chosen, m6.choose_stacks(self.index))     # same seed, same list
+        # same seed, same list
+        self.assertEqual(self.chosen, m6.choose_stacks(self.index))
         self.assertEqual(len(set(self.chosen)), 20)
 
     def refused(self, needle):
@@ -336,7 +324,8 @@ class WholeRun(Fixture):
     def setUp(self):
         super().setUp()
         write_picks(self.picks, self.stacks, self.chosen)
-        m6.MIN_TIMED_FRAMES = 1          # the TEST DATA has 110 frames, not 1,000
+        # the TEST DATA has 110 frames, not 1,000
+        m6.MIN_TIMED_FRAMES = 1
         rc, err = self.main()
         self.assertEqual(rc, 0, err)
         self.files = {n: (self.out / n).read_text() for n in m6.OUTPUT_FILES}
@@ -360,17 +349,15 @@ class WholeRun(Fixture):
 
     def test_offline_rows(self):
         rows = self.rows("m6-offline.csv")
-        self.assertEqual(len(rows), 20 * 5 * 4)        # stacks x metrics x conditions
+        # stacks x metrics x conditions
+        self.assertEqual(len(rows), 20 * 5 * 4)
         # Every TEST DATA stack peaks at its picked plane, so on the original stacks every
         # metric's accuracy is 0 (JPEG size included: more stripe contrast, a bigger file).
         for r in rows:
             if r["condition"] == "original":
                 self.assertEqual(r["accuracy_planes"], "0.0000", r)
-        # zea/8 (contrast 40 80 120 80 40 over positions 0..4): Brenner scores 40^2 k ... are
-        # 1, 4, 9, 4, 1 times 1600 * 112; scaled (s - 1)/8: 0 .375 1 .375 0. Range 4 planes
-        # (0 to 4); no false maxima; width: crossings 1 + .125/.625 = 1.2 and 3 - .2 = 2.8, so
-        # 1.6 planes = 1.6 um (a zea plane is 20 steps = 1 um); noise: i=1: -0 + .75 - 1 = -.25,
-        # i=3: same; .0625 + .0625 = 0.125.
+        # zea/8 contrast 40 80 120 80 40: Brenner 1 4 9 4 1 x 1600 x 112, scaled 0 .375 1 .375 0;
+        # range 4, no false maxima, width 2.8 - 1.2 = 1.6 planes (1.6 µm), noise 2 x .0625 = 0.125.
         z = next(r for r in rows if r["stack"] == "zea/8" and r["metric"] == "brenner"
                  and r["condition"] == "original")
         self.assertEqual((z["range_planes"], z["false_maxima"], z["width_planes"], z["width_um"],
@@ -384,22 +371,8 @@ class WholeRun(Fixture):
                 self.assertEqual(r["frames"], "6")
 
     def test_fooled_counts(self):
-        # Hand-worked, for each metric and condition, over the 20 TEST DATA stacks:
-        # - dimmed (x0.5, rounded half up): base 100 -> 50 and 100+a -> 50 + a/2 exactly for
-        #   a = 0, 40, 80, 120, so every plane's contrast halves and the order of the planes is
-        #   kept; tile 0_0's all-5 plane becomes all 3 (flat, score 0). Same sharpest plane:
-        #   0 fooled for every metric.
-        # - noisy (sigma 5) for the C metrics: the sharpest plane's contrast 120 against 80 at
-        #   the next plane; Brenner per pixel pair 14400 against 6400, while sigma-5 noise adds
-        #   about 2 x 25 = 50 per pair; the gap is far beyond the noise for all four: 0 fooled.
-        # - dark_frame: the inserted frame is a copy scaled to mean 10 (+ sigma 2 noise). The
-        #   largest copy contrast is the contrast-120 plane's: 120 x 10/160 = 7.5, far below
-        #   120, and normalised variance (3.75^2 + 2^2)/10 = 1.8 against 60^2/160 = 22.5; JPEG
-        #   size of a near-flat frame is smaller than of a 120-contrast stripe: 0 fooled.
-        # - noisy for jpeg_size is NOT hand-worked: noise changes the JPEG file size as much
-        #   as the stripes do, so the count depends on Pillow's encoder. It is checked against
-        #   the rows themselves: fooled exactly when the noisy sharpest plane differs from the
-        #   original one.
+        # 0 fooled for every metric: dimming halves every contrast, sigma-5 noise is far below the
+        # contrast gaps, a near-black copy scores far lower; noisy jpeg_size is checked by rows.
         rows = self.rows("m6-offline.csv")
         count = {(m, c): sum(r["fooled"] == "1" for r in rows
                              if r["metric"] == m and r["condition"] == c)
@@ -443,7 +416,8 @@ class WholeRun(Fixture):
     def test_guard(self):
         rows = self.rows("m6-guard.csv")
         stacks = [r for r in rows if r["row"] == "stack"]
-        self.assertEqual(len(stacks), 22)              # every stack of the TEST DATA index
+        # every stack of the TEST DATA index
+        self.assertEqual(len(stacks), 22)
         rejected = [r for r in rows if r["row"] == "rejected"]
         # Only plane 0 of tile 0_0 (all pixels 5): mean 5.00, brightest-1 % level 5.
         self.assertEqual(len(rejected), 1)
@@ -457,26 +431,23 @@ class WholeRun(Fixture):
     def test_fit(self):
         rows = self.rows("m6-fit.csv")
         self.assertEqual(len(rows), 20 * 4)
-        # zea/8: scores symmetric about plane 2 (contrast 40 80 120 80 40). Default fit
-        # fraction 0.75: only plane 2 is above the threshold; one frame each side is added, so
-        # the parabola goes through planes 1, 2, 3, symmetric: peak exactly at plane 2's z,
-        # 6935 steps = 346.75 um, the pick. OK, 0 planes off.
+        # zea/8 symmetric about plane 2: at fit fraction 0.75 only plane 2 passes, one frame added
+        # each side, so the peak is exactly plane 2's 6935 steps = 346.75 µm, the pick: OK, 0 off.
         for r in rows:
             if r["stack"] == "zea/8":
                 self.assertEqual((r["status"], r["peak_z_um"], r["pick_z_um"],
                                   r["peak_minus_pick_planes"], r["for_review"]),
                                  ("ok", "346.7500", "346.7500", "0.0000", "no"), r)
-        # TEST DATA tile 0_0: sharpest plane 1 (contrast 80 120 80 40 0) and plane 0 near-black
-        # (rejected, 1 of 5 = 20 % <= 25 %). Accepted frames are planes 1..4, and the best,
-        # plane 1, is now the lowest accepted z: EDGE (best_at_end). Its pick (plane 1) is not
-        # an end plane of the stack, so it is flagged for review.
+        # Tile 0_0: plane 0 near-black is rejected (20 % <= 25 %), leaving plane 1, the sharpest, as
+        # the lowest accepted z: EDGE; its pick is not a stack end, so the row is marked for review.
         r = next(r for r in rows if r["stack"] == DARK_TILE and r["metric"] == "brenner")
         self.assertEqual((r["status"], r["reason"], r["rejected"], r["pick_at_end"],
                           r["for_review"]), ("edge", "best_at_end", "1", "no", "yes"))
 
     def test_reference(self):
         rows = self.rows("reference-focus.csv")
-        self.assertEqual(len(rows), 22)                # every stack of the index
+        # every stack of the index
+        self.assertEqual(len(rows), 22)
         by = {(r["stack"], r["tile_x"], r["tile_y"]): r for r in rows}
         # zea/8: the by-eye pick, plane 2: z 6935 steps = 346.7500 um (the index's text).
         self.assertEqual((by[("zea/8", "0", "0")]["z_um"], by[("zea/8", "0", "0")]["rule"]),
@@ -488,8 +459,8 @@ class WholeRun(Fixture):
         # A blood tile not among the 20 chosen still gets a row.
         self.assertEqual(sum(1 for r in rows if r["rule"] == "four_metric_consensus"), 20)
 
+    # analyse.py reads the table without complaint.
     def test_reference_read_by_analyse(self):
-        """tools/analyse.py (task 17) reads the table without complaint."""
         import analyse
         ref = self.out / "reference-focus.csv"
         text = ref.read_text()
@@ -501,10 +472,9 @@ class WholeRun(Fixture):
 
 # ---------------------------------------------------------------- the blind sheets
 
+# dark_frame stubbed to a contrast-150 stripe (above any TEST DATA plane's 120) for zea/8 only,
+# and the real near-black frame for every other stack.
 class InsertedFrameIsSharpest(Fixture):
-    """The dark_frame condition when the inserted frame is the sharpest: dark_frame is stubbed
-    to return a stripe of contrast 150 (more than any TEST DATA plane's 120) for stack 0 of the
-    chosen list (zea/8), and the real near-black frame for every other stack."""
 
     def test_fooled_is_counted(self):
         write_picks(self.picks, self.stacks, self.chosen)
@@ -523,9 +493,8 @@ class InsertedFrameIsSharpest(Fixture):
         text = files["m6-offline.csv"]
         lines = [l for l in text.splitlines() if l and not l.startswith("#")]
         rows = [dict(zip(lines[0].split(","), l.split(","))) for l in lines[1:]]
-        # zea/8's plan is (source 1, gap 2): inserted between planes 2 and 3, at index 3 of 6,
-        # z (6935 + 6955) / 2 = 6945 steps. Every metric grows with stripe contrast, and 150 >
-        # 120, so the inserted frame is the sharpest for all four C metrics: fooled == 1.
+        # zea/8 inserts between planes 2 and 3 (index 3 of 6, z 6945 steps); contrast 150 > 120, so
+        # the inserted frame is the sharpest for all four C metrics: fooled == 1.
         self.assertEqual(m6.dark_frame_plan(0, PLANES), (1, 2))
         for m in m6.C_METRICS:
             r = next(r for r in rows if r["stack"] == "zea/8" and r["metric"] == m
@@ -541,9 +510,8 @@ class InsertedFrameIsSharpest(Fixture):
             "(near-black, dimmed, noisy; SYNTHETIC): 1 times; Brenner 1: PASS"), 3)
 
 
+# make m6-check: the rule's time test uses the timings stored in the committed m6-rule.md.
 class RuleTimingsFromFile(Fixture):
-    """make m6-check: the rule's time test uses the timings stored in the committed
-    m6-rule.md (docs/notes/decisions.md, "make m6-check and the rule's time test")."""
 
     def setUp(self):
         super().setUp()

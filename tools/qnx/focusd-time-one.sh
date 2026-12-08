@@ -1,21 +1,5 @@
 #!/bin/sh
-# tools/qnx/focusd-time-one.sh <config file> <frames folder> <stacks.conf> <out folder> <tiles>
-# Runs in the QNX guest, from the folder that holds staged, superd, camd, focusd, af_client and
-# run-info.txt (tools/focusd_time.sh copies them there). One time-per-tile run:
-#   1. make the stand-in ping counter (8 zero bytes in /dev/shmem; superd's real counter is
-#      task 13; the config's comment says so, so it travels in the stamp), start staged and
-#      wait for /dev/focus;
-#   2. start superd, which builds the frame store from <stacks.conf> and starts camd; wait for
-#      /dev/cam0;
-#   3. start focusd with -o <out folder>, so it writes focusd-frame.csv and focusd-sweep.csv;
-#   4. for each tile in <tiles> (blank-separated numbers) and each method, run af_client: move
-#      the stage to the tile and z to the tile's stack middle (-z), wait until it has arrived,
-#      then one AUTOFOCUS request over the whole stack. The moves are outside the request, so
-#      outside focusd's timing, and every method starts from the same height
-#      (docs/notes/decisions.md, "Time-per-tile runs start every method from the same place");
-#   5. stop focusd, superd (which stops camd) and staged with SIGTERM and check their exit codes.
-# Exit code 0 only if every af_client call got a reply other than ERROR and every program
-# stopped cleanly; otherwise 1.
+# focusd-time-one.sh <conf> <frames> <stacks> <out> <tiles>, in the guest: one time-per-tile run.
 conf=$1
 frames=$2
 stacks=$3
@@ -39,6 +23,8 @@ done
 rm -rf "$out"
 mkdir -p "$out"
 rm -f "/dev/shmem$STORE" "/dev/shmem$PINGS"
+# A stand-in ping counter (8 zero bytes), not superd's: its pings are not a measurement,
+# and the config's comment says so in every stamp.
 dd if=/dev/zero of="/dev/shmem$PINGS" bs=8 count=1 2>/dev/null || {
     echo "focusd-time-one.sh: cannot make the ping counter /dev/shmem$PINGS" >&2
     exit 1
@@ -100,6 +86,8 @@ done
 
 for t in $tiles; do
     for m in $METHODS; do
+        # -z: the moves to the tile and its stack middle are outside the timed request, so every
+        # method starts from the same height.
         if ! ./af_client -f "$frames" -t "$t" -m "$m" -z; then
             echo "focusd-time-one.sh: af_client failed on tile $t, $m" >&2
             fail=$((fail + 1))

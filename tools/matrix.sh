@@ -1,30 +1,5 @@
 #!/usr/bin/env bash
-# tools/matrix.sh: run tools/run_matrix in the QNX guest from the host (task 14).
-#
-#   tools/matrix.sh deploy
-#       Copy into the guest's $GUEST_WORK_DIR/matrix/: the QNX programs (build/qnx/bin/ and
-#       af_client), build/qnx/run-info.txt, configs/*.conf, tools/run_matrix, and the list of
-#       known config keys (tools/config_keys.py, from the programs' own code). Also the frames
-#       and stacks.conf (qnx/deploy-frames.sh copies the frames only once). Refused while a
-#       run_matrix is running in the guest, so a run never has its programs swapped under it.
-#   tools/matrix.sh launch <batch> [-n <sweeps>] [-R] [<config name>...]
-#       Start run_matrix in the guest in the background (nohup), output in
-#       $GUEST_WORK_DIR/matrix/out/<batch>/, and return at once. No names: every deployed
-#       config, in name order. qnx/watchdog.sh calls this again after it restarts the guest;
-#       run_matrix then skips the configs that already finished.
-#   tools/matrix.sh run <batch> [-n <sweeps>] [-R] [-m <minutes>] [<config name>...]
-#       deploy, then qnx/watchdog.sh with "launch" as its start command: it holds the guest
-#       lock, starts the batch, and restarts the guest (and the batch) if the serial console
-#       shows no new line for <minutes> (default 10) or QEMU has died. Returns when run_matrix
-#       prints its "finished" line. Run it under nohup for a night's runs.
-#   tools/matrix.sh collect <batch> <host folder>
-#       Copy the batch's runs/ folder (finished configs only) and its logs to <host folder>
-#       (never under results/), check every CSV with tools/check_results.py, and print the
-#       time each config took (tools/matrix_summary.py).
-#   tools/matrix.sh status <batch>
-#       The last lines of the batch's run_matrix.log in the guest.
-#
-# Before deploy: make qnx && make run-info (clean worktree) && make configs.
+# matrix.sh deploy | launch | run | collect | status: runs run_matrix batches in the guest.
 set -euo pipefail
 . "$(dirname "$0")/../qnx/common.sh"
 
@@ -39,13 +14,13 @@ check_batch() {
     [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || die "batch name '$1': letters, digits, - and _ only"
 }
 
-# True if a run_matrix is running in the guest (any batch): a pid file whose process is alive
-# and is a run_matrix (its /proc/<pid>/cmdline names it). A pid file left by a run cut off by a
-# guest restart may hold a pid that now belongs to another process; it does not count.
+# True if a live run_matrix (by /proc/<pid>/cmdline) owns any batch's pid file; a stale pid
+# file from a run cut off by a guest restart may name another process and does not count.
 guest_busy() {
     guest_ssh "for f in $GDIR/out/*/run_matrix.pid; do [ -f \"\$f\" ] || continue; p=\$(cat \"\$f\"); kill -0 \"\$p\" 2>/dev/null && tr '\\000' '\\n' < /proc/\$p/cmdline 2>/dev/null | grep -q -e '^run_matrix\$' -e '/run_matrix\$' && exit 0; done; exit 1"
 }
 
+# Refused while a run_matrix runs in the guest, so a run never has its programs swapped.
 deploy() {
     for p in staged superd camd focusd scand csctl inspectd; do
         [ -x "$QBUILD/bin/$p" ] || die "not built: build/qnx/bin/$p (run: make qnx)"
@@ -94,11 +69,8 @@ launch() {
     fi
     guest_lock
     require_guest_up
-    # The ( ... & ) puts only run_matrix in the background, with every output redirected, and
-    # the subshell itself exits at once; so nothing keeps SSH's connection open and this
-    # returns. (With "a && b && nohup c &" the shell backgrounds the whole && list, whose output
-    # is SSH's: SSH then stayed connected for the whole run, and the watchdog, waiting for this
-    # command, could not watch. Found in the dry run.) timeout: SSH gets at most 60 s.
+    # ( ... & ) backgrounds only run_matrix with every output redirected, so SSH returns at once
+    # and the watchdog can watch; "a && nohup c &" kept SSH connected for the whole run.
     guest_ssh_within 60 "cd '$GDIR' && mkdir -p 'out/$batch' && ( nohup sh run_matrix$opts -b bin \
 -f '$GUEST_WORK_DIR/frames' -l '$GUEST_WORK_DIR/stacks.conf' -k config-keys.txt \
 -r run-info.txt -o 'out/$batch' $list >> 'out/$batch/console.out' 2>&1 < /dev/null & )"
@@ -122,6 +94,7 @@ run() {
         "$REPO_DIR/tools/matrix.sh" launch "$batch" "${args[@]}"
 }
 
+# Copies finished configs only, never under results/, then checks every CSV and prints times.
 collect() {
     local batch=$1 dest=$2
     check_batch "$batch"

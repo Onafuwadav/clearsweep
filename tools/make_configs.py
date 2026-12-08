@@ -1,48 +1,5 @@
 #!/usr/bin/env python3
-"""Write one config file per run of measurements 2 to 5 into configs/ (make configs).
-
-Usage:
-    python3 tools/make_configs.py [--out DIR] [--keys FILE]
-
-One file per condition and repeat: each file is one run, as tools/run_matrix runs it
-(docs/results-format.md: "Each config runs once, as one repeat of one condition"). The
-conditions and run counts are the plan's "Measurements" table:
-
-    m2  3 methods (stop-and-go, Flow B, ClearSweep) x backlash on/off      6 conditions x 3 repeats
-    m3  no inspectd; inspectd at 0.5, 1, 2 and 4 x T, inheritance on/off  9 conditions x 3 repeats
-    m4  3 methods (ClearSweep, Flow B, Flow B ramps dropped) x 3 accelerations at the moderate
-        timing setting, plus the none and large settings at 100 um/s^2  15 conditions x 3 repeats
-    m5  crash, hang before receive, hang while holding a request, at scan position 10 of 20
-                                                                        3 conditions x 5 runs
-    105 files in all.
-
-Values (docs/notes/decisions.md): accelerations 0 (no ramp), 25 and 100 um/s^2, claims at 100;
-one sweep speed, 10 um/s; stop-and-go 9 stops 0.5 um apart with a 0.05 s settle; T = 1/30 s;
-timing knobs (staged.cmd_delay_ms / camd.ts_offset_ms / camd.ts_jitter_ms) none 0/0/0,
-moderate 10/10/2, large 30/30/5; measurements 2, 3 and 5 at moderate. Backlash "on" is the
-OpenFlexure paper's 6.9 um (plan), "off" 0. ASSUMED here, written in every file so it shows in
-every stamp: measurements 2, 3 and 5 run at 100 um/s^2 (the value claims are made at), and the
-no-inspectd condition of measurement 3 keeps inheritance on.
-
-Each file's first line is "# mN: <condition>, repeat R" (tools/analyse.py reads N from it), and
-every key that names a condition (tools/analyse.py's CONDITION_KEYS) is written out, never left
-to a default; so are the other settings above, so a changed default cannot change a run.
-
-Seeds ("Repeats"): each condition has its own base seed, N x 1000 + 10 x (condition number,
-from 0) + 1, and repeats are numbered from 1, so the seed, base + repeat, differs between every
-two files of the whole set.
-
-The measurement-3 runs scan 100 tiles (scand.tiles = 100), not 10: the plan asks for more
-sweeps per repeat if 10 give under 1,000 captures, and a blood-tile sweep is 15 captures
-(results/focusd-time/focusd-sweep.csv), so 10 sweeps give about 150; 100 tiles, every blood
-tile once, give about 1,500. Measurement 4's 10 sweeps per repeat on zea/8 are run by
-tools/run_matrix (scand scans each tile once and zea/8 is one tile); its files name the method
-and stack with the scand.* keys, which tools/run_matrix reads.
-
-Every key written must be one the programs know (tools/config_keys.py, from their own code);
-an unknown key stops the tool before anything is written. The folder is emptied of *.conf
-first, so no stale file stays. Exit code 0, or 1 on an error.
-"""
+# Conditions of measurements 2 to 5 -> configs/, one complete config per run (105 files).
 import argparse
 import sys
 from pathlib import Path
@@ -50,19 +7,23 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
-import config_keys  # noqa: E402  (tools/ is not a package)
+# noqa: E402  (tools/ is not a package)
+import config_keys
 
 DESCRIPTION = 'Write one config file per run of measurements 2 to 5 into configs/ (make configs).'
 
 DEFAULT_OUT = REPO / "configs"
 
-# docs/notes/decisions.md, "Timing knobs": (staged.cmd_delay_ms, camd.ts_offset_ms,
-# camd.ts_jitter_ms).
+# ASSUMPTION: timing knobs (staged.cmd_delay_ms, camd.ts_offset_ms, camd.ts_jitter_ms), in ms.
 TIMING = {"none": (0, 0, 0), "moderate": (10, 10, 2), "large": (30, 30, 5)}
-ACCELS = (0, 25, 100)                  # decisions.md: no ramp, 25 and 100 um/s^2
-CLAIM_ACCEL = 100                      # decisions.md: claims are made at 100 um/s^2
-BACKLASH = {"on": 6.9, "off": 0}       # plan: 6.9 um from the OpenFlexure paper
-LOADS = (0.5, 1, 2, 4)                 # plan, measurement 3: x T
+# ASSUMPTION: accelerations 0 (no ramp), 25 and 100 µm/s^2.
+ACCELS = (0, 25, 100)
+# ASSUMPTION: claims are made at 100 µm/s^2; measurements 2, 3 and 5 run at it.
+CLAIM_ACCEL = 100
+# ASSUMPTION: backlash on = 6.9 µm, the OpenFlexure paper's value.
+BACKLASH = {"on": 6.9, "off": 0}
+# inspectd loads, as multiples of the frame period T
+LOADS = (0.5, 1, 2, 4)
 M2_METHODS = ("stopgo", "flowb", "clearsweep")
 M4_METHODS = ("clearsweep", "flowb", "flowb_ramps")
 FAULTS = ("crash", "hang_before", "hang_holding")
@@ -70,42 +31,53 @@ METHOD_TEXT = {"stopgo": "stop-and-go (Flow C)", "flowb": "OpenFlexure-style swe
                "flowb_ramps": "Flow B, ramps dropped", "clearsweep": "ClearSweep (Flow A)"}
 FAULT_TEXT = {"crash": "crash", "hang_before": "hang before receive",
               "hang_holding": "hang while holding a request"}
-REPEATS = {"m2": 3, "m3": 3, "m4": 3, "m5": 5}    # plan: 3 repeats; m5: 5 runs each
-SCAN_TILES = {"m2": 20, "m3": 100, "m5": 20}      # 20-tile scans; m3 see the top of this file
-FAULT_POS = 10                                    # plan: at tile 10 of 20
-HANG_S = 5                                        # longer than superd's 500 ms + 2 s bound
+# 3 repeats per condition; 5 runs per fault
+REPEATS = {"m2": 3, "m3": 3, "m4": 3, "m5": 5}
+# m3 scans all 100 blood tiles: 10 sweeps of 15 captures would give under 1,000 captures
+SCAN_TILES = {"m2": 20, "m3": 100, "m5": 20}
+# the fault fires at scan position 10 of 20
+FAULT_POS = 10
+# longer than superd's 500 ms + 2 s bound
+HANG_S = 5
 
 
+# A number as the config file shows it: 6.9, 0.5, 100 (no trailing .0).
 def fmt(v):
-    """A number as the config file shows it: 6.9, 0.5, 100 (no trailing .0)."""
     return f"{v:g}"
 
 
+# The settings every run writes out, in file order.
 def base_settings(timing="moderate", accel=CLAIM_ACCEL):
-    """The settings every run writes out, in file order."""
     cmd, off, jit = TIMING[timing]
     return [
-        ("staged.speed_um_s", 10),             # one speed, 10 um/s (decisions.md)
+        # ASSUMPTION: one sweep speed, 10 µm/s.
+        ("staged.speed_um_s", 10),
         ("staged.accel_um_s2", accel),
         ("staged.backlash_um", BACKLASH["on"]),
         ("staged.cmd_delay_ms", cmd),
-        ("camd.fps", 30),                      # T = 1/30 s (decisions.md)
+        # ASSUMPTION: T = 1/30 s.
+        ("camd.fps", 30),
         ("camd.ts_offset_ms", off),
         ("camd.ts_jitter_ms", jit),
         ("camd.inheritance", "on"),
-        ("camd.pin_core0", "on"),              # plan: focusd, camd, inspectd share core 0
+        # focusd, camd and inspectd share core 0, so priority decides who runs
+        ("camd.pin_core0", "on"),
         ("focusd.pin_core0", "on"),
         ("focusd.sweep_speed_um_s", 10),
-        ("focusd.stopgo_step_um", 0.5),        # decisions.md, Flow C
+        # ASSUMPTION: stop-and-go stops 0.5 µm apart.
+        ("focusd.stopgo_step_um", 0.5),
+        # ASSUMPTION: stop-and-go settles 50 ms at each stop.
         ("focusd.settle_ms", 50),
-        ("focusd.metric", "brenner"),          # decisions.md: the loop's metric
-        ("inspectd.load_t", 0),                # 0: inspectd is not started
+        # the loop's metric, chosen by the offline test
+        ("focusd.metric", "brenner"),
+        # 0: inspectd is not started
+        ("inspectd.load_t", 0),
         ("inspectd.pin_core0", "on"),
     ]
 
 
+# Set key in the ordered list (replace it, or add it at the end).
 def setting(settings, key, value):
-    """Set key in the ordered list (replace it, or add it at the end)."""
     for i, (k, _) in enumerate(settings):
         if k == key:
             settings[i] = (key, value)
@@ -113,8 +85,8 @@ def setting(settings, key, value):
     settings.append((key, value))
 
 
+# (measurement, slug, text, settings) for every condition, in measurement order.
 def conditions():
-    """(measurement, slug, text, settings) for every condition, in measurement order."""
     out = []
     for method in M2_METHODS:
         for bl in ("on", "off"):
@@ -131,6 +103,7 @@ def conditions():
                      ("scand.tiles", SCAN_TILES["m3"]), ("inspectd.load_t", load),
                      ("camd.inheritance", inh)]:
             setting(s, k, v)
+        # ASSUMPTION: the no-inspectd condition keeps inheritance on.
         if load == 0:
             slug, text = "no-inspectd", "no inspectd, inheritance on"
         else:
@@ -159,8 +132,9 @@ def conditions():
     return out
 
 
+# -> {file name: text} for every run. Line 1 "# mN: ..." names the measurement for analyse.py;
+# seed base N x 1000 + 10 x condition + 1, plus repeat from 1, differs between every two files.
 def configs():
-    """{file name: text} for every run."""
     files = {}
     index = {}
     for m, slug, text, settings in conditions():
@@ -178,8 +152,8 @@ def configs():
     return files
 
 
+# Every key of every file is known; returns a list of problems.
 def check_keys(files, known):
-    """Every key of every file is known; returns a list of problems."""
     problems = []
     for name, text in files.items():
         for line in text.splitlines():
@@ -191,6 +165,8 @@ def check_keys(files, known):
     return problems
 
 
+# Every condition key is written out, never left to a default, so a changed default cannot change
+# a run. An unknown key stops before writing; old *.conf are removed first. Exit 0, or 1.
 def main(argv=None):
     ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="folder (default configs/)")

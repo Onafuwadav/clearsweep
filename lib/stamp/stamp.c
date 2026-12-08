@@ -1,6 +1,4 @@
-/*
- * stamp.c: see stamp.h. Plain C, no QNX calls.
- */
+// Writes results stamps and reads run-info.txt; the rules are in stamp.h
 #include "stamp.h"
 
 #include <inttypes.h>
@@ -32,7 +30,7 @@ const char *stamp_columns(const char *format)
     return NULL;
 }
 
-/* Write a message into buf (size len), formatted like printf. Returns code. */
+// Takes a code and a printf format, writes the message into buf and returns code.
 static int fail_buf(char *buf, size_t len, int code, const char *fmt, ...)
 {
     if (buf != NULL && len > 0) {
@@ -46,7 +44,7 @@ static int fail_buf(char *buf, size_t len, int code, const char *fmt, ...)
 
 static int is_space(char ch) { return ch == ' ' || ch == '\t'; }
 
-/* 1 if s is a whole decimal number above 0 with at most 9 digits, no sign. */
+// Returns 1 if s is a whole decimal number above 0 with at most 9 digits and no sign.
 static int is_positive_int(const char *s)
 {
     size_t n = strlen(s);
@@ -56,10 +54,11 @@ static int is_positive_int(const char *s)
         if (s[i] < '0' || s[i] > '9')
             return 0;
     }
-    return strspn(s, "0") < n;   /* not all zeros */
+    // Not all zeros
+    return strspn(s, "0") < n;
 }
 
-/* 1 if s is exactly 40 lower-case hex characters. */
+// Returns 1 if s is exactly 40 lower-case hex characters.
 static int is_commit(const char *s)
 {
     if (strlen(s) != 40)
@@ -67,7 +66,6 @@ static int is_commit(const char *s)
     return strspn(s, "0123456789abcdef") == 40;
 }
 
-/* The run-info keys, with where each value goes and how big it may be. */
 struct ri_field {
     const char *key;
     size_t      offset;
@@ -173,7 +171,7 @@ int stamp_read_run_info(struct stamp_run_info *ri, const char *path)
     if (path == NULL)
         return fail_buf(ri->err, sizeof ri->err, STAMP_EINVAL, "run-info: NULL path");
 
-    /* Static, not on the stack, because it is 8 KB. Call from one thread at a time. */
+    // Static, not on the stack: it is 8 KB. One thread at a time.
     static char buf[STAMP_MAX_RUNINFO_TEXT + 1];
     FILE *f = fopen(path, "rb");
     if (f == NULL)
@@ -197,7 +195,7 @@ int stamp_read_run_info(struct stamp_run_info *ri, const char *path)
 int stamp_write(FILE *out, const char *format, const char *writer, struct config *cfg,
                 const struct stamp_run_info *ri, char *err, size_t err_len)
 {
-    /* Check everything first, so a failure writes nothing. */
+    // Check everything first, so a failure writes nothing.
     if (out == NULL || cfg == NULL || ri == NULL)
         return fail_buf(err, err_len, STAMP_EINVAL, "stamp_write: NULL argument");
     const char *cols = stamp_columns(format);
@@ -227,7 +225,7 @@ int stamp_write(FILE *out, const char *format, const char *writer, struct config
     fprintf(out, "# guest_ram_mb: %s\n", ri->guest_ram_mb);
     fprintf(out, "# config_lines: %d\n", cfg->line_count);
 
-    /* One "# config:" line per line of the file, blank lines included ("# config:" alone). */
+    // One "# config:" line per line of the file; a blank line is "# config:" alone.
     const char *p = cfg->text;
     const char *end = cfg->text + cfg->text_len;
     while (p < end) {

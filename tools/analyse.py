@@ -1,79 +1,5 @@
 #!/usr/bin/env python3
-"""Turn the stamped CSVs of measurements 2 to 5 into the README's tables, plots and claim lines.
-
-Usage:
-    python3 tools/analyse.py --results DIR [--reference FILE] [--frames DIR] [--out DIR]
-    make analysis RESULTS=DIR             (writes build/analysis/)
-    make analysis-test                    (the same, on made-up test CSVs)
-
-What it does, in order (plan: "Measurements"; docs/results-format.md: "What each measurement
-needs", "Peak error and final focus error"):
-
- 1. Checks every CSV under --results with tools/check_results.py. If any file fails, it prints
-    the problems, writes nothing and exits 1.
- 2. Reads every stamped CSV under --results, at any depth, and groups the files by their stamp,
-    never by folder names:
-      - a RUN is all files with the same config_file, seed and "# config:" lines. Two files of
-        one run with identical contents are refused, both named; so are two runs of one
-        condition that share a seed or run.repeat (a renamed copy). A run may hold several files
-        of one format (camd writes new files after each restart), so that alone is no copy;
-      - a CONDITION is all runs whose config settings are the same apart from run.repeat;
-      - the MEASUREMENT is read from the config file's first line, which starts "# m2:", "# m3:",
-        "# m4:" or "# m5:" (the layout of docs/results-format.md's example config). Runs whose
-        first config line does not start that way are listed as not used.
- 3. Works out every statistic of the plan's measurement table, rows 2 to 5, per repeat.
- 4. Applies each measurement's claim rule to the one named comparison: MET, NOT MET, or REFUSED
-    when a condition it needs does not have exactly the plan's number of repeats (3; 5 runs per
-    fault kind for m5). Fewer or more is refused (docs/notes/decisions.md).
- 5. Writes summary.csv, tables.md and, if matplotlib can be imported, four PNG plots to --out
-    (default build/analysis/). It refuses an --out inside the repository's results folder.
-
-Statistics (numpy):
-    median  numpy.median: the middle value, or the mean of the two middle values.
-    pNN     numpy.percentile(x, NN) with its default "linear" method: sort x into
-            x[0] <= ... <= x[n-1], take h = (n - 1) * NN / 100, i = floor(h); the value is
-            x[i] + (h - i) * (x[i+1] - x[i]). With one value, every percentile is that value.
-    max, mean   as usual.
-
-Reference focus z (docs/results-format.md, "Peak error and final focus error", item 1;
-docs/notes/decisions.md, "Reference focus for the analysis"): read from --reference (default
-the repository's results/reference-focus.csv, written by task 19). zea/8 and USAF/11 use the
-by-eye pick; blood tiles the four C metrics' consensus plane. This tool computes no focus metric.
-The same reference is used for every method. It is a plane's z, so it cannot resolve focus better
-than the stack's plane spacing (about 0.5 um on a blood tile; plan: "Peak error on blood tiles is
-limited by the plane spacing"). If the file does not exist, peak errors and final focus errors
-are skipped (shown as "–") and tables.md says so; everything else is still computed.
-
-Reference file, as read here: lines starting with '#' are header lines (one of them
-"# git_commit: <40 hex>"); then a column line holding at least stack, tile_x, tile_y, z_um and
-rule (other columns are ignored); then one row per stack of index.txt. For zea/8 and USAF/11,
-tile_x and tile_y are 0, as in index.txt. Every z_um must be one of that stack's plane z values
-in index.txt, and every stack of index.txt must have exactly one row, or the tool stops.
-
-Out of stack (docs/notes/decisions.md, "Out-of-stack tolerance (m24)"): a scored frame counts
-as out of stack only if its true z (camd-frame true_z_um) lies more than half the stack's plane
-spacing below the first plane or above the last (the planes of the frame's tile in index.txt;
-spacing as References.spacing). Up to that point the edge plane is the nearest recorded plane,
-so the image shown is exactly right. camd's own out_of_stack flag (any true z beyond the first or
-last plane) is not used to count; a frame counted here that camd did NOT flag stops the analysis,
-as it means the frames index and the run disagree. This one rule is used everywhere a sweep is
-dropped or counted for an out-of-stack frame (measurements 2, 3 and 4) and for measurement 4's
-usable frames.
-
-Older scand-tile files (written before task 24 added centre_offset_um) are read as they are; no
-statistic here uses that column.
-
-Shift sources (the same section, item 2):
-    measurement 2   final focus error = staged-move.true_z_end_um of the final approach
-                    (joined on focusd-sweep.final_move_t0_ns) - reference z. No shift needed.
-    measurements 3 and 4   peak error = (peak_z_um + shift) - reference z, where the shift is
-                    read at peak_z_um from the sweep's in_fit frames: each frame gives the pair
-                    (z_est_um, true_z_um from its camd-frame row, joined on the sweep's
-                    clock_t0_ns and frame_no) and the shift true_z_um - z_est_um. The shift at
-                    peak_z_um is numpy.interp of those shifts over z_est_um (straight-line
-                    interpolation between the two neighbouring frames; outside the frames'
-                    range, the nearest end frame's shift).
-"""
+# Stamped CSVs of measurements 2 to 5 -> summary.csv, tables.md, plots and claim lines.
 import argparse
 import os
 import re
@@ -85,22 +11,26 @@ import numpy as np
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
-import check_results  # noqa: E402  (tools/ is not a package)
-import cs_paths  # noqa: E402
-import neighbour_check  # noqa: E402
+# noqa: E402  (tools/ is not a package)
+import check_results
+# noqa: E402
+import cs_paths
+# noqa: E402
+import neighbour_check
 
 DESCRIPTION = "Turn the stamped CSVs of measurements 2 to 5 into the README's tables, plots and claim lines."
 
 DEFAULT_OUT = REPO / "build" / "analysis"
 DEFAULT_FRAMES = cs_paths.frames_dir()
-DEFAULT_REFERENCE = REPO / "results" / "reference-focus.csv"    # read only, never written
+# read only, never written
+DEFAULT_REFERENCE = REPO / "results" / "reference-focus.csv"
 REFERENCE_COLUMNS = ["stack", "tile_x", "tile_y", "z_um", "rule"]
 
-# Runs per condition the plan asks for ("Repeats"; measurement 5: "5 runs each").
+# Runs per condition a claim needs; fewer or more is REFUSED.
 REQUIRED_RUNS = {"m2": 3, "m3": 3, "m4": 3, "m5": 5}
 
-# Config keys each measurement's conditions are named by. A run of that measurement must write
-# each of them in its config file: a default inside a process cannot be seen from the stamp.
+# Config keys each measurement's conditions are named by. A run must write each in its config:
+# a default inside a process cannot be seen from the stamp.
 CONDITION_KEYS = {
     "m2": ["scand.method", "staged.backlash_um"],
     "m3": ["inspectd.load_t", "camd.inheritance"],
@@ -109,17 +39,21 @@ CONDITION_KEYS = {
     "m5": ["csctl.fault", "csctl.fault_scan_pos", "scand.tiles"],
 }
 TIMING_KEYS = ["staged.cmd_delay_ms", "camd.ts_offset_ms", "camd.ts_jitter_ms"]
-# docs/notes/decisions.md, "Timing knobs", as (cmd_delay_ms, ts_offset_ms, ts_jitter_ms).
+# ASSUMPTION: timing knobs (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) in ms per setting.
 TIMING_SETTINGS = {"none": (0.0, 0.0, 0.0), "moderate": (10.0, 10.0, 2.0),
                    "large": (30.0, 30.0, 5.0)}
-M3_LOADS = (0.5, 1.0, 2.0, 4.0)  # plan, measurement 3: inspectd at 0.5, 1, 2 and 4 x T
-MIN_CAPTURES = 1000            # plan, measurement 3: more sweeps if under 1,000 captures
-CLAIM_ACCEL = 100.0            # plan, measurement 4: claims only at 100 um/s^2
-LOAD_FOR_HISTOGRAM = 2.0       # task 17: wait histogram at 2 x T
+# inspectd loads, as multiples of the frame period T
+M3_LOADS = (0.5, 1.0, 2.0, 4.0)
+# a repeat under 1,000 captures is reported, as it is too few for a p95
+MIN_CAPTURES = 1000
+# ASSUMPTION: claims are made only at 100 µm/s^2.
+CLAIM_ACCEL = 100.0
+# the wait histogram is drawn at 2 x T
+LOAD_FOR_HISTOGRAM = 2.0
 FAULT_KINDS = ["crash", "hang_before", "hang_holding"]
 MEASUREMENT_LINE = re.compile(r"^#\s*(m[2-5])\s*:")
-# camd names each instance's files by its start time (docs/results-format.md, "Files and names"),
-# so one run may hold several of them; every other file name appears once per run.
+# camd names each instance's files by its start time, so one run may hold several after
+# restarts; every other file name appears once per run.
 TIME_NAMED = re.compile(r"^(camd-frame|fault-log-camd)-[0-9]+\.csv$")
 
 PLOT_FILES = ["m3-missed-vs-load.png", "m3-wait-histogram-2T.png", "m4-z-error.png",
@@ -127,24 +61,25 @@ PLOT_FILES = ["m3-missed-vs-load.png", "m3-wait-histogram-2T.png", "m4-z-error.p
 OUT_FILES = ["summary.csv", "tables.md"] + PLOT_FILES
 
 
+# Input that cannot be analysed; main prints it, writes nothing and exits 1.
 class AnalysisError(Exception):
-    """Input that cannot be analysed; main prints it, writes nothing and exits 1."""
+    pass
 
 
 # ================================================================ reading the stamped CSVs
 
+# A CSV field as a float, or None if empty.
 def num(text):
-    """A CSV field as a float, or None if empty."""
     return None if text == "" else float(text)
 
 
+# A CSV field as an int, or None if empty.
 def whole(text):
-    """A CSV field as an int, or None if empty."""
     return None if text == "" else int(text)
 
 
+# Read one stamped CSV (already passed by check_results). Returns a dict.
 def read_stamped(path):
-    """Read one stamped CSV (already passed by check_results). Returns a dict."""
     text = Path(path).read_text(encoding="utf-8")
     lines = text.split("\n")
     if lines and lines[-1] == "":
@@ -162,8 +97,8 @@ def read_stamped(path):
             "columns": columns, "rows": rows, "pings": lines[-1][len(check_results.CLOSING):]}
 
 
+# {'process.key': value} from the "# config:" lines (comments and blanks skipped).
 def settings_of(config):
-    """{'process.key': value} from the "# config:" lines (comments and blanks skipped)."""
     out = {}
     for text in config:
         body = text.split("#", 1)[0].strip()
@@ -173,14 +108,14 @@ def settings_of(config):
     return out
 
 
+# 'm2' .. 'm5' from the config's first line ("# m2:" ...), or None: such runs are not used.
 def measurement_of(config):
-    """'m2' .. 'm5' from the config's first line, or None."""
     m = MEASUREMENT_LINE.match(config[0]) if config else None
     return m.group(1) if m else None
 
 
+# All files of one run: one repeat of one condition.
 class Run:
-    """All files of one run: one repeat of one condition."""
 
     def __init__(self, first):
         self.config_file = first["stamp"]["config_file"]
@@ -189,7 +124,8 @@ class Run:
         self.settings = settings_of(self.config)
         self.measurement = measurement_of(self.config)
         self.files = []
-        self.tables = {}           # format -> list of row dicts, all files of that format
+        # format -> list of row dicts, all files of that format
+        self.tables = {}
 
     def add(self, f):
         self.files.append(f)
@@ -202,8 +138,9 @@ class Run:
         return tuple(sorted((k, v) for k, v in self.settings.items() if k != "run.repeat"))
 
 
+# results_dir -> (runs, files): every CSV checked first, then grouped by stamp, never by folder:
+# a run = same config_file, seed and config lines; identical files or shared seeds are refused.
 def load_runs(results_dir):
-    """Check, read and group every stamped CSV under results_dir. Returns (runs, files)."""
     results_dir = Path(results_dir)
     if not results_dir.is_dir():
         raise AnalysisError(f"results folder '{results_dir}' does not exist")
@@ -216,7 +153,8 @@ def load_runs(results_dir):
     files = []
     for path in sorted(p for p in results_dir.rglob("*.csv") if p.is_file()):
         if path.relative_to(results_dir).as_posix() in check_results.EXEMPT:
-            continue          # host-analysis files with their own header, not run output
+            # host-analysis files with their own header, not run output
+            continue
         try:
             files.append(read_stamped(path))
         except (ValueError, KeyError, IndexError) as e:
@@ -254,16 +192,9 @@ def load_runs(results_dir):
 
 # ================================================================ reference focus
 
+# frames' index.txt, reference CSV -> tile numbers, planes and reference z (zea/USAF: by-eye pick;
+# blood: C-metric consensus plane). No file: peak and final focus errors are skipped ("–").
 class References:
-    """Tile numbering and planes from the frames' index.txt; reference focus z per tile from the
-    reference file (see the module docstring).
-
-    ASSUMPTION, to be confirmed against include/clearsweep.h when task 10 writes it: tiles are
-    numbered from 0 in this order: the tile_example tiles sorted by tile_y, then tile_x, then
-    zea/8, then USAF/11 (task 10: "the tile list sorted by y, then x; zea/8 and USAF/11 each count
-    as one tile"). Every camd-frame row's plane_z_um is checked against the planes of its tile
-    under this numbering, so a different numbering stops the analysis instead of passing.
-    """
 
     def __init__(self, frames_dir, reference_path):
         self.frames_dir = str(frames_dir)
@@ -296,8 +227,9 @@ class References:
         self.reference_commit = None
         self._ref = self._read_reference() if self.available else {}
 
+    # -> {tile: (z_um, rule)}: '#' lines (one a 40-hex git_commit), columns with stack, tile_x,
+    # tile_y, z_um, rule; one row per index stack, z_um one of its planes, else AnalysisError.
     def _read_reference(self):
-        """{tile number: (z_um, rule)} from the reference file; stops on any problem."""
         where = self.reference_path
         try:
             lines = Path(where).read_text(encoding="utf-8").splitlines()
@@ -353,34 +285,33 @@ class References:
             raise AnalysisError(f"tile {tile} is not in {self.frames_dir}/index.txt "
                                 f"({len(self.planes)} tiles)")
 
+    # The tile's reference focus z (um), or None if there is no reference file.
     def ref(self, tile):
-        """The tile's reference focus z (um), or None if there is no reference file."""
         self._check(tile)
         return self._ref[tile][0] if self.available else None
 
+    # {rule text: number of stacks using it}.
     def rules(self):
-        """{rule text: number of stacks using it}."""
         out = {}
         for _, rule in self._ref.values():
             out[rule] = out.get(rule, 0) + 1
         return out
 
+    # Median spacing (um) between the tile's neighbouring planes.
     def spacing(self, tile):
-        """Median spacing (um) between the tile's neighbouring planes."""
         self._check(tile)
         z = [r["z_um"] for r in self.planes[tile]]
         return float(np.median(np.diff(z))) if len(z) > 1 else None
 
+    # True if true_z is over half a plane spacing past the tile's first or last plane; up to
+    # that the edge plane is the nearest recorded one, so the image is right. Exactly half is in.
     def out_of_stack(self, tile, true_z):
-        """True if true_z lies more than half the plane spacing below the tile's first plane or
-        above its last (docs/notes/decisions.md, "Out-of-stack tolerance (m24)"). Exactly half
-        a spacing out is not out of stack."""
         self._check(tile)
         lo, hi = self.bounds[tile]
         return true_z < lo or true_z > hi
 
+    # Stop if plane_z is not one of the tile's planes (wrong tile numbering).
     def check_plane(self, tile, plane_z, where):
-        """Stop if plane_z is not one of the tile's planes (wrong tile numbering)."""
         self._check(tile)
         if not any(abs(r["z_um"] - plane_z) < 1e-6 for r in self.planes[tile]):
             raise AnalysisError(f"{where}: plane_z_um {plane_z} is not a plane of tile {tile} "
@@ -394,6 +325,8 @@ def median(x):
     return float(np.median(x)) if len(x) else None
 
 
+# numpy's default linear percentile: h = (n - 1) q / 100, x[i] + (h - i)(x[i+1] - x[i]), i =
+# floor(h).
 def pct(x, q):
     return float(np.percentile(x, q)) if len(x) else None
 
@@ -412,8 +345,8 @@ def absl(x):
 
 # ================================================================ joins inside one run
 
+# focusd's sweeps and frames of one run, each frame joined to its camd-frame row.
 class Joined:
-    """focusd's sweeps and frames of one run, each frame joined to its camd-frame row."""
 
     def __init__(self, run, refs):
         self.run = run
@@ -451,11 +384,9 @@ class Joined:
     def scored(self, sid):
         return [f for f in self.frames[sid] if f["status"] == "scored"]
 
+    # True if a scored frame is out of stack (References.out_of_stack). Stops if camd, which flags
+    # any true z beyond the planes, did not flag it: the index and the run would disagree.
     def frame_out_of_stack(self, f):
-        """True if a frame with a camd-frame row counts as out of stack: its true z more than
-        half a plane spacing beyond the tile's first or last plane (References.out_of_stack).
-        Stops if such a frame was not flagged by camd, which flags any true z beyond the planes:
-        the index and the run would disagree."""
         c = f["camd"]
         oos = self.refs.out_of_stack(int(c["tile"]), float(c["true_z_um"]))
         if oos and c["out_of_stack"] != "1":
@@ -465,20 +396,21 @@ class Joined:
                                 "of stack; the frames index does not match the run")
         return oos
 
+    # True if any scored frame of the sweep counts as out of stack (frame_out_of_stack).
     def out_of_stack(self, sid):
-        """True if any scored frame of the sweep counts as out of stack (frame_out_of_stack)."""
         return any(self.frame_out_of_stack(f) for f in self.scored(sid))
 
+    # The tile of the sweep's frames, from camd-frame; None if no frame matched.
     def tile(self, sid):
-        """The tile of the sweep's frames, from camd-frame; None if no frame matched."""
         tiles = {int(f["camd"]["tile"]) for f in self.frames[sid] if f["camd"] is not None}
         if len(tiles) > 1:
             raise AnalysisError(f"run {run_label(self.run)}: sweep {sid} has frames from tiles "
                                 f"{sorted(tiles)}")
         return tiles.pop() if tiles else None
 
+    # (peak_z_um + shift) - reference z; None if not ok. shift = numpy.interp at peak_z_um of the
+    # in_fit frames' true_z_um - z_est_um (nearest end frame's outside them).
     def peak_error(self, sid, refs):
-        """(peak_z_um + shift) - reference z, shift from the in_fit frames; None if not ok."""
         s = self.sweeps[sid]
         if s["status"] != "ok" or not refs.available:
             return None
@@ -499,17 +431,12 @@ class Joined:
         return peak + shift - refs.ref(self.tile(sid))
 
 
-# ================================================================ statistics per repeat and pooled
-#
-# Each raw_mN(run) returns the run's raw values as lists: one value per frame, per sweep, or (for
-# counts) one number per run. summarise_mN(raw) turns such lists into the statistics. The same
-# summarise function gives a repeat's statistics (its own lists) and the condition's pooled
-# statistics (every repeat's lists joined end to end; counts add up). docs/notes/decisions.md,
-# "Analysis rules": statistics are given per repeat and per condition (all repeats pooled).
+# ---- statistics: raw_mN(run) gives a run's lists; summarise_mN turns lists into statistics,
+# for one repeat or for the condition's repeats joined end to end (counts add up).
 
+# Measurement 2, one repeat. Time and frames to focus count every sweep, whatever its
+# status; final focus error only ok sweeps with no out-of-stack scored frame.
 def raw_m2(run, refs):
-    """Measurement 2, one repeat. Time and frames to focus count every sweep, whatever its
-    status; final focus error only ok sweeps with no out-of-stack scored frame."""
     j = Joined(run, refs)
     tiles = {}
     for t in run.rows("scand-tile"):
@@ -554,21 +481,17 @@ def summarise_m2(raw):
     }
 
 
+# frames -> frames missed in one sweep: camd's missed counts over its captures, the first left
+# out, as it carries the gap since the previous sweep (XY move, scand's turn), not this sweep's.
 def sweep_missed(frames):
-    """Frames missed in one sweep: camd's missed count summed over the sweep's captures that came
-    back with a frame, leaving out the first of them. camd counts the frames this client missed
-    since its previous request, so the sweep's first frame carries every frame since focusd's
-    last capture, in the previous sweep: the time between sweeps (the XY move, scand's turn),
-    not frames missed by this sweep. Captures are taken in seq order."""
     with_frame = sorted((int(f["seq"]), int(f["camd_missed"])) for f in frames
                         if f["camd_missed"] != "")
     return sum(m for _, m in with_frame[1:])
 
 
+# Measurement 3, one repeat: wait per capture, missed frames, peak error, pings. A sweep with an
+# out-of-stack scored frame stays in every statistic but peak error, and is counted.
 def raw_m3(run, refs):
-    """Measurement 3, one repeat: wait per capture, missed frames, peak error, pings. A sweep with
-    an out-of-stack scored frame stays in every statistic but peak error, and is counted
-    (docs/notes/decisions.md, "Analysis rules": m3 out-of-stack frames)."""
     j = Joined(run, refs)
     raw = {k: [] for k in ("waits", "naive", "est", "missed", "late", "timeouts", "peak_err",
                            "pings", "bursts", "pings_total")}
@@ -584,7 +507,8 @@ def raw_m3(run, refs):
             true_z = float(f["camd"]["true_z_um"])
             raw["naive"].append(float(f["z_naive_um"]) - true_z)
             raw["est"].append(float(f["z_est_um"]) - true_z)
-        if j.out_of_stack(sid):           # kept for timing; left out of peak error only
+        # kept for timing; left out of peak error only
+        if j.out_of_stack(sid):
             raw["dropped"][0] += 1
             continue
         e = j.peak_error(sid, refs)
@@ -624,10 +548,9 @@ def summarise_m3(raw):
     }
 
 
+# Measurement 4, one repeat. Per-frame z error keeps out-of-stack frames (it is about position);
+# a sweep with one is dropped from peak error and counted.
 def raw_m4(run, refs):
-    """Measurement 4, one repeat. Per-frame z error keeps every scored frame, out-of-stack ones
-    included (it is about position, not the image); a sweep with an out-of-stack scored frame is
-    dropped from peak error and counted (docs/notes/decisions.md, "Analysis rules")."""
     j = Joined(run, refs)
     raw = {k: [] for k in ("errors", "shifts", "remainders", "usable", "peak_err")}
     raw["dropped"] = [0]
@@ -635,7 +558,8 @@ def raw_m4(run, refs):
         scored = j.scored(sid)
         e = [float(f["z_est_um"]) - float(f["camd"]["true_z_um"]) for f in scored]
         if e:
-            shift = sum(e) / len(e)       # the sweep's constant shift: its mean error
+            # the sweep's constant shift: its mean error
+            shift = sum(e) / len(e)
             raw["errors"] += e
             raw["shifts"].append(shift)
             raw["remainders"] += [v - shift for v in e]
@@ -668,8 +592,8 @@ def summarise_m4(raw):
     }
 
 
+# Measurement 5, one run: time from fault to resume, tiles lost, fault repeats.
 def raw_m5(run, refs):
-    """Measurement 5, one run: time from fault to resume, tiles lost, fault repeats."""
     events = sorted(run.rows("fault-log"), key=lambda r: int(r["t_ns"]))
     resume_ms, pending, kinds = [], None, []
     for e in events:
@@ -723,8 +647,8 @@ RAW = {"m2": raw_m2, "m3": raw_m3, "m4": raw_m4, "m5": raw_m5}
 SUMMARISE = {"m2": summarise_m2, "m3": summarise_m3, "m4": summarise_m4, "m5": summarise_m5}
 
 
+# Every repeat's raw lists joined end to end, key by key.
 def pool(raws):
-    """Every repeat's raw lists joined end to end, key by key."""
     out = {}
     for raw in raws:
         for k, v in raw.items():
@@ -738,16 +662,20 @@ def run_label(run):
     return f"{run.config_file} (seed {run.seed})"
 
 
+# The runs of one measurement that share every setting but run.repeat.
 class Condition:
-    """The runs of one measurement that share every setting but run.repeat."""
 
     def __init__(self, measurement, settings):
         self.measurement = measurement
         self.settings = {k: v for k, v in settings.items() if k != "run.repeat"}
-        self.runs = []          # sorted by seed
-        self.stats = []         # per run: {name: (value, unit)}
-        self.lists = []         # per run: raw lists
-        self.pooled = {}        # all runs pooled: {name: (value, unit)}
+        # sorted by seed
+        self.runs = []
+        # per run: {name: (value, unit)}
+        self.stats = []
+        # per run: raw lists
+        self.lists = []
+        # all runs pooled: {name: (value, unit)}
+        self.pooled = {}
 
     def get(self, key):
         return self.settings[key]
@@ -773,17 +701,14 @@ class Condition:
     def repeats_ok(self):
         return len(self.runs) == REQUIRED_RUNS[self.measurement]
 
+    # The statistic's value for each run, in seed order.
     def values(self, stat):
-        """The statistic's value for each run, in seed order."""
         return [st[stat][0] for st in self.stats]
 
 
+# runs -> ({measurement: [Condition]}, [unused runs with the reason]) with every statistic.
+# AnalysisError if two runs of one condition share a seed or run.repeat (a renamed copy).
 def build_conditions(runs, refs):
-    """Group runs into conditions and compute each run's and each condition's statistics.
-
-    Stops if two runs of one condition share a seed or run.repeat (a renamed copy of a run).
-    Returns ({measurement: [Condition]}, [runs not used, with the reason]).
-    """
     groups, unused = {}, []
     for run in runs:
         m = run.measurement
@@ -828,8 +753,8 @@ def build_conditions(runs, refs):
 
 # ================================================================ claim rules
 
+# One claim rule's outcome: MET, NOT MET or REFUSED, with the numbers it compared.
 class Claim:
-    """One claim rule's outcome: MET, NOT MET or REFUSED, with the numbers it compared."""
 
     def __init__(self, measurement, rule, outcome, numbers, note=""):
         self.measurement, self.rule, self.outcome = measurement, rule, outcome
@@ -854,8 +779,8 @@ def fmt_list(vals):
     return "[" + ", ".join(fmt3(v) for v in vals) + "]"
 
 
+# The conditions whose settings match every key=value given (numbers compared as floats).
 def pick(conds, **want):
-    """The conditions whose settings match every key=value given (numbers compared as floats)."""
     out = []
     for c in conds:
         ok = True
@@ -873,8 +798,8 @@ def pick(conds, **want):
     return out
 
 
+# Exactly one condition with the required repeat count, or a REFUSED claim saying why.
 def need_one(m, rule, name, found):
-    """Exactly one condition with the plan's repeat count, or a REFUSED claim saying why."""
     if len(found) != 1:
         return None, Claim(m, rule, "REFUSED", "–",
                            f"Found {len(found)} conditions for {name}, need exactly 1.")
@@ -886,9 +811,9 @@ def need_one(m, rule, name, found):
     return c, None
 
 
+# Time to focus, ClearSweep vs stop-and-go, backlash on: the 3 repeats' p95s do not overlap.
+# Every sweep counts, whatever its status; the text gives each side's not-ok sweeps.
 def claim_m2(conds):
-    """Time to focus, ClearSweep vs stop-and-go, backlash on: the 3 repeats' p95s do not overlap.
-    Every sweep counts, whatever its status; the text gives each side's not-ok sweeps."""
     rule = ("Time to focus (every sweep, EDGE and fault sweeps included), ClearSweep vs "
             "stop-and-go, backlash on: the p95s of the 3 repeats do not overlap.")
     on = lambda v: float(v) > 0
@@ -913,14 +838,15 @@ def claim_m2(conds):
     return Claim("m2", rule, "NOT MET", nums)
 
 
+# p95 wait, inheritance off vs on: at 2 or more load levels all 3 off p95s sit above all 3 on.
+# Judged only when every load level has an off and an on condition.
 def claim_m3(conds):
-    """p95 wait, inheritance off vs on: at 2 or more load levels, the 3 off p95s all sit above the
-    3 on p95s. Judged only when every load level of the plan has an off and an on condition."""
     rule = ("p95 wait per capture, inheritance off vs on: at 2 or more load levels, the 3 off "
             "p95s all sit above the 3 on p95s.")
     parts, above = [], 0
     pairs = []
-    for load in M3_LOADS:                  # check every level before judging any
+    # check every level before judging any
+    for load in M3_LOADS:
         here = pick(conds, inspectd__load_t=load)
         off, refusal = need_one("m3", rule, f"load {fmt3(load)} x T, inheritance off",
                                 pick(here, camd__inheritance="off"))
@@ -944,10 +870,9 @@ def claim_m3(conds):
     return Claim("m3", rule, "MET" if above >= 2 else "NOT MET", nums)
 
 
+# -> [(load, cost ms or None, note)]: median over repeats, paired by run.repeat, of (p95 wait
+# with inheritance on - p95 wait with no inspectd).
 def m3_costs(conds):
-    """The cost with inheritance on, per load level (docs/notes/decisions.md, "Analysis rules"):
-    the median over the 3 repeats of (p95 wait with inheritance on - p95 wait with no inspectd),
-    repeats paired by run.repeat. Returns [(load, cost ms or None, note)]."""
     none = [c for c in conds if c.fnum("inspectd.load_t") == 0]
     out = []
     for load in M3_LOADS:
@@ -969,15 +894,14 @@ def m3_costs(conds):
     return out
 
 
+# Repeats with fewer than MIN_CAPTURES captures.
 def m3_low_captures(conds):
-    """Repeats with fewer than MIN_CAPTURES captures (plan, measurement 3)."""
     return [(c, run, st["captures"][0]) for c in conds for run, st in zip(c.runs, c.stats)
             if st["captures"][0] < MIN_CAPTURES]
 
 
+# An m4 condition's timing setting name, or 'not a decided setting'.
 def timing_name(c):
-    """The name of an m4 condition's timing setting (docs/notes/decisions.md, "Timing knobs"),
-    or 'not a decided setting'."""
     t = tuple(c.fnum(k) for k in TIMING_KEYS)
     for name, value in TIMING_SETTINGS.items():
         if t == value:
@@ -985,11 +909,9 @@ def timing_name(c):
     return "not a decided setting"
 
 
+# Moderate timing (checked against its values), 100 µm/s^2: ClearSweep's 3 p95 z errors all below
+# Flow B's; its 3 usable-frame medians all above ramps-dropped's. Returns two claims.
 def claim_m4(conds):
-    """At the moderate timing setting (10 / +-2 / 10, checked against those values) and
-    100 um/s^2: the p95 of the total absolute per-frame z error, ClearSweep's 3 all below plain
-    Flow B's; usable frames per sweep medians, ClearSweep's 3 all above ramps-dropped's.
-    Returns two claims."""
     rule_z = ("z error at the moderate timing setting and 100 um/s2, ClearSweep vs plain Flow B, "
               "on the p95 of the total absolute per-frame z error (shift plus remainder): "
               "ClearSweep's 3 p95s all sit below Flow B's.")
@@ -1024,17 +946,17 @@ def claim_m4(conds):
     return out
 
 
+# 0 lost tiles, at least 1 fault, one resume per fault, one fault repeat per fault, all at
+# csctl.fault_scan_pos.
 def run_passes_m5(st):
-    """0 lost tiles, at least 1 fault, one resume per fault, one fault repeat per fault, all at
-    csctl.fault_scan_pos."""
     faults = st["faults"][0]
     return (st["tiles_lost"][0] == 0 and faults >= 1 and st["resumes"][0] == faults
             and st["fault_repeats"][0] == faults
             and st["fault_repeats_not_at_fault_scan_pos"][0] == 0)
 
 
+# Every run finishes with 0 lost tiles and exactly 1 fault repeat per fault.
 def claim_m5(conds):
-    """Every run finishes with 0 lost tiles and exactly 1 fault repeat per fault."""
     rule = ("Every run finishes with 0 lost tiles, one resume and exactly 1 fault repeat per "
             "fault, at the faulted scan position, for each of crash, hang before receive and hang while "
             "holding a request.")
@@ -1075,8 +997,8 @@ def shown(path):
     return os.path.relpath(path)
 
 
+# The lines every output starts with (without a comment marker).
 def header_lines(commit, files, results_dir, frames_dir, reference_path):
-    """The lines every output starts with (without a comment marker)."""
     test = sum(1 for f in files if any(TEST_LABEL in c for c in f["config"]))
     lines = [f"git_commit: {commit}",
              "written by: tools/analyse.py"]
@@ -1094,8 +1016,8 @@ def header_lines(commit, files, results_dir, frames_dir, reference_path):
     return lines
 
 
+# The tables.md paragraph on the reference focus.
 def reference_text(refs):
-    """The tables.md paragraph on the reference focus."""
     spacings = sorted({s for s in (refs.spacing(t) for t in refs.planes) if s is not None})
     gap = ", ".join(fmt3(s) for s in spacings)
     if not refs.available:
@@ -1107,9 +1029,9 @@ def reference_text(refs):
             f"limited to the stack's plane spacing ({gap} µm in the frames used here).")
 
 
+# summary.csv: one row per measurement, condition, repeat (seed, or 'all' when pooled) and
+# statistic; then m3's cost with inheritance on.
 def summary_lines(head, conditions):
-    """summary.csv: one row per measurement, condition, repeat (seed, or 'all' for the
-    condition's pooled statistics) and statistic; then m3's cost with inheritance on."""
     lines = [f"# {h}" for h in head]
     lines.append("measurement,condition,repeat_seed,statistic,value,unit")
 
@@ -1131,9 +1053,9 @@ def summary_lines(head, conditions):
     return lines
 
 
+# A markdown table: one row per repeat of each condition, then the condition's pooled row
+# (all repeats' values together). cols: [(title, statistic)].
 def md_table(conds, cols):
-    """A markdown table: one row per repeat of each condition, then the condition's pooled row
-    (all repeats' values together). cols: [(title, statistic)]."""
     lines = ["| Condition | Seed | " + " | ".join(t for t, _ in cols) + " |",
              "| --- | --- | " + " | ".join("---" for _ in cols) + " |"]
     for c in conds:
@@ -1148,8 +1070,8 @@ def md_table(conds, cols):
     return lines
 
 
+# tables.md lines for m3's cost with inheritance on and repeats under 1,000 captures.
 def m3_extra_lines(conds):
-    """tables.md lines for m3's cost with inheritance on and repeats under 1,000 captures."""
     out = ["Cost with inheritance on, per load level: the median over the 3 repeats of (p95 wait "
            "with inheritance on - p95 wait with no inspectd), repeats paired by run.repeat.", "",
            "| Load | Cost (ms) | Note |", "| --- | --- | --- |"]
@@ -1266,8 +1188,8 @@ def tables_lines(head, conditions, claims, unused, refs, plots_note):
 
 # ================================================================ plots
 
+# Write the four plots that have data. Returns a note for tables.md.
 def make_plots(conditions, out_dir, commit):
-    """Write the four plots that have data. Returns a note for tables.md."""
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -1297,7 +1219,8 @@ def make_plots(conditions, out_dir, commit):
                     xs.append(c.fnum("inspectd.load_t"))
                     ys.append(v)
             if xs:
-                dx = -0.03 if inh == "off" else 0.03     # side by side, not on top
+                # side by side, not on top
+                dx = -0.03 if inh == "off" else 0.03
                 ax.plot([x + dx for x in xs], ys, "o", color=colours[inh], label=f"inheritance {inh}")
         ax.set_xlabel("inspectd compute per frame (× T)")
         ax.set_ylabel("mean missed frames per sweep")
@@ -1358,18 +1281,16 @@ def write_text(path, lines):
     os.replace(tmp, path)
 
 
+# True if path is the repository's results folder or inside it.
 def under_repo_results(path):
-    """True if path is the repository's results folder or inside it."""
     p, r = Path(path).resolve(), (REPO / "results").resolve()
     return p == r or r in p.parents
 
 
+# -> (conditions, claims); nothing is written unless every step before writing succeeds,
+# and never into the repository's results folder.
 def run(results_dir, out_dir=DEFAULT_OUT, frames_dir=DEFAULT_FRAMES, commit=None,
         reference=DEFAULT_REFERENCE):
-    """Do the whole analysis. Nothing is written unless every step before writing succeeds.
-
-    Returns (conditions, claims).
-    """
     if under_repo_results(out_dir):
         raise AnalysisError(f"--out {out_dir} is inside the repository's results folder; "
                             "this tool never writes there")
@@ -1390,8 +1311,8 @@ def run(results_dir, out_dir=DEFAULT_OUT, frames_dir=DEFAULT_FRAMES, commit=None
         raise
 
 
+# Delete the files this tool writes (OUT_FILES) from out_dir; returns their names.
 def remove_outputs(out_dir):
-    """Delete the files this tool writes (OUT_FILES) from out_dir; returns their names."""
     removed = []
     for name in OUT_FILES:
         p = os.path.join(out_dir, name)
@@ -1418,7 +1339,8 @@ def analyse_and_write(results_dir, out_dir, frames_dir, commit, reference):
     summary = summary_lines(head, conditions)
 
     os.makedirs(out_dir, exist_ok=True)
-    remove_outputs(out_dir)                      # no stale output from an earlier run
+    # no stale output from an earlier run
+    remove_outputs(out_dir)
     plots_note = make_plots(conditions, out_dir, commit)
     write_text(os.path.join(out_dir, "summary.csv"), summary)
     write_text(os.path.join(out_dir, "tables.md"),

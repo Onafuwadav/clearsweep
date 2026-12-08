@@ -1,11 +1,5 @@
-/*
- * test.h: a tiny host test helper, no external library.
- *
- * Each test program is one .c file that includes this header.
- * CHECK(cond) records one pass or one fail (and prints the failing line).
- * TEST_DONE() prints the counts and returns a process exit code:
- * 0 if every check passed, 1 if any failed. `make test` stops on a non-zero exit.
- */
+// Tiny host test helper: CHECK(cond) counts a pass or fail; TEST_DONE() returns 0 or 1.
+
 #ifndef CLEARSWEEP_TEST_H
 #define CLEARSWEEP_TEST_H
 
@@ -29,4 +23,5 @@ static int test_failed;
             test_failed),                                                  \
      (test_failed == 0 && test_passed > 0) ? 0 : 1)
 
-#endif /* CLEARSWEEP_TEST_H */
+// CLEARSWEEP_TEST_H
+#endif

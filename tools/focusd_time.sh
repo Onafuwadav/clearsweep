@@ -1,34 +1,5 @@
 #!/usr/bin/env bash
-# tools/focusd_time.sh <output folder> <frames folder>: measure focusd's time per tile in the
-# QNX guest, for each of the four methods, and write focusd's two stamped CSVs into the output
-# folder:
-#   <output folder>/focusd-sweep.csv   one row per AUTOFOCUS request (t_reply_ns - t_request_ns
-#                                      is the time per tile)
-#   <output folder>/focusd-frame.csv   one row per capture attempt
-# make focusd-time uses results/focusd-time; make focusd-time-rerun uses build/focusd-time.
-#
-# The run: blood tiles 0 to 9 (the frames folder's tile numbering), and on each tile the four
-# methods in turn (clearsweep, flowb, flowb_ramps, stopgo), each over the tile's whole stack,
-# with every staged, camd and focusd default (tools/qnx/focusd-time.conf). Before each request
-# the stage is moved, outside the timed request, to the tile and to its stack middle, so every
-# method starts from the same height (docs/notes/decisions.md, "Time-per-tile runs start every
-# method from the same place"). The scan's own stack list (src/superd/stacks.conf) is loaded,
-# as a scan loads it. The ping counter is a stand-in, not superd's (task 13): its pings values
-# are not a measurement, and the config's comment says so in the stamp.
-#
-# Before it starts it checks that build/qnx/ and build/qnx/run-info.txt were made from HEAD and
-# that the worktree has no changes outside results/ (so the stamp's commit is the code that
-# ran). Run first:
-#   make qnx && make run-info          (guest running: make guest-start)
-# It copies the frames folder into the guest with qnx/deploy-frames.sh (which copies nothing if
-# the guest already holds that folder).
-#
-# The CSVs go first to build/focusd-time-stage/; tools/check_results.py checks the stamp and
-# columns there. Only if the run passed and both files passed the check are they copied to
-# the output folder. Otherwise nothing is written there, the failures are printed, and the
-# script exits 1.
-#
-# Holds the guest lock for the whole run.
+# focusd_time.sh <out> <frames>: each method on blood tiles 0-9 in the guest -> two stamped CSVs.
 set -euo pipefail
 . "$(dirname "$0")/../qnx/common.sh"
 
@@ -59,6 +30,7 @@ require_guest_up
 
 "$QNX_SCRIPT_DIR/deploy-frames.sh" "$frames" "$REPO_DIR/src/superd/stacks.conf"
 
+# CSVs are staged and checked here; only if the run and both files passed are they copied out.
 stage=$REPO_DIR/build/focusd-time-stage
 rm -rf "$stage"
 mkdir -p "$stage"

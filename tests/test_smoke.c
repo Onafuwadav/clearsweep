@@ -1,4 +1,5 @@
-/* test_smoke.c: proves the C test plumbing works. Replace with real tests later. */
+// Host test that only proves the C test plumbing builds and runs.
+
 #include "test.h"
 
 int main(void)

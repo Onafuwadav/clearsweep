@@ -1,8 +1,4 @@
-"""Tests for tools/check_results.py.
-
-The good fixtures are tests/fixtures/results/*.csv (one per format, written by lib/stamp).
-Each failing case starts from one of them and breaks exactly one thing.
-"""
+# Tests for tools/check_results.py: each failing case breaks one thing in a good fixture CSV.
 import re
 import subprocess
 import sys
@@ -11,7 +7,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import check_results as cr  # noqa: E402
+# noqa: E402
+import check_results as cr
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures" / "results"
@@ -22,16 +19,16 @@ def good_text(fmt="focusd-sweep"):
     return (FIXTURES / f"{fmt}.csv").read_text(encoding="utf-8")
 
 
+# Insert rows (a string of whole lines) just before the closing '# pings:' line.
 def add_rows(text, rows):
-    """Insert rows (a string of whole lines) just before the closing '# pings:' line."""
     head, sep, closing = text.rstrip("\n").rpartition("\n")
     assert closing.startswith("# pings: "), closing
     return head + sep + rows.rstrip("\n") + "\n" + closing + "\n"
 
 
+# Files written before a column was added (cr.OLDER_COLUMNS) still pass, in exactly their
+# older layout. tests/fixtures/results-older/ holds such files, committed before the change.
 class OlderColumns(unittest.TestCase):
-    """Files written before a column was added (cr.OLDER_COLUMNS) still pass, in exactly their
-    older layout. tests/fixtures/results-older/ holds such files, committed before the change."""
 
     OLDER = REPO / "tests" / "fixtures" / "results-older"
 
@@ -129,8 +126,8 @@ class CheckText(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.assertEqual(self.problems(path.read_text()), [])
 
+    # Dropping any one stamp line is rejected, naming that line.
     def test_each_stamp_line_missing(self):
-        """Dropping any one stamp line is rejected, naming that line."""
         text = good_text()
         lines = text.split("\n")
         for n, field in enumerate(cr.STAMP_FIELDS):
@@ -158,14 +155,15 @@ class CheckText(unittest.TestCase):
         broken = "\n".join(lines[:first] + ["# config:"] + lines[first:])
         self.assertRejected(broken, "'# config:' lines, but config_lines says")
 
+    # Dropping any one column from the column line is rejected, naming that column.
     def test_each_column_missing(self):
-        """Dropping any one column from the column line is rejected, naming that column."""
         for fmt, cols in self.formats.items():
             text = good_text(fmt)
             header = ",".join(cols)
             for col in cols:
                 if [c for c in cols if c != col] in cr.OLDER_COLUMNS.get(fmt, []):
-                    continue   # an older layout, accepted (OlderColumns below)
+                    # an older layout, accepted (OlderColumns below)
+                    continue
                 with self.subTest(fmt=fmt, col=col):
                     short = ",".join(c for c in cols if c != col)
                     broken = text.replace(header + "\n", short + "\n", 1)
@@ -243,8 +241,8 @@ class CheckText(unittest.TestCase):
             with self.subTest(field=field, value=value):
                 self.assertRejected(self.replace_stamp(field, value), expect)
 
+    # A file stamped as one format but carrying another format's columns.
     def test_format_of_another_file(self):
-        """A file stamped as one format but carrying another format's columns."""
         self.assertRejected(self.replace_stamp("format", "fault-log"),
                             "column line does not match format 'fault-log'")
 
@@ -380,15 +378,15 @@ class Exempt(unittest.TestCase):
             (Path(d) / "neighbour_check.csv").write_text(f"a,b\n# git_commit: {HEX}\n")
             self.assertEqual(self.run_script(d).returncode, 1)
 
+    # The neighbour check's own committed CSV satisfies the exempt-file rule.
     def test_repo_neighbour_check_header(self):
-        """The neighbour check's own committed CSV satisfies the exempt-file rule."""
         path = REPO / "results" / "neighbour_check.csv"
         if not path.exists():
             self.skipTest("results/neighbour_check.csv not in this checkout")
         self.assertEqual(cr.check_exempt(path.read_text(encoding="utf-8")), [])
 
+    # Measurement 1's committed CSV satisfies the exempt-file rule.
     def test_repo_m1_metrics_header(self):
-        """Measurement 1's committed CSV satisfies the exempt-file rule."""
         path = REPO / "results" / "m1-metrics.csv"
         if not path.exists():
             self.skipTest("results/m1-metrics.csv not in this checkout")
@@ -400,8 +398,8 @@ class Exempt(unittest.TestCase):
             self.assertIn(f"`{name}`", doc)
 
 
+# The process names live in three places; they must be the same list.
 class ProcessNames(unittest.TestCase):
-    """The process names live in three places; they must be the same list."""
 
     def c_names(self):
         src = (REPO / "lib" / "config" / "config.c").read_text(encoding="utf-8")

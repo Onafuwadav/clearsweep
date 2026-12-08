@@ -1,109 +1,5 @@
-/*
- * src/focusd/focusd.c: the focus controller (task 12).
- *
- *     focusd -c <config file> [-s <store name>] [-o <log folder> -r <run-info.txt> -p <ping shm>]
- *
- * What it does (docs/plan.md, "The processes", "Flow A", "Flow B", "Flow C" and the focusd
- * sections under "Why each is built this way"):
- *   - Registers the name CS_FOCUSD_NAME and waits for AUTOFOCUS requests (include/clearsweep.h,
- *     "focusd"), from scand or httpd. It runs at priority 50, SCHED_FIFO, on a channel made
- *     with _NTO_CHF_FIXED_PRIORITY, so receiving a request from scand (30) or httpd (15) never
- *     lowers it to the sender's priority ("focusd uses a fixed-priority channel").
- *   - Runs one request at a time. Every wait inside a request (for the next frame, for a move
- *     to end, for a stop to settle) is a wait on its own channel, so a second AUTOFOCUS that
- *     arrives meanwhile is received at once and answered BUSY ("focusd takes one request at a
- *     time").
- *   - Before every sweep, in all four methods, takes up the stage's backlash: a move
- *     focusd.takeup_um below the start, then up to the start, with no frame scored (plan,
- *     "Backlash is taken up before every sweep").
- *   - The four methods, all scoring with the loop's metric (Brenner, docs/notes/decisions.md;
- *     the config key focusd.metric, default focus_params_default()'s), the dark-frame guard and
- *     the parabola fit of lib/focus, and all sweeping at one speed, focusd.sweep_speed_um_s:
- *       clearsweep   (Flow A) SWEEP; a timer pulse just after each frame time; CAPTURE_LATEST;
- *                    each frame's z is its camera timestamp put into SWEEP's commanded plan.
- *       flowb        (Flow B) the same frames, but z by straight-line interpolation between
- *                    two (time, reported z) readings (GET_POS), one just before the SWEEP and
- *                    one after it ends (docs/notes/flowb-method.md).
- *       flowb_ramps  Flow B with the frames whose timestamp lies in the plan's speed-up or
- *                    slow-down dropped (status "ramp").
- *       stopgo       (Flow C) 9 stops focusd.stopgo_step_um apart around the centre: MOVE, wait
- *                    for the arrival time plus focusd.settle_ms, capture the first frame
- *                    exposed after that, z = the stop's reported z.
- *     If the fit's status is OK, a final approach from below: a move focusd.takeup_um below the
- *     peak, then up to it, so backlash is taken up the same way every time (Flow A, step 8).
- *   - Learns the frame clock (GET_CLOCK) before each sweep. Every message to camd has a
- *     TimerTimeout() deadline (CLAUDE.md, hard rule 5): captures focusd.deadline_periods frame
- *     periods, GET_CLOCK focusd.clock_deadline_ms. A frame whose age is past the capture
- *     deadline is late: one missed frame, not scored. A frame number already seen is skipped.
- *     The sweep is abandoned, with CAMERA_FAULT, on a server-gone error (ESRCH or EBADF,
- *     results/bench/checks.txt) or after 3 late frames or timeouts in a row (lib/sweep).
- *   - Reconnects only when camd is gone: after a server-gone error it closes /dev/cam0; the next
- *     request opens it again with backoff (10 ms, doubling up to 1 s, for at most
- *     focusd.reconnect_max_ms) and sends GET_CLOCK again, because a new camd has a new t0. A
- *     server-gone error before the sweep has started (camd died between requests) is
- *     reconnected the same way within that request; one during the sweep gives CAMERA_FAULT.
- *   - Keeps per-frame and per-sweep rows in memory and, if -o is given, writes the whole of
- *     <log folder>/focusd-frame.csv and focusd-sweep.csv (docs/results-format.md) after each
- *     reply, never during a sweep ("focusd never touches the disk or the network mid-sweep").
- *     Each file is written to a temporary name and renamed over the old one, so a reader never
- *     sees half a file.
- *
- * Options:
- *   -c  the run's config file. focusd reads the keys in src/focusd/README.md and refuses any
- *       other focusd.* or run.* key.
- *   -s  the frame store's shared-memory name; default CS_STORE_NAME ("/clearsweep-frames").
- *   -o  the folder for the CSVs; needs -r and -p. focusd-frame.csv and focusd-sweep.csv must
- *       not exist there yet.
- *   -r  run-info.txt, for the stamp (read at start).
- *   -p  the name of superd's shared-memory ping counter: the same ASSUMPTION as staged's and
- *       camd's until task 13 fixes it (the first 8 bytes are the count, a uint64_t).
- *
- * Stops on SIGTERM or SIGINT, between requests. Exit code: 0 after a clean stop with every CSV
- * written; 1 on any start-up error or if a CSV could not be written.
- *
- * QNX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html):
- *   sched_setscheduler(0, SCHED_FIFO, 50)  make this thread real-time at priority 50.
- *   ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask)  t/threadctl.html: with focusd.pin_core0
- *       on (the default; task 14), run this thread on core 0 only, the core camd and inspectd
- *       are pinned to (plan, "focusd, camd and inspectd share one core").
- *   ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT)
- *       c/channelcreate.html: make the channel clients send to. _NTO_CHF_FIXED_PRIORITY: a
- *       message received here does NOT change this thread's priority to the sender's
- *       (results/bench/checks.txt, check_fixed_priority, shows 50 kept for senders at 30 and
- *       15). _NTO_CHF_DISCONNECT: a pulse tells us when a client process has dropped all its
- *       connections, so we can free our side of them.
- *   dispatch_create_channel(chid, 0), name_attach(dpp, CS_FOCUSD_NAME, 0)
- *       d/dispatch_create_channel.html, n/name_attach.html: register a name in the process
- *       manager's /dev/name/local/ so clients can find us with name_open(). name_attach()
- *       normally makes its own channel; handing it a dispatch structure built on our channel
- *       makes it use ours, with the fixed-priority flag.
- *   MsgReceive(chid, ...), MsgReply(), MsgError()
- *       m/msgreceive.html, m/msgreply.html, m/msgerror.html: wait for the next message or
- *       pulse; answer a client (MsgReply) or fail its send with an error (MsgError).
- *       name_open() itself sends an _IO_CONNECT message, which we answer EOK.
- *   ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0), ConnectDetach()
- *       c/connectattach.html: a connection to our own channel, which the timers and the stop
- *       thread send their pulses through; ConnectDetach frees a departed client's side.
- *   timer_create(CLOCK_MONOTONIC, SIGEV_PULSE), timer_settime(TIMER_ABSTIME)
- *       t/timer_create.html, t/timer_settime.html: two timers that send a pulse to our channel.
- *       The frame timer repeats every frame period, starting just after the sweep's first
- *       frame time; the wait timer fires once, at an exact CLOCK_MONOTONIC time. A pulse is a
- *       tiny message that does not block its sender; MsgReceive() returns 0 for it.
- *   TimerTimeout(CLOCK_MONOTONIC, flags, NULL, &ns, NULL)
- *       t/timertimeout.html: a deadline on the NEXT blocking kernel call only.
- *       _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY before each devctl() to camd: if camd has not
- *       answered within ns, devctl() returns ETIMEDOUT. _NTO_TIMEOUT_RECEIVE with ns = 0 before
- *       a MsgReceive() makes it return at once with ETIMEDOUT when nothing is queued: that is
- *       how extra frame pulses are drained (checked in the guest before this was written).
- *       Its return value is always checked (decisions.md): on -1 the message is not sent.
- *   devctl(fd, cmd, &buf, size, NULL)
- *       d/devctl.html: one command to a resource manager (staged's /dev/focus, camd's
- *       /dev/cam0); returns EOK or an error number.
- *   shm_open(O_RDONLY), mmap(PROT_READ)  map the frame store and the ping counter read-only.
- *   pthread_sigmask(), sigwait(), MsgSendPulse()
- *       the stop thread waits for SIGTERM/SIGINT as plain events and turns the first into a
- *       pulse on our channel, so nothing runs inside a signal handler.
- */
+// Focus controller: AUTOFOCUS by one of four methods -> focusd-frame and focusd-sweep CSVs.
+
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -130,26 +26,26 @@
 #include "../../lib/store/store.h"
 #include "../../lib/sweep/sweep.h"
 
-#define FOCUSD_PRIO    50       /* plan: focusd's fixed priority */
-#define LATE_RUN_MAX   3        /* plan: K = 3 late frames in a row end the sweep */
-#define STOPGO_IMAGES  9        /* plan, Flow C; decisions.md */
-#define MAX_CAPTURES   FOCUS_MAX_FRAMES   /* capture attempts per sweep; the fit takes this many */
+// focusd's fixed priority, above scand (30) and httpd (15)
+#define FOCUSD_PRIO    50
+// K: late frames or timeouts in a row that end a sweep
+#define LATE_RUN_MAX   3
+// Stops in a stop-and-go sweep
+#define STOPGO_IMAGES  9
+// Capture attempts per sweep; the fit takes this many
+#define MAX_CAPTURES   FOCUS_MAX_FRAMES
 
-#define PULSE_FRAME (_PULSE_CODE_MINAVAIL + 0)   /* the frame timer */
-#define PULSE_WAIT  (_PULSE_CODE_MINAVAIL + 1)   /* the one-shot wait timer */
-#define PULSE_STOP  (_PULSE_CODE_MINAVAIL + 2)   /* SIGTERM or SIGINT arrived */
+// The frame timer
+#define PULSE_FRAME (_PULSE_CODE_MINAVAIL + 0)
+// The one-shot wait timer
+#define PULSE_WAIT  (_PULSE_CODE_MINAVAIL + 1)
+// SIGTERM or SIGINT arrived
+#define PULSE_STOP  (_PULSE_CODE_MINAVAIL + 2)
 
-/*
- * Rows kept in memory (docs/results-format.md, "Memory bound per config"). A blood-tile sweep
- * is about 15 captures and a zea sweep across the whole stack about 300; 4,000 requests and
- * 200,000 frame rows (about 20 MB) are far above any planned config (the 100-tile demo with
- * every tile retried once is 200 requests). A request that might not fit is refused with
- * ERROR ENOSPC before anything moves, so rows are never dropped.
- */
+// Rows kept in memory: a blood sweep is about 15 captures, a whole zea sweep about 300, far below
+// these (about 20 MB). A request that might not fit is refused ENOSPC before anything moves.
 #define SWEEP_ROWS 4000
 #define FRAME_ROWS 200000
-
-/* ---- settings ---------------------------------------------------------------------------- */
 
 struct settings {
     double sweep_speed_um_s;
@@ -162,10 +58,12 @@ struct settings {
     double reconnect_max_ms;
     struct focus_params fp;
     int64_t settle_ns, clock_deadline_ns, pulse_margin_ns, reconnect_max_ns;
-    int pin_core0;              /* focusd.pin_core0: 1 = run on core 0 only (task 14) */
+    // focusd.pin_core0: 1 = run on core 0 only
+    int pin_core0;
 };
 
-static struct config cfg;               /* about 90 KB: kept off the stack */
+// About 90 KB: kept off the stack
+static struct config cfg;
 static struct stamp_run_info run_info;
 static struct settings set;
 
@@ -180,41 +78,39 @@ static int fail_msg(const char *fmt, ...)
     return -1;
 }
 
-/* Read every focusd.* key (defaults and sources: src/focusd/README.md), then refuse any
- * focusd.* or run.* key that was not asked for. */
+// Takes the config path, reads every focusd.* key into *s and refuses any unknown focusd.* or run.*
+// key. Returns -1 after printing the error.
 static int load_settings(const char *path, struct settings *s)
 {
     focus_params_default(&s->fp);
     char metric[32];
     int rc = config_load(&cfg, path);
-    /* One sweep speed for every sweep method (decisions.md). */
+    // One speed, µm/s, for every sweep method.
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "focusd.sweep_speed_um_s", 10.0,
                                                 &s->sweep_speed_um_s);
-    /* More than staged's default backlash, 6.9 um (plan: "moves more than the backlash below
-     * the start"). ASSUMPTION: 10 um. */
+    // ASSUMPTION: takeup 10 µm, more than staged's default backlash of 6.9 µm.
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "focusd.takeup_um", 10.0, &s->takeup_um);
-    /* Flow C: 0.5 um, the smart stack's stepping, and a 0.05 s settle (decisions.md). */
+    // Stop-and-go: 0.5 µm steps, the smart stack's stepping, and a 50 ms settle.
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "focusd.stopgo_step_um", 0.5,
                                                 &s->stopgo_step_um);
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "focusd.settle_ms", 50.0, &s->settle_ms);
-    /* Capture deadline: about two frame periods (plan, "A slow frame is a missed frame"). */
+    // Capture deadline: about two frame periods.
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "focusd.deadline_periods", 2.0,
                                                 &s->deadline_periods);
-    /* GET_CLOCK's deadline, before T is known: two periods at 30 fps. ASSUMPTION. */
+    // ASSUMPTION: GET_CLOCK deadline 66.7 ms, two periods at 30 fps, as T is not yet known.
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "focusd.clock_deadline_ms", 66.7,
                                                 &s->clock_deadline_ms);
-    /* "a timer pulse just after each frame time" (plan). ASSUMPTION: 1 ms after. */
+    // ASSUMPTION: the frame pulse comes 1 ms after each frame time.
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "focusd.pulse_margin_ms", 1.0,
                                                 &s->pulse_margin_ms);
-    /* How long a request keeps trying to reopen /dev/cam0. ASSUMPTION: 10 s. */
+    // ASSUMPTION: a request keeps trying to reopen /dev/cam0 for 10,000 ms.
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "focusd.reconnect_max_ms", 10000.0,
                                                 &s->reconnect_max_ms);
-    /* The loop's metric (decisions.md: Brenner), default lib/focus's. */
+    // The loop's metric, Brenner by default (lib/focus's).
     if (rc == CONFIG_OK) rc = config_get_str(&cfg, "focusd.metric",
                                              focus_metric_name(s->fp.metric), metric,
                                              sizeof metric);
-    /* Plan, "focusd, camd and inspectd share one core": on pins focusd to core 0 (task 14).
-     * Default on, as in every measurement ("Guest setup for every run"). */
+    // on pins focusd to core 0, the core camd and inspectd share.
     if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "focusd.pin_core0", 1, &s->pin_core0);
     if (rc == CONFIG_OK) rc = config_finish(&cfg, "focusd");
     if (rc != CONFIG_OK)
@@ -246,14 +142,14 @@ static int load_settings(const char *path, struct settings *s)
     return 0;
 }
 
-/* ---- rows kept in memory ------------------------------------------------------------------ */
-
 struct frame_row {
     int64_t frame_no, t_send_ns, t_reply_ns, t_frame_ns, age_ns, camd_missed;
     double  z_est_um, z_naive_um, score;
     int32_t sweep_id, seq;
-    int8_t  status;       /* enum sweep_frame_status */
-    int8_t  has_frame;    /* 1 if a frame came back (frame_no ... z_naive_um are filled) */
+    // enum sweep_frame_status
+    int8_t  status;
+    // 1 if a frame came back (frame_no ... z_naive_um are filled)
+    int8_t  has_frame;
     int8_t  in_fit;
     int8_t  zero;
 };
@@ -270,8 +166,6 @@ static long frame_n;
 static struct sweep_row sweep_rows[SWEEP_ROWS];
 static long sweep_n;
 
-/* ---- the process's state ------------------------------------------------------------------ */
-
 static int chid, self_coid;
 static timer_t frame_timer, wait_timer;
 static int fd_focus = -1, fd_cam = -1;
@@ -279,7 +173,8 @@ static const struct cs_store_header *store;
 static size_t store_len;
 static const volatile uint64_t *ping_counter;
 static volatile int stop_requested;
-static int64_t stage_free_at;          /* the last z move's commanded end: no move before it */
+// The last z move's commanded end (ns): no move before it
+static int64_t stage_free_at;
 static int64_t sweep_counter;
 static int write_failed;
 
@@ -298,10 +193,8 @@ static int64_t pings_now(void)
     return p <= INT64_MAX ? (int64_t)p : INT64_MAX;
 }
 
-/* ---- the channel: requests, pulses, BUSY --------------------------------------------------- */
-
-/* What can arrive on our channel. A message larger than this (name_open()'s _IO_CONNECT) is
- * received cut short, which is fine: only its first 16 bits, the type, are read. */
+// What can arrive on our channel; name_open()'s larger _IO_CONNECT is received cut short, which is
+// fine, as only its 16-bit type is read.
 union rx {
     uint16_t             type;
     struct _pulse        pulse;
@@ -317,63 +210,70 @@ static void reply_busy(rcvid_t rcvid)
     MsgReply(rcvid, EOK, &r, sizeof r);
 }
 
-/*
- * Everything that is not the pulse a caller waits for. rcvid 0 is a pulse; otherwise a
- * message. An AUTOFOCUS here arrived while another request runs, so it is answered BUSY at
- * once (plan: "focusd takes one request at a time").
- */
+// Takes anything but the pulse a caller waits for (rcvid 0 is a pulse) and handles it; an AUTOFOCUS
+// here arrived mid-request, so it is answered BUSY at once.
 static void handle_other(rcvid_t rcvid, const union rx *m)
 {
     if (rcvid == 0) {
         switch (m->pulse.code) {
         case PULSE_STOP:
-            stop_requested = 1;     /* honoured between requests */
+            // Honoured between requests
+            stop_requested = 1;
             break;
         case _PULSE_CODE_DISCONNECT:
-            /* A client process has dropped all its connections: free our side of them. */
+            // A client process dropped all its connections (_NTO_CHF_DISCONNECT): free our side of
+            // them.
             ConnectDetach(m->pulse.scoid);
             break;
         default:
-            break;                  /* a stale timer pulse: nothing to do */
+            // A stale timer pulse: nothing to do
+            break;
         }
         return;
     }
     if (m->type == _IO_CONNECT)
-        MsgReply(rcvid, EOK, NULL, 0);          /* name_open() connecting */
+        // name_open() connecting
+        MsgReply(rcvid, EOK, NULL, 0);
     else if (m->type == CS_FOCUSD_MSG_AUTOFOCUS)
         reply_busy(rcvid);
     else
-        MsgError(rcvid, ENOSYS);                /* any other I/O or unknown message */
+        // Any other I/O or unknown message
+        MsgError(rcvid, ENOSYS);
 }
 
-/* Wait on the channel until a pulse with this code arrives, answering everything else. */
+// Waits on the channel until a pulse with this code arrives, answering everything else, so a second
+// AUTOFOCUS is never left waiting.
 static void wait_pulse(int code)
 {
     for (;;) {
         union rx m;
         rcvid_t rcvid = MsgReceive(chid, &m, sizeof m, NULL);
         if (rcvid == -1)
-            continue;               /* EINTR: try again */
+            // EINTR: try again
+            continue;
         if (rcvid == 0 && m.pulse.code == code)
             return;
         handle_other(rcvid, &m);
     }
 }
 
-/* Take every pulse with this code that is already queued, without blocking, answering anything
- * else that is queued too. Returns how many there were. */
+// Takes every queued pulse with this code without blocking, answering anything else queued; returns
+// how many there were.
 static int drain_pulses(int code)
 {
     int n = 0;
     for (;;) {
         uint64_t zero = 0;
+        // A zero receive timeout makes MsgReceive() return ETIMEDOUT at once when nothing is
+        // queued.
         if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &zero, NULL) == -1)
             return n;
         union rx m;
         rcvid_t rcvid = MsgReceive(chid, &m, sizeof m, NULL);
         if (rcvid == -1) {
             if (errno == ETIMEDOUT)
-                return n;           /* nothing more queued */
+                // Nothing more queued
+                return n;
             continue;
         }
         if (rcvid == 0 && m.pulse.code == code)
@@ -397,17 +297,18 @@ static int set_timer(timer_t t, int64_t first_ns, int64_t interval_ns)
 static void stop_timer(timer_t t)
 {
     struct itimerspec its;
-    memset(&its, 0, sizeof its);    /* it_value 0: disarm */
+    // it_value 0 disarms the timer
+    memset(&its, 0, sizeof its);
     timer_settime(t, 0, &its, NULL);
 }
 
-/* Wait (on the channel) until CLOCK_MONOTONIC reaches t. */
+// Waits on the channel, not in a sleep, until CLOCK_MONOTONIC reaches t (ns).
 static void wait_until(int64_t t)
 {
     if (t <= now_ns())
         return;
     if (set_timer(wait_timer, t, 0) == -1) {
-        /* Cannot happen with a valid timer; fall back to sleeping, which only delays BUSY. */
+        // Cannot happen with a valid timer; sleeping only delays BUSY.
         struct timespec ts = { (time_t)(t / 1000000000), (long)(t % 1000000000) };
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
         return;
@@ -415,17 +316,18 @@ static void wait_until(int64_t t)
     wait_pulse(PULSE_WAIT);
 }
 
-/* ---- staged ------------------------------------------------------------------------------- */
+// ---- staged
 
-/* MOVE to target at the stage's top speed. Waits first until the last move's planned end
- * (staged refuses a new move before it, EBUSY). Returns EOK or staged's error. */
+// Takes a target (µm), waits for the last move's planned end (staged refuses earlier with EBUSY),
+// then MOVEs at top speed; fills *plan. Returns EOK or staged's error.
 static int stage_move(double target, struct cs_plan *plan)
 {
     wait_until(stage_free_at);
     union cs_move_msg m;
     memset(&m, 0, sizeof m);
     m.i.z_target_um = target;
-    m.i.speed_um_s = 0;             /* 0 = staged.speed_um_s */
+    // 0 means staged.speed_um_s
+    m.i.speed_um_s = 0;
     int rc = devctl(fd_focus, CS_DCMD_MOVE, &m, sizeof m, NULL);
     if (rc == EOK) {
         *plan = m.o;
@@ -456,9 +358,8 @@ static int stage_get_pos(struct cs_pos *pos)
     return devctl(fd_focus, CS_DCMD_GET_POS, pos, sizeof *pos, NULL);
 }
 
-/* The backlash take-up before a sweep: below the start by takeup_um, then up to it, so the
- * last approach is upward and the true z follows the commanded z from the first step of the
- * sweep. No frame is captured during either move. Waits until the stage is at the start. */
+// Takes the sweep start (µm), moves takeup_um below it then up to it, so the last approach is
+// upward and true z follows commanded z from the sweep's first step. Returns EOK or staged's error.
 static int takeup(double z_start)
 {
     struct cs_plan p;
@@ -470,16 +371,17 @@ static int takeup(double z_start)
     return rc;
 }
 
-/* ---- camd --------------------------------------------------------------------------------- */
+// ---- camd
 
-/* One devctl() to camd with a deadline. Returns EOK or an error number (ETIMEDOUT if the
- * deadline passed; TimerTimeout()'s own errno if it could not be set, and then nothing is
- * sent). */
+// One devctl() to camd under a deadline (ns); returns EOK or an error number, ETIMEDOUT if it
+// passed. If TimerTimeout() fails, nothing is sent and its errno is returned.
 static int cam_devctl(int cmd, void *buf, size_t n, int64_t deadline_ns)
 {
     if (fd_cam == -1)
         return EBADF;
     uint64_t ns = (uint64_t)deadline_ns;
+    // The deadline covers only the next kernel call, the devctl() below, both while it waits to
+    // be received and for the reply.
     if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL)
         == -1)
         return errno;
@@ -493,8 +395,8 @@ static void cam_close(void)
     fd_cam = -1;
 }
 
-/* Open /dev/cam0 if it is not open, with backoff: 10 ms, doubling up to 1 s, for at most
- * reconnect_max_ns in all. open() itself has no deadline (decisions.md: bounded by superd). */
+// Opens /dev/cam0 if not open, retrying after 10 ms doubling to 1 s for at most reconnect_max_ns;
+// open() has no deadline, as superd bounds how long camd is gone. Returns EOK or the error.
 static int cam_open(void)
 {
     if (fd_cam != -1)
@@ -514,7 +416,7 @@ static int cam_open(void)
     }
 }
 
-/* GET_CLOCK, reconnecting once if camd turns out to be gone. Returns EOK or the error. */
+// Fills *c by GET_CLOCK, reconnecting once if camd turns out to be gone. Returns EOK or the error.
 static int cam_clock(struct cs_clock *c)
 {
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -525,26 +427,30 @@ static int cam_clock(struct cs_clock *c)
         rc = cam_devctl(CS_DCMD_GET_CLOCK, c, sizeof *c, set.clock_deadline_ns);
         if (sweep_capture_rc_from_errno(rc) != SWEEP_CAP_GONE)
             return rc;
-        cam_close();                /* camd died since we last used it: reopen, ask again */
+        // camd died since we last used it: a new camd has a new t0, so reopen and ask again
+        cam_close();
     }
     return ESRCH;
 }
 
-/* ---- one request -------------------------------------------------------------------------- */
+// ---- one request
 
-/* What a method leaves for the reply and the sweep row. */
+// What a method leaves for the reply and the sweep row.
 struct outcome {
-    int     status;                 /* CS_AF_ */
-    int     err;                    /* for CS_AF_ERROR */
+    // CS_AF_ code
+    int     status;
+    // For CS_AF_ERROR
+    int     err;
     double  peak_z_um;
     int64_t final_move_t0_ns;
     int     has_final;
     struct cs_clock clk;
     int     has_clock;
-    double  z_start_um, z_end_um;   /* for the sweep row */
+    // For the sweep row
+    double  z_start_um, z_end_um;
 };
 
-/* The request in progress: its frames are frame_rows[first .. frame_n-1]. */
+// The request in progress: its frames are frame_rows[first .. frame_n-1].
 static long first;
 static int64_t cur_sweep_id;
 
@@ -558,11 +464,8 @@ static struct frame_row *new_row(void)
     return r;
 }
 
-/*
- * One CAPTURE_LATEST, recorded as a row and judged by lib/sweep's rules. Returns the row (its
- * status SCORED means "a good frame, not yet scored"); *abandon = 1 ends the sweep, and then
- * *fault is CS_AF_CAMERA_FAULT or CS_AF_ERROR (with *err). *slot gets the frame's slot.
- */
+// One CAPTURE_LATEST, recorded and judged by lib/sweep; returns its row (SCORED: good, not yet
+// scored) and the slot. *abandon ends the sweep, *fault then CAMERA_FAULT or ERROR (with *err).
 static struct frame_row *capture(struct sweep_track *tr, int64_t deadline_ns, int *slot,
                                  int *abandon, int *fault, int *err)
 {
@@ -582,14 +485,15 @@ static struct frame_row *capture(struct sweep_track *tr, int64_t deadline_ns, in
         r->camd_missed = m.o.missed;
         *slot = m.o.slot;
         if (m.o.slot < 0 || (uint32_t)m.o.slot >= store->frame_count) {
-            cls = SWEEP_CAP_ERROR;  /* camd named a slot the store does not have */
+            // camd named a slot the store does not have
+            cls = SWEEP_CAP_ERROR;
             rc = EIO;
         }
     }
     int st = sweep_track_capture(tr, cls, r->frame_no, r->age_ns, abandon);
     if (st < 0) {
-        /* Another error (for example ENODATA: the tile is not in the store). Not the
-         * camera dying: the request ends with ERROR and its rows are dropped. */
+        // Another error (such as ENODATA, tile not in the store) is not the camera dying: the
+        // request ends with ERROR and its rows are dropped.
         *fault = CS_AF_ERROR;
         *err = rc;
         r->status = SWEEP_TIMEOUT;
@@ -597,13 +501,14 @@ static struct frame_row *capture(struct sweep_track *tr, int64_t deadline_ns, in
     }
     r->status = (int8_t)st;
     if (st == SWEEP_GONE)
-        cam_close();                /* reconnect on the next request (plan) */
+        // Reconnect on the next request, as camd is gone
+        cam_close();
     if (*abandon)
         *fault = CS_AF_CAMERA_FAULT;
     return r;
 }
 
-/* Score a good frame, or reject it as dark. Sets r->status to SCORED or DARK. */
+// Scores a good frame with the loop's metric, or rejects it as dark; sets r->status.
 static void score_frame(struct frame_row *r, int slot)
 {
     const uint8_t *px = store_pixels(store, slot);
@@ -615,14 +520,16 @@ static void score_frame(struct frame_row *r, int slot)
     }
     double s;
     if (focus_score(set.fp.metric, px, w, h, &s) != FOCUS_OK) {
-        r->status = SWEEP_DARK;     /* cannot happen for a checked store's frame */
+        // Cannot happen for a checked store's frame
+        r->status = SWEEP_DARK;
         return;
     }
     r->score = s;
     r->status = SWEEP_SCORED;
 }
 
-/* Fit the peak over this request's scored and dark frames, and mark in_fit. */
+// Fits the peak over this request's scored and dark frames into *peak and marks in_fit; returns a
+// CS_AF_ status.
 static int fit_peak(double *peak)
 {
     static double z[MAX_CAPTURES], score[MAX_CAPTURES];
@@ -641,7 +548,8 @@ static int fit_peak(double *peak)
     }
     struct focus_result res;
     if (focus_fit(&set.fp, z, score, acc, n, in_fit, &res) != FOCUS_OK)
-        return CS_AF_LOW_SIGNAL;    /* cannot happen: n is in range and z, score are finite */
+        // Cannot happen: n is in range and z, score are finite
+        return CS_AF_LOW_SIGNAL;
     for (int j = 0; j < n; j++)
         frame_rows[idx[j]].in_fit = (int8_t)in_fit[j];
     switch (res.status) {
@@ -655,7 +563,7 @@ static int fit_peak(double *peak)
     }
 }
 
-/* The three sweep methods (Flow A, Flow B, Flow B ramps dropped). */
+// Runs a ClearSweep, Flow B or Flow B ramps-dropped sweep over centre +- range/2 (µm) into *o.
 static void run_sweep(int method, double centre, double range, struct outcome *o)
 {
     double z0 = centre - range / 2, z1 = centre + range / 2;
@@ -671,8 +579,7 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
     }
     o->has_clock = 1;
     int64_t T = o->clk.period_ns;
-    /* The sweep's capture count must fit the fit's arrays: frames in range / speed seconds,
-     * plus one at each end. */
+    // The capture count must fit the fit's arrays: range / speed in frames, plus one at each end.
     double n_est = range / set.sweep_speed_um_s * 1e9 / (double)T + 2;
     if (!(T > 0) || n_est > MAX_CAPTURES) {
         o->status = CS_AF_ERROR;
@@ -698,8 +605,8 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
         return;
     }
 
-    /* Every frame exposed from the plan's start to its end; the timer fires just after each
-     * one's exposure time. */
+    // Every frame exposed from the plan's start to its end; the timer fires just after each
+    // exposure.
     int64_t k_first = sweep_first_frame_from(o->clk.t0_ns, T, plan.t0_ns);
     int64_t k_last = sweep_last_frame_to(o->clk.t0_ns, T, plan.t_end_ns);
     int64_t deadline = llround(set.deadline_periods * (double)T);
@@ -714,9 +621,11 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
     }
     while (frame_n - first < MAX_CAPTURES) {
         wait_pulse(PULSE_FRAME);
-        drain_pulses(PULSE_FRAME);  /* fell behind: one capture for all of them */
+        // Fell behind: one capture for all of them
+        drain_pulses(PULSE_FRAME);
         if (frameclock_frame_at(o->clk.t0_ns, T, now_ns()) > k_last)
-            break;                  /* the newest frame is past the sweep's end */
+            // The newest frame is past the sweep's end
+            break;
         int slot = -1, abandon = 0;
         struct frame_row *r = capture(&tr, deadline, &slot, &abandon, &fault, &err);
         if (r->has_frame) {
@@ -737,7 +646,8 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
             break;
     }
     stop_timer(frame_timer);
-    drain_pulses(PULSE_FRAME);      /* none left over for the next request */
+    // None left over for the next request
+    drain_pulses(PULSE_FRAME);
     if (fault) {
         o->status = fault;
         o->err = err;
@@ -745,7 +655,7 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
     }
 
     if (method != CS_METHOD_CLEARSWEEP) {
-        /* Flow B's second reading: after the sweep has ended. */
+        // Flow B's second reading comes after the sweep has ended.
         wait_until(plan.t_end_ns);
         if ((rc = stage_get_pos(&after)) != EOK) {
             o->status = CS_AF_ERROR;
@@ -765,10 +675,8 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
     o->status = fit_peak(&o->peak_z_um);
 }
 
-/* Flow C: stop-and-go. The stops depend only on the centre and focusd.stopgo_step_um; the
- * requested range is not used to place them, but the sweep row records it, as
- * docs/results-format.md defines z_start_um / z_end_um ("requested start/end of the range";
- * docs/notes/decisions.md, "z_start_um / z_end_um are always the requested range"). */
+// Runs a stop-and-go sweep into *o; the stops depend only on the centre and stopgo_step_um, but the
+// sweep row records the requested range as z_start_um / z_end_um.
 static void run_stopgo(double centre, double range, struct outcome *o)
 {
     double zs[STOPGO_IMAGES];
@@ -805,8 +713,8 @@ static void run_stopgo(double centre, double range, struct outcome *o)
             o->err = rc;
             return;
         }
-        /* Arrival (the commanded end) plus the settle time; then the first frame exposed
-         * after that, captured just after its exposure time. */
+        // Arrival (the commanded end) plus the settle time; then the first frame exposed after
+        // that.
         int64_t ready = stage_free_at + set.settle_ns;
         wait_until(ready);
         struct cs_pos pos;
@@ -836,7 +744,7 @@ static void run_stopgo(double centre, double range, struct outcome *o)
             }
             if (r->status == SWEEP_SCORED || r->status == SWEEP_DARK)
                 break;
-            /* Late, timed out or a repeat: try the next frame (3 in a row end the sweep). */
+            // Late, timed out or a repeat: try the next frame (3 in a row end the sweep).
             int64_t k_now = frameclock_frame_at(o->clk.t0_ns, T, now_ns());
             k = (k_now >= k ? k_now : k) + 1;
         }
@@ -844,7 +752,7 @@ static void run_stopgo(double centre, double range, struct outcome *o)
     o->status = fit_peak(&o->peak_z_um);
 }
 
-/* Is the request well formed? EOK or EINVAL. */
+// Returns EOK if the request is well formed, else EINVAL.
 static int check_request(const struct cs_af_request *q)
 {
     if (q->zero16 != 0 || !sweep_method_name(q->method))
@@ -872,7 +780,7 @@ static void print_outcome(const struct sweep_row *s, const struct cs_af_reply *r
 static void write_csvs(void);
 static const char *outdir;
 
-/* One AUTOFOCUS request, received at t_request. Replies, then writes the CSVs. */
+// Takes one AUTOFOCUS received at t_request (ns); replies, then writes the CSVs, never mid-sweep.
 static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_request)
 {
     struct cs_af_reply rep;
@@ -881,7 +789,8 @@ static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_
 
     int bad = check_request(q);
     if (bad == EOK && (sweep_n >= SWEEP_ROWS || frame_n + MAX_CAPTURES > FRAME_ROWS))
-        bad = ENOSPC;               /* the rows might not fit: refuse rather than drop rows */
+        // The rows might not fit: refuse rather than drop rows
+        bad = ENOSPC;
     if (bad != EOK) {
         rep.status = CS_AF_ERROR;
         rep.err = bad;
@@ -899,14 +808,14 @@ static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_
     memset(&o, 0, sizeof o);
     o.peak_z_um = NAN;
 
-    /* Do not start while a sweep abandoned earlier is still moving the stage. */
+    // Do not start while a sweep abandoned earlier is still moving the stage.
     wait_until(stage_free_at);
     if (q->method == CS_METHOD_STOPGO)
         run_stopgo(q->z_centre_um, q->z_range_um, &o);
     else
         run_sweep(q->method, q->z_centre_um, q->z_range_um, &o);
 
-    /* Final approach from below, only for OK (plan, Flow A step 8). */
+    // Final approach from below, only for OK, so backlash is taken up the same way every time.
     if (o.status == CS_AF_OK) {
         struct cs_plan p;
         int rc = stage_move(o.peak_z_um - set.takeup_um, &p);
@@ -915,7 +824,8 @@ static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_
         if (rc == EOK) {
             o.final_move_t0_ns = p.t0_ns;
             o.has_final = 1;
-            wait_until(stage_free_at);   /* at focus before the reply */
+            // At focus before the reply
+            wait_until(stage_free_at);
         } else {
             o.status = CS_AF_ERROR;
             o.err = rc;
@@ -935,7 +845,8 @@ static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_
     }
     rep.frames_missed = rep.frames_late + rep.frames_timeout;
     if (o.status == CS_AF_ERROR) {
-        frame_n = first;            /* not a measurement: no rows (README) */
+        // Not a measurement: no rows
+        frame_n = first;
         cur_sweep_id = 0;
         sweep_counter--;
     }
@@ -944,7 +855,7 @@ static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_
     rep.t_taken_ns = t_reply - t_request;
     MsgReply(rcvid, EOK, &rep, sizeof rep);
 
-    /* After the reply: the sweep row, the console line, the CSVs. */
+    // After the reply: the sweep row, the console line, the CSVs.
     if (o.status == CS_AF_ERROR) {
         printf("focusd: %s request at centre %.3f ended with ERROR: %s\n",
                sweep_method_name(q->method), q->z_centre_um, strerror(o.err));
@@ -975,7 +886,7 @@ static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_
     write_csvs();
 }
 
-/* ---- the CSVs ----------------------------------------------------------------------------- */
+// ---- the CSVs
 
 static void write_frame_rows(FILE *f)
 {
@@ -1031,7 +942,8 @@ static void write_sweep_rows(FILE *f)
     }
 }
 
-/* Write dir/file whole: to dir/file.tmp first, then rename it over dir/file. */
+// Takes a file name, its format and a row writer; writes dir/file.tmp, then renames it over
+// dir/file so a reader never sees half a file. Returns -1 after printing the error.
 static int write_csv(const char *file, const char *format, void (*rows)(FILE *))
 {
     char path[1024], tmp[1040];
@@ -1068,7 +980,10 @@ static void write_csvs(void)
         write_failed = 1;
 }
 
-/* ---- start-up ----------------------------------------------------------------------------- */
+// ---- start-up
+
+// Waits for SIGTERM or SIGINT as plain events and turns the first into a pulse, so nothing runs in
+// a signal handler.
 
 static void *stop_thread(void *arg)
 {
@@ -1168,7 +1083,7 @@ int main(int argc, char **argv)
     fd_focus = open(CS_PATH_FOCUS, O_RDWR);
     if (fd_focus == -1)
         return fail_msg("%s: %s (is staged running?)", CS_PATH_FOCUS, strerror(errno)), 1;
-    /* /dev/cam0 may not be there yet; then the first request opens it (with backoff). */
+    // /dev/cam0 may not be there yet; the first request then opens it with backoff.
     fd_cam = open(CS_PATH_CAM, O_RDWR);
 
     sigset_t stop_sigs;
@@ -1178,11 +1093,8 @@ int main(int argc, char **argv)
     if (pthread_sigmask(SIG_BLOCK, &stop_sigs, NULL) != 0)
         return fail_msg("pthread_sigmask failed"), 1;
 
-    /* Pin this thread, which runs every sweep, to core 0 (task 14): ThreadCtl(
-     * _NTO_TCTL_RUNMASK_GET_AND_SET, &mask) sets the cores the calling thread may run on
-     * (bit 0 = core 0) and hands back the previous set (t/threadctl.html; results/bench/
-     * checks.txt, check_runmask). The stop thread, started later, is not pinned; it only
-     * waits for a signal. */
+    // ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET) pins this thread, which runs every sweep, to core 0
+    // (bit 0); the stop thread only waits for a signal and is not pinned.
     if (set.pin_core0) {
         unsigned mask = 0x1;
         if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask) == -1)
@@ -1193,16 +1105,21 @@ int main(int argc, char **argv)
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = FOCUSD_PRIO;
+    // SCHED_FIFO at 50: a real-time priority that only higher priorities can preempt.
     if (sched_setscheduler(0, SCHED_FIFO, &sp) == -1)
         return fail_msg("sched_setscheduler(SCHED_FIFO, %d): %s", FOCUSD_PRIO,
                         strerror(errno)), 1;
 
+    // _NTO_CHF_FIXED_PRIORITY: a request from scand (30) or httpd (15) never lowers focusd to
+    // its sender's priority; _NTO_CHF_DISCONNECT: a pulse says when a client has gone.
     chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT);
     if (chid == -1)
         return fail_msg("ChannelCreate: %s", strerror(errno)), 1;
     dispatch_t *dpp = dispatch_create_channel(chid, 0);
     if (!dpp)
         return fail_msg("dispatch_create_channel: %s", strerror(errno)), 1;
+    // name_attach() on a dispatch built from our channel registers the name there, keeping the
+    // fixed-priority flag; clients find it with name_open().
     name_attach_t *na = name_attach(dpp, CS_FOCUSD_NAME, 0);
     if (!na)
         return fail_msg("name_attach %s: %s (is another focusd running?)", CS_FOCUSD_NAME,
@@ -1213,6 +1130,8 @@ int main(int argc, char **argv)
     if (self_coid == -1)
         return fail_msg("ConnectAttach: %s", strerror(errno)), 1;
     struct sigevent ev;
+    // Timers that deliver pulses to our own channel, so every wait is a MsgReceive() that can
+    // also answer a second AUTOFOCUS BUSY.
     SIGEV_PULSE_INIT(&ev, self_coid, FOCUSD_PRIO, PULSE_FRAME, 0);
     if (timer_create(CLOCK_MONOTONIC, &ev, &frame_timer) == -1)
         return fail_msg("timer_create: %s", strerror(errno)), 1;
@@ -1238,10 +1157,11 @@ int main(int argc, char **argv)
         rcvid_t rcvid = MsgReceive(chid, &m, sizeof m, NULL);
         int64_t t = now_ns();
         if (rcvid == -1)
-            continue;   /* EINTR */
+            // EINTR
+            continue;
         if (rcvid > 0 && m.type == CS_FOCUSD_MSG_AUTOFOCUS) {
             struct _msg_info info;
-            /* Only a whole request is taken: MsgInfo gives the size the client sent. */
+            // Only a whole request is taken: MsgInfo gives the size the client sent.
             if (MsgInfo(rcvid, &info) == -1 || info.srcmsglen < (ssize_t)sizeof m.af) {
                 MsgError(rcvid, EINVAL);
                 continue;

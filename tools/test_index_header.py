@@ -9,9 +9,12 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
-import analyse  # noqa: E402
-import m6_offline  # noqa: E402
-import neighbour_check  # noqa: E402
+# noqa: E402
+import analyse
+# noqa: E402
+import m6_offline
+# noqa: E402
+import neighbour_check
 
 COMMIT = "a" * 40
 NEW_HEAD = [

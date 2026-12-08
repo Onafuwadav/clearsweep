@@ -1,9 +1,5 @@
-/*
- * tests/check_run_info.c: check_run_info <run-info.txt>
- * Reads the file with lib/stamp's parser (the one every guest program uses before it writes a
- * stamp) and prints each fact, or the parser's error. Exit 0 if the file is valid, 1 if not.
- * Built and run by "make run-info"; not one of the tests "make test" runs.
- */
+// check_run_info <run-info.txt>: each fact via lib/stamp's parser; exit 0 if valid, 1 if not.
+
 #include <stdio.h>
 
 #include "../lib/stamp/stamp.h"

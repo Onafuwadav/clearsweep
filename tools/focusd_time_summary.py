@@ -1,34 +1,14 @@
 #!/usr/bin/env python3
-"""Print focusd's time per tile for each method, from a stamped focusd-sweep CSV.
-
-Usage:
-    python3 tools/focusd_time_summary.py [FOLDER]   (default: results/focusd-time)
-    make focusd-time-summary                        (FOCUSD_TIME_RESULTS=FOLDER to change it)
-
-Reads every `focusd-sweep` CSV in FOLDER (tools/focusd_time.sh writes one). Each file is first
-checked with tools/check_results.py's rules; if any fails, the problems are printed and no
-figures are printed.
-
-For each method, in the order clearsweep, flowb, flowb_ramps, stopgo, it prints: how many
-sweeps there were; how many ended with each status (ok, edge, low_signal, camera_fault); the
-time per tile in seconds, median, p95 and max; and the median frames captured per sweep. The
-time per tile is t_reply_ns - t_request_ns: from focusd receiving the AUTOFOCUS request to its
-reply, which includes the backlash take-up, the sweep or stops, and the final approach, but not
-the stage's XY move to the tile (the client makes that before the request). Every sweep counts,
-whatever its status. Percentiles use the nearest-rank method, as tools/bench_summary.py: the
-p-th percentile of n sorted values is the value at rank ceil(p/100 * n), counting from 1; the
-median is p50.
-
-Exits 1 if a file fails the check or the folder holds no focusd-sweep CSV, 2 if the folder
-does not exist, 0 otherwise.
-"""
+# focusd-sweep CSVs -> per method: statuses, time per tile median/p95/max, median frames.
 import argparse
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import check_results  # noqa: E402  (the same checker as make check-results)
-from bench_summary import percentile  # noqa: E402  (the same nearest-rank rule)
+# noqa: E402  (the same checker as make check-results)
+import check_results
+# noqa: E402  (the same nearest-rank rule)
+from bench_summary import percentile
 
 DESCRIPTION = "Print focusd's time per tile for each method, from a stamped focusd-sweep CSV."
 
@@ -37,15 +17,16 @@ METHODS = ["clearsweep", "flowb", "flowb_ramps", "stopgo"]
 STATUSES = ["ok", "edge", "low_signal", "camera_fault"]
 
 
+# The data rows of one checked CSV, as dicts keyed by column name.
 def rows_of(text):
-    """The data rows of one checked CSV, as dicts keyed by column name."""
     lines = [ln for ln in text.split("\n") if ln and not ln.startswith("#")]
     cols = lines[0].split(",")
     return [dict(zip(cols, ln.split(","))) for ln in lines[1:]]
 
 
+# rows -> {method: statistics}; time per tile is t_reply_ns - t_request_ns, every status counted,
+# XY move excluded (the client makes it first). Nearest-rank percentiles, as bench_summary.
 def summarise(rows):
-    """{method: statistics} for the focusd-sweep rows given; methods with no rows left out."""
     out = {}
     for m in METHODS:
         rs = [r for r in rows if r["method"] == m]

@@ -1,25 +1,5 @@
-/*
- * bench/checks/check_priority_range.c: which priorities may a non-root process use?
- *
- * Plan ("The processes"): "the allowed range for non-root processes in 8.0 is to be checked".
- * The plan's priorities are 10 (staged, camd), 15 (httpd), 20 (inspectd), 30 (scand),
- * 50 (focusd) and 60 (superd). The procnto page says unprivileged threads may use 1 to
- * (P - 1), where P is procnto's -P option, 64 by default; higher needs PROCMGR_AID_PRIORITY.
- *
- * Steps: print the SCHED_FIFO range as root; then a child process gives up root (setgid, setuid
- * to 1000, a user ID with no other meaning here) and tries SCHED_FIFO at every priority from 1
- * to 255, printing which ones were allowed and the error for the first refused one.
- *
- * QNX calls (com.qnx.doc.neutrino.lib_ref/topic/...), besides bench.h and checks.h:
- *   sched_get_priority_min(), sched_get_priority_max()
- *                    s/sched_get_priority_min.html, s/sched_get_priority_max.html: the lowest and
- *                    highest priority for a scheduling policy.
- *   setgid(), setuid()  s/setgid.html, s/setuid.html: change the group and user ID. Called by
- *                    root they change them for good, so the child is no longer root.
- *   sched_setscheduler()  s/sched_setscheduler.html: "In order to change its priority to a value
- *                    above the maximum permitted for unprivileged processes, your process must
- *                    have the PROCMGR_AID_PRIORITY ability enabled."
- */
+// Check: which SCHED_FIFO priorities may a non-root process use?
+
 #include "checks.h"
 
 static const struct { int prio; const char *who; } plan_prios[] = {
@@ -44,8 +24,9 @@ static int child(void)
             refused_errno = errno;
         }
     }
-    bench_set_fifo(10);   /* back to an ordinary priority before printing */
-    /* Print the allowed priorities as ranges. */
+    // back to an ordinary priority before printing
+    bench_set_fifo(10);
+    // Print the allowed priorities as ranges.
     printf("  allowed SCHED_FIFO priorities:");
     for (int p = 1; p <= 255; p++) {
         if (allowed[p] && (p == 1 || !allowed[p - 1])) {

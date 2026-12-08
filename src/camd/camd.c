@@ -1,105 +1,4 @@
-/*
- * src/camd/camd.c: the simulated camera, a QNX resource manager (task 11).
- *
- *     camd -c <config file> [-s <store name>] [-o <log folder> -r <run-info.txt> -p <ping shm>]
- *
- * superd starts it (src/superd/); it can also be started by hand or by a test once the frame
- * store exists.
- *
- * What it does (docs/plan.md, "camd runs a frame clock and knows nothing about position",
- * "Frames sit in shared memory", "camd has one receiving thread", "camd counts missed frames
- * per client"):
- *   - Maps the frame store (include/clearsweep.h, "The frame store") READ-ONLY and refuses to
- *     start unless lib/store's store_check() accepts it: right magic number and version,
- *     ready flag set, sizes and tables consistent. camd never writes the store, so a camd crash
- *     cannot damage it, and a new camd simply maps it again.
- *   - Runs a frame clock with no thread: t0 is the moment camd started, T = 1 / camd.fps, and
- *     frame k is exposed at t_k = t0 + k x T (lib/frameclock).
- *   - Registers /dev/cam0 and answers four commands (include/clearsweep.h):
- *       GET_CLOCK       t0 and T.
- *       CAPTURE_LATEST  the newest frame k exposed when the request arrived. camd asks staged
- *                       for the TRUE z and tile at t_k (POS_AT on /dev/focus_sim), picks the
- *                       plane of that tile's stack nearest that z (lib/store), and replies with
- *                       the frame number, the camera timestamp (t_k + camd.ts_offset_ms +
- *                       frame k's seeded jitter), the frame's age, this connection's missed
- *                       count and the slot. No z, and no out-of-stack flag: those go only into
- *                       camd's own log (CLAUDE.md, hard rule 4).
- *       PING            answered at once (superd's liveness check).
- *       FAULT           (task 13, from csctl) arms an injected fault: a crash (abort()), a hang
- *                       before receiving the next message, or a hang while holding a request
- *                       (docs/plan.md, "Fault injection for the demo"; include/clearsweep.h,
- *                       "camd: fault injection"). It fires on focusd's after_captures-th
- *                       capture on the armed tile, so it always lands mid-sweep. Just before
- *                       the crash or the hang, camd writes its fault_start row to
- *                       <log folder>/fault-log-camd-<t0 ns>.csv (stamp, row and closing line in
- *                       one go) and closes the file, which hands the bytes to the file system,
- *                       so the row survives the abort() (docs/results-format.md, "Format
- *                       fault-log"). Without -o it prints the row instead.
- *   - Keeps each connection's previous frame number in that connection's own state (its OCB,
- *     below), so focusd's missed count is never reset by inspectd's requests.
- *   - One thread receives every message, at base priority 10 (SCHED_FIFO). The channel keeps
- *     QNX's priority inheritance: while camd serves focusd (50) it runs at 50, and so does
- *     staged while it answers camd's POS_AT for that request ("The chain inherits all the way
- *     down"). camd.inheritance = off (measurement 3, task 14) creates the channel with
- *     _NTO_CHF_FIXED_PRIORITY instead, so camd stays at 10 whoever it serves.
- *   - camd.pin_core0 = on (the default) pins the receiving thread to core 0 at start-up, the
- *     core focusd and inspectd are pinned to (plan, "focusd, camd and inspectd share one
- *     core").
- *   - Keeps one log row per frame it hands out (format camd-frame, docs/results-format.md) in
- *     a fixed array in memory, and writes them only when it is stopped (SIGTERM or SIGINT),
- *     between requests, as its last act, to a NEW file named by its start time:
- *     <log folder>/camd-frame-<t0 ns>.csv. If the array fills, the rows that did not fit are
- *     counted and <log folder>/fault-log-camd-<t0 ns>.csv gets one log_rows_dropped row. Files
- *     are created with O_EXCL, so an old camd's file is never reopened or overwritten. (If a
- *     hang already wrote the fault-log file and camd lived on, the file is rewritten whole,
- *     every row so far, through a temporary file and rename().)
- *   - If waiting for the next message (dispatch_block) fails with any error but an
- *     interruption (EINTR), camd leaves its loop through the same log-writing path, adds a
- *     dispatch_failed row (detail: the error's name) to its fault-log file, and exits 1, so no
- *     log is lost without a trace (m11 review).
- *
- * Options:
- *   -c  the run's config file. camd reads the keys in src/camd/README.md and refuses any other
- *       camd.* or run.* key.
- *   -s  the frame store's shared-memory name; default CS_STORE_NAME ("/clearsweep-frames").
- *   -o  the folder for the log files; needs -r and -p.
- *   -r  run-info.txt, for the stamp (read at start, so a bad file stops camd at once).
- *   -p  the name of superd's shared-memory counters (include/clearsweep.h, "superd": the first
- *       8 bytes are the ping count, a uint64_t); camd maps only those 8 bytes, read-only.
- *
- * Exit code: 0 after a clean stop with every requested file written; 1 on any error. A crash
- * fault ends camd with SIGABRT, from abort().
- *
- * QNX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html, and the
- * Resource Managers guide, com.qnx.doc.neutrino.resmgr), besides those staged also uses
- * (sched_setscheduler, ChannelCreate, the dispatch_* and resmgr_attach calls, pulse_attach,
- * ConnectAttach, MsgSendPulse, sigwait; see src/staged/staged.c):
- *   shm_open(name, O_RDONLY), fstat(), mmap(PROT_READ, MAP_SHARED)
- *       open the frame store by name and map it so that this process can only read it; fstat
- *       gives its size.
- *   open("/dev/focus_sim"), devctl(fd, CS_DCMD_POS_AT, ...)
- *       ask staged for the true z and tile at t_k. devctl() sends one message and waits for
- *       the reply; staged answers at once. The deadline rule (CLAUDE.md, hard rule 5) is for
- *       messages TO camd; this one goes from camd to staged.
- *   iofunc_funcs_t { ocb_calloc, ocb_free }, iofunc_mount_t, attr.mount
- *       "extending the OCB" (Resource Managers guide): an OCB (open control block) is the
- *       library's record for one open() of our path, handed to every handler for that file
- *       descriptor. Giving the library our own allocate and free functions makes each OCB a
- *       struct cam_ocb, with room for that connection's previous frame number.
- *   abort()  a/abort.html: end the process at once with SIGABRT, as a real crash would; the
- *       kernel then fails every client waiting on camd (focusd's request returns an error) and
- *       superd, camd's parent, learns of the death.
- *   setrlimit(RLIMIT_CORE, {0, 0})  s/setrlimit.html: a core-file size limit of 0, so the
- *       system's dumper writes no core file when the crash fault calls abort().
- *   ChannelCreate(_NTO_CHF_FIXED_PRIORITY | ...)  c/channelcreate.html: with this flag, a
- *       message received on the channel does not change the receiving thread's priority to
- *       the sender's: priority inheritance off (camd.inheritance = off).
- *   ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask)  t/threadctl.html: set which CPU cores
- *       the calling thread may run on (bit 0 = core 0); camd.pin_core0.
- *   clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, ...)  c/clock_nanosleep.html: the hang:
- *       sleep until a CLOCK_MONOTONIC time, receiving nothing meanwhile. SIGKILL (from superd)
- *       still ends the process during the sleep.
- */
+// Simulated camera on /dev/cam0: frames by the stage's true z -> camd-frame and fault-log CSVs.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -126,35 +25,35 @@
 #include "../../lib/stamp/stamp.h"
 #include "../../lib/store/store.h"
 
-#define CAMD_PRIO       10      /* plan: camd's own priority; it runs at its caller's */
+// camd's own priority; with inheritance on it runs at its caller's
+#define CAMD_PRIO       10
 #define STOP_PULSE_PRIO 10
 
-/*
- * Log size (docs/results-format.md, "Memory bound per config"): at most 3 rows per frame
- * period (1 for focusd, 2 for inspectd), 90 rows a second at 30 fps. LOG_MAX_MINUTES is the
- * longest time limit tools/run_matrix gives a config (its LIMIT_MIN_m3, 32 minutes; task 14,
- * decisions.md m11 review), so no config can outgrow the log: 172,800 rows of 40 bytes,
- * 6.9 MB, allocated once at start. tools/test_run_matrix.py checks the two agree.
- */
+// Most minutes a config may run, so the in-memory log never fills: 3 rows per 33 ms frame, 40 bytes
+// each, 6.9 MB once at start. Must equal run_matrix's longest limit (test_run_matrix.py checks).
 #define LOG_MAX_MINUTES 32
 #define LOG_ROWS        (90 * 60 * LOG_MAX_MINUTES)
 
-#define OCB_MAX 32              /* open connections at once (focusd, inspectd, superd, ...) */
+// Open connections at once (focusd, inspectd, superd, ...)
+#define OCB_MAX 32
 
-/* ---- per-connection state ---------------------------------------------------------------- */
+// Per-connection state, so focusd's missed count never changes on inspectd's requests.
 
 struct cam_ocb {
-    iofunc_ocb_t hdr;           /* the library's part; must come first */
+    // The library's part; must come first
+    iofunc_ocb_t hdr;
     int     in_use;
-    int     has_prev;           /* 1 once this connection has had a frame */
-    int64_t prev_k;             /* its newest frame number so far */
+    // 1 once this connection has had a frame
+    int     has_prev;
+    // Its newest frame number so far
+    int64_t prev_k;
 };
 
-/* A fixed pool instead of malloc(), so opening never allocates. */
+// A fixed pool, so opening never allocates.
 static struct cam_ocb ocb_pool[OCB_MAX];
 
-/* The library calls these with its own type, iofunc_ocb_t; ours starts with one, so a pointer
- * to a struct cam_ocb is also a pointer to its iofunc_ocb_t, and back. */
+// The library calls these with iofunc_ocb_t; ours starts with one, so the two pointers convert.
+// Returns a free OCB, or NULL with ENOMEM when all OCB_MAX are in use.
 static iofunc_ocb_t *ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr)
 {
     (void)ctp; (void)attr;
@@ -164,7 +63,8 @@ static iofunc_ocb_t *ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr)
             ocb_pool[i].in_use = 1;
             return &ocb_pool[i].hdr;
         }
-    errno = ENOMEM;   /* all OCB_MAX in use: the open() fails */
+    // All OCB_MAX in use: the open() fails
+    errno = ENOMEM;
     return NULL;
 }
 
@@ -173,18 +73,19 @@ static void ocb_free(iofunc_ocb_t *ocb)
     ((struct cam_ocb *)ocb)->in_use = 0;
 }
 
-/* ---- settings ---------------------------------------------------------------------------- */
-
 struct settings {
     int64_t  fps;
     double   ts_offset_ms, ts_jitter_ms;
     int64_t  period_ns, ts_offset_ns, ts_jitter_ns;
     uint64_t seed;
-    int      inheritance;       /* camd.inheritance: 1 = on (QNX's default), 0 = off */
-    int      pin_core0;         /* camd.pin_core0: 1 = run on core 0 only */
+    // camd.inheritance: 1 = on (QNX's default), 0 = off
+    int      inheritance;
+    // camd.pin_core0: 1 = run on core 0 only
+    int      pin_core0;
 };
 
-static struct config cfg;               /* about 90 KB: kept off the stack */
+// About 90 KB: kept off the stack
+static struct config cfg;
 static struct stamp_run_info run_info;
 static struct settings set;
 
@@ -199,25 +100,21 @@ static int fail_msg(const char *fmt, ...)
     return -1;
 }
 
-/* Read every camd.* key (defaults: src/camd/README.md), then refuse any camd.* or run.* key
- * that was not asked for. */
+// Takes the config path, reads every camd.* key into *s and refuses any unknown camd.* or run.*
+// key. Returns -1 after printing the error.
 static int load_settings(const char *path, struct settings *s)
 {
     int rc = config_load(&cfg, path);
-    /* The seed draws the timestamp jitter (docs/results-format.md, "The seed"). */
+    // The seed draws the timestamp jitter.
     if (rc == CONFIG_OK) rc = config_seed(&cfg, &s->seed);
-    /* 30 fps: OpenFlexure's own default (plan, "The frame period T"; decisions.md). */
+    // 30 fps, OpenFlexure's own default.
     if (rc == CONFIG_OK) rc = config_get_int(&cfg, "camd.fps", 30, &s->fps);
-    /* The timing knobs default to zero for debugging (plan, "The camera and the stage do not
-     * share a perfect clock"); decisions.md gives the moderate and large values. */
+    // Timing knobs default to 0 ms for debugging; configs set the moderate and large values.
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "camd.ts_offset_ms", 0.0, &s->ts_offset_ms);
     if (rc == CONFIG_OK) rc = config_get_double(&cfg, "camd.ts_jitter_ms", 0.0, &s->ts_jitter_ms);
-    /* Measurement 3's switch (plan, Flow D): on keeps QNX's priority inheritance on camd's
-     * channel; off creates the channel with _NTO_CHF_FIXED_PRIORITY. Default on, the normal
-     * case. */
+    // on keeps QNX's priority inheritance on camd's channel; off is _NTO_CHF_FIXED_PRIORITY.
     if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "camd.inheritance", 1, &s->inheritance);
-    /* Plan, "focusd, camd and inspectd share one core": on pins camd to core 0. Default on,
-     * as in every measurement ("Guest setup for every run"). */
+    // on pins camd to core 0, the core focusd and inspectd share.
     if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "camd.pin_core0", 1, &s->pin_core0);
     if (rc == CONFIG_OK) rc = config_finish(&cfg, "camd");
     if (rc != CONFIG_OK)
@@ -233,29 +130,32 @@ static int load_settings(const char *path, struct settings *s)
     return 0;
 }
 
-/* ---- the camera's state ------------------------------------------------------------------ */
+// When this camd started: frame 0's exposure
+static int64_t t0_ns;
+// The frame store, mapped read-only so a camd crash cannot damage it
+static const struct cs_store_header *store;
+// /dev/focus_sim, for POS_AT
+static int fd_sim = -1;
 
-static int64_t t0_ns;                         /* when this camd started: frame 0's exposure */
-static const struct cs_store_header *store;   /* the frame store, mapped read-only */
-static int fd_sim = -1;                       /* /dev/focus_sim, for POS_AT */
-
-/* Log rows (camd-frame), 40 bytes each, and the count of rows that did not fit. */
+// camd-frame log rows, 40 bytes each, written only when camd stops.
 struct log_row {
     int64_t frame_no;
     int64_t t_expose_ns;
     double  true_z_um;
     double  plane_z_um;
     int32_t tile;
-    int8_t  client;           /* CS_CLIENT_FOCUSD or CS_CLIENT_INSPECTD */
+    // CS_CLIENT_FOCUSD or CS_CLIENT_INSPECTD
+    int8_t  client;
     int8_t  out_of_stack;
     int16_t zero;
 };
 _Static_assert(sizeof(struct log_row) <= 64, "results-format: at most 64 bytes per row");
 static struct log_row log_rows[LOG_ROWS];
 static long log_n, log_dropped;
-static long n_frames, n_errors;               /* CAPTURE_LATEST answered with a frame / not */
+// CAPTURE_LATEST answered with a frame, or not
+static long n_frames, n_errors;
 
-/* Things the main loop needs from main(). */
+// Set by main() for the main loop.
 static int chid, self_coid, stop_pulse_code;
 static iofunc_attr_t attr_cam;
 static volatile int stop_requested;
@@ -276,18 +176,21 @@ static void log_add(const struct log_row *r)
     log_rows[log_n++] = *r;
 }
 
-/* ---- fault injection (task 13) ----------------------------------------------------------- */
-
-/* The armed fault, set by FAULT. Only one at a time; a new FAULT replaces it. */
+// The armed fault, set by FAULT; a new FAULT replaces it.
 static struct {
     int     armed;
-    int     kind;               /* CS_FAULT_ */
-    int     tile;               /* or CS_FAULT_ANY_TILE */
+    // CS_FAULT_ code
+    int     kind;
+    // Or CS_FAULT_ANY_TILE
+    int     tile;
     int64_t hang_ns;
-    int     after;              /* fire on this many'th matching focusd capture */
-    int     seen;               /* matching focusd captures so far */
+    // Fire on this many'th matching focusd capture
+    int     after;
+    // Matching focusd captures so far
+    int     seen;
 } fault;
-static int64_t hang_before_ns;  /* > 0: a hang_before is due once the current reply is sent */
+// Above 0 ns: a hang_before is due once the current reply is sent
+static int64_t hang_before_ns;
 
 static const char *fault_name(int kind)
 {
@@ -299,11 +202,12 @@ static const char *fault_name(int kind)
     }
 }
 
-/* Rows of this camd's fault-log file, kept as text so the file can be written whole again. */
+// fault-log rows, kept as text so the file can be written whole again.
 #define FAULT_ROWS_MAX 8
 static char fault_rows[FAULT_ROWS_MAX][128];
 static int  fault_n;
-static int  fault_file_written;  /* the file exists: later writes replace it whole */
+// The file exists: later writes replace it whole
+static int  fault_file_written;
 static const char *outdir;
 
 static int write_fault_log(void);
@@ -311,7 +215,8 @@ static int write_fault_log(void);
 static void fault_row(const char *event, const char *detail, long long value, int has_value)
 {
     if (fault_n == FAULT_ROWS_MAX)
-        return;   /* cannot happen: at most fault_start, log_rows_dropped, dispatch_failed */
+        // Cannot happen: at most fault_start, log_rows_dropped, dispatch_failed
+        return;
     char v[32] = "";
     if (has_value)
         snprintf(v, sizeof v, "%lld", value);
@@ -319,11 +224,10 @@ static void fault_row(const char *event, const char *detail, long long value, in
              (long long)now_ns(), event, detail ? detail : "", v);
 }
 
-/* The fault fires: write the fault_start row to disk first (docs/results-format.md, "Format
- * fault-log"), then crash or hang. Runs while camd holds focusd's capture. */
 static void sleep_until(int64_t t);
 
-/* The fault_start row, written to disk at once (or printed, without -o). */
+// Writes the fault_start row to disk before the crash or hang (printed without -o), while camd
+// holds focusd's capture, so the row survives abort().
 static void record_fault_start(int kind)
 {
     const char *name = fault_name(kind);
@@ -345,20 +249,24 @@ static void fire_fault(void)
     switch (fault.kind) {
     case CS_FAULT_CRASH:
         record_fault_start(CS_FAULT_CRASH);
-        abort();                                 /* holding focusd's request */
+        // abort() ends camd with SIGABRT while it holds focusd's request, as a real crash: the
+        // kernel fails focusd's send and superd, camd's parent, learns of the death.
+        abort();
     case CS_FAULT_HANG_HOLDING:
         record_fault_start(CS_FAULT_HANG_HOLDING);
-        sleep_until(now_ns() + fault.hang_ns);   /* holding focusd's request, unreplied */
+        // Holding focusd's request unreplied
+        sleep_until(now_ns() + fault.hang_ns);
         printf("camd: hang_holding ended after %.3f s; carrying on\n", fault.hang_ns / 1e9);
         fflush(stdout);
         break;
     case CS_FAULT_HANG_BEFORE:
-        hang_before_ns = fault.hang_ns;          /* the main loop starts it after this reply */
+        // The main loop starts it after this reply
+        hang_before_ns = fault.hang_ns;
         break;
     }
 }
 
-/* FAULT: check and arm. */
+// FAULT: takes the request, checks it and arms it; returns EOK or EINVAL.
 static int do_fault(const struct cs_fault_in *in)
 {
     if (!fault_name(in->kind) || in->zero != 0 || in->after_captures < 1 ||
@@ -384,19 +292,19 @@ static int do_fault(const struct cs_fault_in *in)
     return EOK;
 }
 
-/* ---- the commands ------------------------------------------------------------------------ */
-
-/* CAPTURE_LATEST. Returns EOK with *out filled, or an error number. */
+// CAPTURE_LATEST: takes the connection and request, fills *out with the newest frame.
+// Returns EOK, or ENODATA, EINVAL or staged's error with no frame and no log row.
 static int do_capture(struct cam_ocb *ocb, const struct cs_capture_in *in,
                       struct cs_capture_out *out)
 {
     if ((in->client != CS_CLIENT_FOCUSD && in->client != CS_CLIENT_INSPECTD) || in->zero != 0)
         return EINVAL;
-    /* The newest frame exposed by now, and its true exposure time. */
+    // The newest frame exposed by now, and its true exposure time.
     int64_t k = frameclock_frame_at(t0_ns, set.period_ns, now_ns());
     int64_t tk = frameclock_t_k(t0_ns, set.period_ns, k);
 
-    /* Where the stage truly was at t_k, and on which tile: staged answers on /dev/focus_sim. */
+    // devctl() to staged waits for its reply; this message goes from camd, not to it, so it needs
+    // no TimerTimeout(). Its answer is the true z and tile at t_k.
     union cs_pos_at_msg m;
     memset(&m, 0, sizeof m);
     m.i.t_ns = tk;
@@ -407,9 +315,11 @@ static int do_capture(struct cam_ocb *ocb, const struct cs_capture_in *in,
     int slot, out_of_stack;
     rc = store_nearest(store, m.o.tile, m.o.true_z_um, &slot, &out_of_stack);
     if (rc == STORE_ENOTILE)
-        return ENODATA;   /* stacks.conf did not list this tile */
+        // stacks.conf did not list this tile
+        return ENODATA;
     if (rc != STORE_OK)
-        return EIO;       /* staged sent a z that is not a number: cannot happen */
+        // staged sent a z that is not a number: cannot happen
+        return EIO;
 
     int64_t missed = frameclock_missed(ocb->has_prev, ocb->prev_k, k);
     if (!ocb->has_prev || k > ocb->prev_k)
@@ -420,9 +330,8 @@ static int do_capture(struct cam_ocb *ocb, const struct cs_capture_in *in,
                          (int8_t)in->client, (int8_t)out_of_stack, 0 };
     log_add(&r);
 
-    /* An armed fault fires on focusd's after-th capture on its tile (task 13). A crash never
-     * returns from fire_fault(); a hang_holding returns after the hang, and the reply below
-     * then goes out late. */
+    // A crash never returns from fire_fault(); a hang_holding returns after the hang, so the reply
+    // below goes out late.
     if (fault.armed && in->client == CS_CLIENT_FOCUSD &&
         (fault.tile == CS_FAULT_ANY_TILE || fault.tile == m.o.tile) &&
         ++fault.seen >= fault.after)
@@ -433,19 +342,21 @@ static int do_capture(struct cam_ocb *ocb, const struct cs_capture_in *in,
     out->t_frame_ns = tk + set.ts_offset_ns + frameclock_jitter_ns(set.seed, k, set.ts_jitter_ns);
     out->missed = missed;
     out->slot = slot;
-    out->age_ns = now_ns() - tk;   /* last, just before the reply */
+    // Last, just before the reply
+    out->age_ns = now_ns() - tk;
     return EOK;
 }
 
-/* The devctl handler for /dev/cam0. */
+// The devctl handler for /dev/cam0: checks the size and padding, runs the command, replies.
 static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb_)
 {
     int status = iofunc_devctl_default(ctp, msg, ocb_);
-    struct cam_ocb *ocb = ocb_;   /* RESMGR_OCB_T is void here; ours are struct cam_ocb */
+    // RESMGR_OCB_T is void here; ours are struct cam_ocb
+    struct cam_ocb *ocb = ocb_;
     if (status != _RESMGR_DEFAULT)
         return status;
 
-    /* Bytes of client data after the header actually received. */
+    // Bytes of client data actually received after the header.
     size_t have = ctp->size > sizeof msg->i ? ctp->size - sizeof msg->i : 0;
     void *in = _IO_INPUT_PAYLOAD(msg);
     void *out = _IO_OUTPUT_PAYLOAD(msg);
@@ -494,8 +405,6 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb_
     return _RESMGR_PTR(ctp, &msg->o, sizeof msg->o + nbytes);
 }
 
-/* ---- stopping ---------------------------------------------------------------------------- */
-
 static int on_stop_pulse(message_context_t *ctp, int code, unsigned flags, void *handle)
 {
     (void)ctp; (void)code; (void)flags; (void)handle;
@@ -503,8 +412,8 @@ static int on_stop_pulse(message_context_t *ctp, int code, unsigned flags, void 
     return 0;
 }
 
-/* Waits for SIGTERM or SIGINT (blocked in every thread, so they arrive only here) and turns
- * the first one into a pulse on camd's own channel. */
+// Waits for SIGTERM or SIGINT, blocked in every other thread, and turns the first into a pulse
+// on camd's own channel, so the log is written between requests.
 static void *stop_thread(void *arg)
 {
     sigset_t *sigs = arg;
@@ -514,11 +423,10 @@ static void *stop_thread(void *arg)
     return NULL;
 }
 
-/* ---- writing the log --------------------------------------------------------------------- */
-
 static const volatile uint64_t *ping_counter;
 
-/* Create dir/file (it must not exist), write the stamp for format, call rows(), close it. */
+// Takes a folder, file and format, creates the file (O_EXCL, never an old camd's), writes the stamp
+// and rows(), closes it. Returns -1 after printing the error, removing a half-written file.
 static int write_csv(const char *dir, const char *file, const char *format,
                      void (*rows)(FILE *))
 {
@@ -543,7 +451,8 @@ static int write_csv(const char *dir, const char *file, const char *format,
     }
     ok = (fclose(f) == 0) && ok;
     if (!ok) {
-        remove(path);   /* no half-written file is left behind */
+        // No half-written file is left behind
+        remove(path);
         return fail_msg("writing %s failed: %s", path, err);
     }
     return 0;
@@ -566,9 +475,8 @@ static void write_fault_rows(FILE *f)
         fprintf(f, "%s\n", fault_rows[i]);
 }
 
-/* Write <log folder>/fault-log-camd-<t0 ns>.csv with every fault row so far. The first time
- * the file is created (O_EXCL: a new name for each camd); later, it is replaced whole through
- * a temporary file and rename(), so it is never seen half-written. */
+// Writes every fault row so far to fault-log-camd-<t0 ns>.csv: created with O_EXCL the first time,
+// later replaced whole through a temporary file and rename(). Returns -1 on error.
 static int write_fault_log(void)
 {
     char name[96];
@@ -593,8 +501,7 @@ static int write_fault_log(void)
     return 0;
 }
 
-/* The name of an error number, for the dispatch_failed row (the format wants a name, for
- * example EFAULT; QNX has no function that gives it). */
+// Returns an error number's name for the dispatch_failed row; QNX has no function that gives it.
 static const char *errno_name(int e)
 {
     static char other[24];
@@ -617,12 +524,15 @@ static const char *errno_name(int e)
 static void sleep_until(int64_t t)
 {
     struct timespec ts = { .tv_sec = t / 1000000000, .tv_nsec = t % 1000000000 };
+    // An absolute CLOCK_MONOTONIC deadline, so signals that cut the sleep short do not stretch it.
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR)
         ;
 }
 
-/* ---- start-up ---------------------------------------------------------------------------- */
+// ---- start-up
 
+// Maps only the first 8 bytes of superd's counters, the ping count, read-only.
+// Returns -1 after printing the error.
 static int map_ping_counter(const char *name)
 {
     int fd = shm_open(name, O_RDONLY, 0);
@@ -636,7 +546,8 @@ static int map_ping_counter(const char *name)
     return 0;
 }
 
-/* Map the frame store read-only and check it. */
+// Maps the frame store with shm_open() and mmap(PROT_READ), so camd can only read it, and checks
+// it. Returns -1 after printing the error.
 static int map_store(const char *name, size_t *len)
 {
     int fd = shm_open(name, O_RDONLY, 0);
@@ -654,7 +565,8 @@ static int map_store(const char *name, size_t *len)
     }
     *len = (size_t)st.st_size;
     void *p = mmap(NULL, *len, PROT_READ, MAP_SHARED, fd, 0);
-    close(fd);   /* the mapping stays after the descriptor is closed */
+    // The mapping stays after the descriptor is closed
+    close(fd);
     if (p == MAP_FAILED)
         return fail_msg("frame store %s: mmap: %s", name, strerror(errno));
     char err[STORE_ERR_LEN];
@@ -666,11 +578,8 @@ static int map_store(const char *name, size_t *len)
     return 0;
 }
 
-/* Pin the calling thread to core 0: ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask) sets the
- * set of cores the thread may run on (bit 0 = core 0) and hands back the previous set
- * (results/bench/checks.txt, check_runmask, shows this call pinning a thread). Threads started
- * later are not pinned by it; camd's only other thread is the stop thread, which just waits
- * for a signal. Returns 0, or -1 after printing the error. */
+// ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET) limits the calling thread to the cores in the mask
+// (bit 0 = core 0). Returns -1 after printing the error.
 static int pin_to_core0(void)
 {
     unsigned mask = 0x1;
@@ -688,7 +597,8 @@ static int usage(void)
 
 int main(int argc, char **argv)
 {
-    t0_ns = now_ns();   /* camd's start: frame 0 is exposed now, and the log files' name */
+    // camd's start: frame 0 is exposed now, and the log files' name
+    t0_ns = now_ns();
 
     const char *conf = NULL, *store_name = CS_STORE_NAME, *runinfo = NULL, *pingshm = NULL;
     int opt;
@@ -726,8 +636,8 @@ int main(int argc, char **argv)
     if (fd_sim == -1)
         return fail_msg("%s: %s (is staged running?)", CS_PATH_FOCUS_SIM, strerror(errno)), 1;
 
-    /* SIGTERM and SIGINT are blocked here, before any thread starts, so every thread
-     * inherits the block and only the stop thread's sigwait() takes them. */
+    // Blocked before any thread starts, so every thread inherits it and only the stop thread's
+    // sigwait() takes them.
     sigset_t stop_sigs;
     sigemptyset(&stop_sigs);
     sigaddset(&stop_sigs, SIGTERM);
@@ -735,10 +645,8 @@ int main(int argc, char **argv)
     if (pthread_sigmask(SIG_BLOCK, &stop_sigs, NULL) != 0)
         return fail_msg("pthread_sigmask failed"), 1;
 
-    /* No core file when a crash fault calls abort(): the guest's dumper would otherwise write
-     * camd's whole memory, the 530 MB frame store included, to /data, which took about 2 s in
-     * the guest before camd's death was even reported (task 13). RLIMIT_CORE = 0 tells it to
-     * write nothing; the crash itself (SIGABRT) is unchanged. */
+    // A core-file limit of 0: the dumper would otherwise write the 530 MB store to /data on each
+    // crash fault, delaying the death's report by about 2 s.
     struct rlimit no_core = { 0, 0 };
     if (setrlimit(RLIMIT_CORE, &no_core) == -1)
         return fail_msg("setrlimit(RLIMIT_CORE, 0): %s", strerror(errno)), 1;
@@ -746,25 +654,24 @@ int main(int argc, char **argv)
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = CAMD_PRIO;
+    // SCHED_FIFO: camd runs until it blocks, never time-sliced against equal priorities.
     if (sched_setscheduler(0, SCHED_FIFO, &sp) == -1)
         return fail_msg("sched_setscheduler(SCHED_FIFO, %d): %s", CAMD_PRIO,
                         strerror(errno)), 1;
 
-    /* Pin the receiving thread (this one) to core 0, so camd competes with focusd and
-     * inspectd for one core (plan, "focusd, camd and inspectd share one core"). */
+    // camd competes with focusd and inspectd for one core.
     if (set.pin_core0 && pin_to_core0() != 0)
         return 1;
 
-    /* The channel. With camd.inheritance on, no _NTO_CHF_FIXED_PRIORITY: priority inheritance
-     * stays on, so camd runs at its caller's priority. With it off, _NTO_CHF_FIXED_PRIORITY:
-     * camd stays at its own 10 whoever sends (measurement 3; results/bench/checks.txt,
-     * check_fixed_priority, shows the flag doing exactly this). */
+    // _NTO_CHF_FIXED_PRIORITY stops a received message raising camd to its sender's priority;
+    // without it camd runs at its caller's priority.
     unsigned chflags = _NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT;
     if (!set.inheritance)
         chflags |= _NTO_CHF_FIXED_PRIORITY;
     chid = ChannelCreate(chflags);
     if (chid == -1)
         return fail_msg("ChannelCreate: %s", strerror(errno)), 1;
+    // The resource-manager library dispatches on our own channel, so the flags above apply.
     dispatch_t *dpp = dispatch_create_channel(chid, 0);
     if (!dpp)
         return fail_msg("dispatch_create_channel: %s", strerror(errno)), 1;
@@ -772,8 +679,8 @@ int main(int argc, char **argv)
     static resmgr_io_funcs_t io_funcs;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &connect_funcs, _RESMGR_IO_NFUNCS, &io_funcs);
     io_funcs.devctl = io_devctl;
-    /* Our own OCBs, one per open(): see "extending the OCB" at the top. nfuncs = 2: only the
-     * first two entries (allocate, free) are ours; the library's own locking is used. */
+    // Our own allocate and free make each OCB a struct cam_ocb; nfuncs = 2 leaves locking to the
+    // library.
     static iofunc_funcs_t ocb_funcs = { 2, ocb_calloc, ocb_free, NULL, NULL, NULL };
     static iofunc_mount_t mount;
     memset(&mount, 0, sizeof mount);
@@ -782,17 +689,18 @@ int main(int argc, char **argv)
     memset(&rattr, 0, sizeof rattr);
     rattr.nparts_max = 1;
     rattr.msg_max_size = 2048;
-    /* Root only until secpol and permissions are set up (a later task); see clearsweep.h. */
+    // Root only (mode 0600) until access is restricted another way.
     iofunc_attr_init(&attr_cam, S_IFCHR | 0600, NULL, NULL);
     attr_cam.mount = &mount;
     if (resmgr_attach(dpp, &rattr, CS_PATH_CAM, _FTYPE_ANY, 0, &connect_funcs, &io_funcs,
                       &attr_cam) == -1)
         return fail_msg("resmgr_attach %s: %s", CS_PATH_CAM, strerror(errno)), 1;
 
-    /* The stop thread's pulse, to our own channel. */
+    // The stop thread's pulse, to our own channel.
     stop_pulse_code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0, on_stop_pulse, NULL);
     if (stop_pulse_code == -1)
         return fail_msg("pulse_attach: %s", strerror(errno)), 1;
+    // A side-channel connection to ourselves, for the stop thread's MsgSendPulse().
     self_coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
     if (self_coid == -1)
         return fail_msg("ConnectAttach: %s", strerror(errno)), 1;
@@ -821,7 +729,8 @@ int main(int argc, char **argv)
         if (!got) {
             if (errno == EINTR)
                 continue;
-            /* Leave through the log-writing path below, then exit 1 (m11 review). */
+            // Leave through the log-writing path below, then exit 1, so no log is lost without a
+            // trace.
             dispatch_err = errno;
             fail_msg("dispatch_block: %s; writing the log and stopping", strerror(errno));
             break;
@@ -829,7 +738,7 @@ int main(int argc, char **argv)
         ctp = got;
         dispatch_handler(ctp);
         if (hang_before_ns > 0) {
-            /* hang_before: the trigger capture has been answered; now receive nothing. */
+            // hang_before: the trigger capture has been answered; now receive nothing.
             int64_t ns = hang_before_ns;
             hang_before_ns = 0;
             record_fault_start(CS_FAULT_HANG_BEFORE);
@@ -839,7 +748,7 @@ int main(int argc, char **argv)
         }
     }
 
-    /* Stopped, between requests (or after dispatch_block failed): write the log. */
+    // Stopped between requests, or after dispatch_block failed: write the log.
     int rc = dispatch_err ? 1 : 0;
     char name[96];
     if (dispatch_err)

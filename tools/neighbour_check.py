@@ -1,33 +1,5 @@
 #!/usr/bin/env python3
-"""Neighbouring-tile focus check (host check, not run on QNX).
-
-Answers one question for docs/plan.md, "Data: which stack does which job", condition 2 of
-option 1: are neighbouring blood tiles close enough in focus for a short sweep centred on the
-last tile's focus? This script only reports numbers. It does not say whether option 1 holds.
-
-What it does, using the frames and index written by tools/convert.py:
-  1. Scores every blood-tile plane with Brenner (formula below), here in Python on the host.
-  2. Finds each tile's sharpest plane (highest score) and its absolute stage height z from
-     index.txt.
-  3. Puts the tiles in snake order (the order scand will scan in) and takes the z difference
-     between each tile and the one before it, in micrometres.
-  4. Counts tiles whose sharpest plane is the lowest-z or highest-z plane of their stack, and
-     consecutive pairs more than --threshold-um apart.
-  5. Writes <out>/neighbour_check.csv and <out>/neighbour_check.md, each starting with a header
-     giving the git commit, the options and the micrometres per step used.
-
-Brenner score of an 8-bit grey frame I with H rows and W columns:
-    B = sum over rows r and columns c = 0 .. W-3 of (I[r, c+2] - I[r, c])^2
-Horizontal differences two pixels apart, no threshold. Computed with 64-bit integers, so the
-result is exact. Source: Brenner et al. 1976, "An automated microscope for cytologic research",
-J. Histochem. Cytochem. 24(1); in the form given by Santos et al. 1997 (J. Microscopy 188(3)).
-
-Snake order: tiles are grouped into rows that share one coordinate (y by default, so x varies
-along a row). Rows are taken in increasing order of that coordinate; along the first row the
-other coordinate increases, along the next it decreases, and so on.
-
-Run:  python3 tools/neighbour_check.py --frames data/frames
-"""
+# Frames' blood tiles -> each tile's sharpest plane (Brenner) and snake-order neighbour z gaps.
 import argparse
 import os
 import re
@@ -48,17 +20,15 @@ BRENNER_TEXT = ("sum over every row r and column c = 0..W-3 of (I[r,c+2] - I[r,c
                 "8-bit grey, 64-bit integers, no threshold (Brenner et al. 1976)")
 
 
+# A problem with the input or the repository; main prints it and exits with code 1.
 class CheckError(Exception):
-    """A problem with the input or the repository; main prints it and exits with code 1."""
+    pass
 
 
 # ---------------------------------------------------------------- reading the index and frames
 
+# frames_dir -> (µm per step from index.txt's header, blood-tile rows); reads old and new headers.
 def read_index(frames_dir):
-    """Read frames_dir/index.txt.
-
-    Returns (um_per_step from the header as a float, list of row dicts for the blood tiles).
-    """
     path = os.path.join(frames_dir, "index.txt")
     try:
         with open(path) as f:
@@ -93,8 +63,8 @@ def read_index(frames_dir):
     return um_per_step, rows
 
 
+# The frame of one index row, as a 2-D uint8 array (height x width).
 def read_frame(frames_dir, row):
-    """The frame of one index row, as a 2-D uint8 array (height x width)."""
     path = os.path.join(frames_dir, row["file"])
     try:
         data = np.fromfile(path, dtype=np.uint8)
@@ -108,15 +78,15 @@ def read_frame(frames_dir, row):
 
 # ---------------------------------------------------------------- the calculations
 
+# frame -> Brenner: sum of (I[r, c+2] - I[r, c])^2, c = 0..W-3, in 64-bit integers (exact).
 def brenner(frame):
-    """Brenner score of a 2-D 8-bit grey frame (see the module docstring for the formula)."""
     f = frame.astype(np.int64)
     d = f[:, 2:] - f[:, :-2]
     return int((d * d).sum())
 
 
+# Group index rows by tile. Returns {(x, y): [rows sorted by z_steps]}.
 def tiles_from_rows(rows):
-    """Group index rows by tile. Returns {(x, y): [rows sorted by z_steps]}."""
     tiles = {}
     for r in rows:
         tiles.setdefault((r["tile_x"], r["tile_y"]), []).append(r)
@@ -128,17 +98,14 @@ def tiles_from_rows(rows):
     return tiles
 
 
+# scores -> (index of the highest, how many share it); a tie gives the lowest index (lowest z).
 def sharpest(scores):
-    """Index of the highest score, and how many planes share that highest score.
-
-    With a tie, the lowest index (lowest z) is returned.
-    """
     best = max(scores)
     return scores.index(best), scores.count(best)
 
 
+# Tiles (x, y) in snake order, the order scand scans: rows by increasing row_axis, alternating.
 def snake_order(keys, row_axis="y"):
-    """Tiles (x, y) in snake order. row_axis 'y': a row is the tiles sharing one y."""
     if row_axis not in ("x", "y"):
         raise CheckError(f"row axis must be x or y, not {row_axis!r}")
     row_of = (lambda k: k[1]) if row_axis == "y" else (lambda k: k[0])
@@ -152,22 +119,15 @@ def snake_order(keys, row_axis="y"):
     return order
 
 
+# steps -> µm rounded to 6 decimals, so 40 x 0.05 is exactly 2.0 and a pair at the threshold
+# is not counted as over it through floating-point error.
 def um(steps, um_per_step):
-    """Steps to micrometres, rounded to 6 decimal places.
-
-    The rounding keeps, for example, 40 steps x 0.05 at exactly 2.0, so a pair exactly at the
-    threshold is not counted as over it because of floating-point error.
-    """
     return round(steps * um_per_step, 6)
 
 
+# tiles {(x, y): rows by z}, scores_of {(x, y): Brenner per plane} -> (records in snake order,
+# counts of edge-sharpest tiles and pairs over threshold_um).
 def analyse(tiles, scores_of, um_per_step, row_axis="y", threshold_um=2.0):
-    """Build the per-tile records and the counts.
-
-    tiles:     {(x, y): [rows sorted by z]}
-    scores_of: {(x, y): [Brenner score per plane, same order]}
-    Returns (records in snake order, counts dict).
-    """
     records = []
     prev_z = None
     for k, key in enumerate(snake_order(tiles.keys(), row_axis)):
@@ -218,8 +178,8 @@ def analyse(tiles, scores_of, um_per_step, row_axis="y", threshold_um=2.0):
 
 # ---------------------------------------------------------------- writing the results
 
+# Commit of the repository this script lives in, with -dirty if files are changed.
 def git_commit():
-    """Commit of the repository this script lives in, with -dirty if files are changed."""
     here = os.path.dirname(os.path.abspath(__file__))
     try:
         sha = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True,
@@ -234,8 +194,8 @@ def git_commit():
     return sha + ("-dirty" if dirty else "")
 
 
+# A number for the output files; None becomes an empty field.
 def fmt(v, places=4):
-    """A number for the output files; None becomes an empty field."""
     if v is None:
         return ""
     if isinstance(v, float):
@@ -243,8 +203,8 @@ def fmt(v, places=4):
     return str(v)
 
 
+# The '# key: value' lines shared by both output files.
 def header_lines(header):
-    """The '# key: value' lines shared by both output files."""
     return [
         f"# git_commit: {header['git_commit']}",
         f"# options: {header['options']}",
@@ -260,8 +220,8 @@ def header_lines(header):
     ]
 
 
+# Lines of neighbour_check.csv, without newlines.
 def csv_lines(header, records):
-    """Lines of neighbour_check.csv, without newlines."""
     n = max(r["planes"] for r in records)
     cols = ["order", "tile_x", "tile_y", "sharpest_plane", "tied_planes", "sharpest_z_steps",
             "sharpest_z_um", "edge", "dz_steps", "dz_um", "over_threshold"]
@@ -280,8 +240,8 @@ def csv_lines(header, records):
     return lines
 
 
+# Lines of neighbour_check.md, without newlines. Numbers only; no verdict.
 def md_lines(header, counts):
-    """Lines of neighbour_check.md, without newlines. Numbers only; no verdict."""
     lines = [FIRST_LINE_MD, "", "```"] + [l[2:] for l in header_lines(header)] + ["```", ""]
     lines += [
         "Numbers from `tools/neighbour_check.py`. Per-tile values are in `neighbour_check.csv`.",
@@ -307,16 +267,16 @@ def md_lines(header, counts):
     return lines
 
 
+# Write lines to path via a temporary name, so a half-written file never stays.
 def write_lines(path, lines):
-    """Write lines to path via a temporary name, so a half-written file never stays."""
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(tmp, path)
 
 
+# The git_commit line of the converter's index header, as written.
 def index_commit(frames_dir):
-    """The git_commit line of the converter's index header, as written."""
     with open(os.path.join(frames_dir, "index.txt")) as f:
         for line in f:
             if line.startswith("# git_commit:"):
@@ -326,8 +286,8 @@ def index_commit(frames_dir):
     return "not in index header"
 
 
+# Do the whole check and write both files. Returns (records, counts).
 def run(frames_dir, out_dir, row_axis="y", threshold_um=2.0, um_per_step=None, commit=None):
-    """Do the whole check and write both files. Returns (records, counts)."""
     index_um, rows = read_index(frames_dir)
     if um_per_step is None:
         um_per_step, source = index_um, "index.txt header"

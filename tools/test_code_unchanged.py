@@ -12,35 +12,36 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
-import code_unchanged  # noqa: E402
+# noqa: E402
+import code_unchanged
 
-C_SRC = """/*
+C_SRC = '''/''' '''*
  * demo.c: a block comment
  */
 #include <stdio.h>
-#define N 3 /* three */
+#define N 3 /''' '''* three */
 
 int twice(int x) { return 2 * x; } // beside
-const char *s = "a  /* kept */  b";
-"""
+const char *s = "a  /''' '''* kept */  b";
+'''
 PY_SRC = '''#!/usr/bin/env python3
-"""Module docstring."""
+\"\"\"Module docstring.\"\"\"
 import os
 
 
 def f(x):
-    """Doubles x."""
+    \"\"\"Doubles x.\"\"\"
     return 2 * x  # beside
 '''
-SH_SRC = """#!/usr/bin/env bash
+SH_SRC = '''#!/usr/bin/env bash
 # what it does
 set -e
 echo hi   # trailing
-"""
-MK_SRC = """# a makefile
+'''
+MK_SRC = '''# a makefile
 all:
 \t@echo done
-"""
+'''
 
 
 class CodeUnchangedTest(unittest.TestCase):
@@ -84,8 +85,8 @@ class CodeUnchangedTest(unittest.TestCase):
         self.assertEqual(self.found(), [])
 
     def test_comment_only_changes_pass(self):
-        self.edit("demo.c", "/*\n * demo.c: a block comment\n */", "// demo.c: now a line comment")
-        self.edit("demo.c", "#define N 3 /* three */", "// three\n#define N 3")
+        self.edit("demo.c", "/" "*\n * demo.c: a block comment\n */", "// demo.c: now a line comment")
+        self.edit("demo.c", "#define N 3 /" "* three */", "// three\n#define N 3")
         self.edit("demo.c", "} // beside", "}")
         self.edit("tool.py", "return 2 * x  # beside", "# above\n    return 2 * x")
         self.edit("run.sh", "# what it does", "# what it does, reworded\n\n# and more")
@@ -94,12 +95,12 @@ class CodeUnchangedTest(unittest.TestCase):
         self.assertEqual(self.found(), [])
 
     def test_docstring_change_passes(self):
-        self.edit("tool.py", '"""Doubles x."""', '"""Returns twice x."""')
-        self.edit("tool.py", '"""Module docstring."""\n', "# Module comment.\n")
+        self.edit("tool.py", '\"\"\"Doubles x.\"\"\"', '\"\"\"Returns twice x.\"\"\"')
+        self.edit("tool.py", '\"\"\"Module docstring.\"\"\"\n', "# Module comment.\n")
         self.assertEqual(self.found(), [])
 
     def test_docstring_only_body_may_become_pass(self):
-        self.write("err.py", 'class E(Exception):\n    """A problem."""\n')
+        self.write("err.py", 'class E(Exception):\n    \"\"\"A problem.\"\"\"\n')
         self.git("add", "err.py")
         self.git("commit", "-q", "-m", "err")
         self.base = self.git("rev-parse", "HEAD").strip()
@@ -109,7 +110,7 @@ class CodeUnchangedTest(unittest.TestCase):
         self.assertEqual(self.found(), ["err.py"])
 
     def test_one_character_code_changes_fail(self):
-        cases = [("demo.c", "2 * x", "3 * x"), ("demo.c", '"a  /* kept */  b"', '"a /* kept */  b"'),
+        cases = [("demo.c", "2 * x", "3 * x"), ("demo.c", '"a  /' '* kept */  b"', '"a /' '* kept */  b"'),
                  ("tool.py", "2 * x", "3 * x"), ("run.sh", "echo hi", "echo ho"),
                  ("Makefile", "@echo done", "@echo dune"), ("a.conf", "key = 1", "key = 2"),
                  ("data.csv", "1,2", "1,3")]

@@ -30,10 +30,8 @@ load_sdp_env() {
     . "$QNX_ENV" >/dev/null
 }
 
-# Take the guest lock: wait until no other script holds it, then hold it until this script
-# exits (the lock is on file descriptor 9, which closes when the script ends).
-# A script that already holds the lock exports CLEARSWEEP_GUEST_LOCK_HELD, so the scripts it
-# calls (for example qnx-test.sh calling deploy.sh) do not wait for themselves.
+# Waits for the guest lock and holds it on fd 9 until the script exits; one that holds it exports
+# CLEARSWEEP_GUEST_LOCK_HELD, so the scripts it calls do not wait for themselves.
 guest_lock() {
     if [ -n "${CLEARSWEEP_GUEST_LOCK_HELD:-}" ]; then
         return 0

@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""Report how long each config of a tools/run_matrix batch took (task 14).
-
-Usage:
-    python3 tools/matrix_summary.py <batch folder>
-
-<batch folder> is what `tools/matrix.sh collect` wrote: runs/<config>/ (run.txt, log/*.csv)
-and, if any, failed.txt. For each finished config it prints the measurement, the sweeps run,
-the time from starting the first program to the last one stopping (elapsed_s, from
-run_matrix's run.txt, whole seconds of the guest's `date +%s`), and the time focusd spent on
-its AUTOFOCUS requests (sum of focusd-sweep's t_reply_ns - t_request_ns).
-
-For a dry-run config (exactly one sweep) it also estimates each config's full length:
-    overhead + N x (sweep time + XY move)
-where overhead = elapsed - sweep time (starting and stopping the programs), N is the config's
-sweeps (scand.tiles for m2, m3 and m5; 10 for m4), the sweep time is this config's mean, and
-the XY move is staged.xy_delay_ms (default 1000 ms) for scans, 0 for m4 (af_client moves XY
-only once per sweep to the same tile; staged answers at once). Then, per measurement, the
-longest estimate and 3 x it in whole minutes, rounded up: the time limit tools/run_matrix
-should give that measurement ("a few times its expected length from the dry run").
-
-Exit code 0, or 1 if the folder has no finished config.
-"""
+# run_matrix batch folder -> each config's time, and dry-run estimates of each measurement's limit.
 import math
 import sys
 from pathlib import Path
@@ -40,8 +19,8 @@ def read_kv(path):
     return out
 
 
+# {'process.key': value} from a CSV stamp's '# config:' lines.
 def read_config(lines):
-    """{'process.key': value} from a CSV stamp's '# config:' lines."""
     out = {}
     for text in lines:
         body = text.split("#", 1)[0].strip()
@@ -51,8 +30,8 @@ def read_config(lines):
     return out
 
 
+# (sum of seconds, count, config settings) from one focusd-sweep.csv.
 def sweep_times(csv):
-    """(sum of seconds, count, config settings) from one focusd-sweep.csv."""
     lines = Path(csv).read_text(encoding="utf-8").splitlines()
     config = [ln[len("# config: "):] for ln in lines if ln.startswith("# config: ")]
     body = [ln for ln in lines if not ln.startswith("#")]
@@ -65,6 +44,8 @@ def sweep_times(csv):
     return total, n, read_config(config)
 
 
+# Dry-run estimate per config: overhead + N x (sweep time + XY move), N = the config's sweeps;
+# the limit is LIMIT_FACTOR x the longest estimate per measurement, in whole minutes rounded up.
 def main(argv):
     if len(argv) != 2:
         print(USAGE, file=sys.stderr)
@@ -88,7 +69,8 @@ def main(argv):
         if csv.is_file():
             swept, n, settings = sweep_times(csv)
         est = ""
-        if n == 1:   # estimates only from a dry run's single sweep
+        # estimates only from a dry run's single sweep
+        if n == 1:
             per = swept / n
             if m == "m4":
                 full_n, xy = M4_SWEEPS, 0.0

@@ -1,13 +1,4 @@
-"""Python access to the C focus library (lib/focus/focus.c) through ctypes.
-
-`make` builds build/libfocus.so from lib/focus/focus.c. This module loads it and calls the C
-functions directly, so the scores the host tools report are the C library's own numbers, not a
-Python rewrite of the metrics. Only what measurement 6 needs is wrapped: focus_score,
-focus_params_default, focus_guard and focus_fit, plus the name functions.
-
-ctypes is Python's standard way to call a function in a C shared library: each C function is
-given its argument and return types below, and numpy arrays are passed as plain pointers.
-"""
+# ctypes access to build/libfocus.so, so host tools report the C library's own scores.
 import ctypes
 import os
 from pathlib import Path
@@ -23,12 +14,13 @@ FOCUS_OK = 0
 FOCUS_MAX_FRAMES = 512
 
 
+# The library could not be loaded, or a call returned FOCUS_EINVAL.
 class FocusError(Exception):
-    """The library could not be loaded, or a call returned FOCUS_EINVAL."""
+    pass
 
 
+# struct focus_params, field for field (lib/focus/focus.h).
 class Params(ctypes.Structure):
-    """struct focus_params, field for field (lib/focus/focus.h)."""
     _fields_ = [
         ("metric", ctypes.c_int),
         ("dark_mean_min", ctypes.c_double),
@@ -40,8 +32,8 @@ class Params(ctypes.Structure):
     ]
 
 
+# struct focus_guard_info.
 class GuardInfo(ctypes.Structure):
-    """struct focus_guard_info."""
     _fields_ = [
         ("mean", ctypes.c_double),
         ("bright_level", ctypes.c_int),
@@ -49,8 +41,8 @@ class GuardInfo(ctypes.Structure):
     ]
 
 
+# struct focus_result.
 class Result(ctypes.Structure):
-    """struct focus_result."""
     _fields_ = [
         ("status", ctypes.c_int),
         ("reason", ctypes.c_int),
@@ -71,8 +63,8 @@ _U8P = ctypes.POINTER(ctypes.c_uint8)
 _DP = ctypes.POINTER(ctypes.c_double)
 
 
+# The loaded library. One instance per process is enough.
 class FocusLib:
-    """The loaded library. One instance per process is enough."""
 
     def __init__(self, path=None):
         path = Path(path or os.environ.get("CLEARSWEEP_LIBFOCUS", DEFAULT_SO))
@@ -109,8 +101,8 @@ class FocusLib:
             raise FocusError("an image must be a 2-D array (rows x columns)")
         return a
 
+    # The C metric's score of a 2-D uint8 image. metric is a name from METRICS.
     def score(self, metric, img):
-        """The C metric's score of a 2-D uint8 image. metric is a name from METRICS."""
         a = self._image(img)
         out = ctypes.c_double()
         h, w = a.shape
@@ -120,8 +112,8 @@ class FocusLib:
             raise FocusError(f"focus_score({metric}) returned {rc} for a {w} x {h} image")
         return out.value
 
+    # The bare call, for timing: a is a contiguous 2-D uint8 array, out a c_double.
     def score_ptr(self, metric_index, a, out):
-        """The bare call, for timing: a is a contiguous 2-D uint8 array, out a c_double."""
         h, w = a.shape
         return self._lib.focus_score(metric_index, a.ctypes.data_as(_U8P), w, h,
                                      ctypes.byref(out))
@@ -131,8 +123,8 @@ class FocusLib:
         self._lib.focus_params_default(ctypes.byref(p))
         return p
 
+    # (mean, bright_level, accepted) of the dark-frame guard on one image.
     def guard(self, img, params=None):
-        """(mean, bright_level, accepted) of the dark-frame guard on one image."""
         a = self._image(img)
         p = params or self.default_params()
         g = GuardInfo()
@@ -142,8 +134,8 @@ class FocusLib:
             raise FocusError(f"focus_guard returned {rc}")
         return g.mean, g.bright_level, bool(g.accepted)
 
+    # focus_fit over one sweep. Returns a dict: status, reason, best, n_fit, peak_z, ...
     def fit(self, z, score, accepted, params=None):
-        """focus_fit over one sweep. Returns a dict: status, reason, best, n_fit, peak_z, ..."""
         n = len(z)
         if not (len(score) == n and len(accepted) == n) or n > FOCUS_MAX_FRAMES:
             raise FocusError("z, score and accepted must have the same length, at most 512")

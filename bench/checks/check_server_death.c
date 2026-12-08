@@ -1,44 +1,18 @@
-/*
- * bench/checks/check_server_death.c: which error codes does a client get when its server dies?
- *
- * Plan ("Camera crash" step 1; "Clients reconnect only when camd is gone"): when camd dies, "the
- * kernel unblocks any client waiting on it, so focusd's CAPTURE_LATEST returns an error at once";
- * "the exact server-gone error codes are named once the priority micro-benchmark finds them".
- * The MsgSend page lists ESRCH: "The server died while the calling thread was SEND-blocked or
- * REPLY-blocked", and EBADF: "The connection indicated by coid is no longer connected to a
- * channel".
- *
- * Setup like camd and focusd: a child process runs a resource manager at /dev/cs-check-death;
- * this process opens it and sends devctl() commands, each with a 5 s TimerTimeout() deadline (so
- * a missed death shows as ETIMEDOUT, not a hang). The server's devctl handler tells this process
- * it has the request, then never replies (a hung camd).
- *   1. thread X sends a devctl(); the server receives it and holds it: X is REPLY-blocked;
- *   2. thread Y sends a devctl() on its own connection; the server is busy, so Y is
- *      SEND-blocked (both states are read back from the process manager before the kill);
- *   3. the server is killed with SIGKILL; X's and Y's devctl() results and how long after the
- *      kill they returned are recorded;
- *   4. afterwards: another devctl() on X's file descriptor, close() of it, and a new open() of
- *      the path, as the reconnect rule would do.
- *
- * QNX calls (com.qnx.doc.neutrino.lib_ref/topic/...), besides bench.h and checks.h:
- *   devctl()          d/devctl.html: returns EOK or an error number directly (not -1/errno).
- *   TimerTimeout()    t/timertimeout.html: the 5 s deadline on each devctl() (one message).
- *   open(), close()   o/open.html, c/close.html.
- *   kill(pid, SIGKILL)  k/kill.html: end the server at once; it cannot catch SIGKILL.
- *   pause()           p/pause.html: wait until a signal arrives; here, forever (the hang).
- *   pthread_self()    p/pthread_self.html: the calling thread's ID, to look up its state.
- */
+// Check: which errors does a SEND- or REPLY-blocked client get when its server dies?
+
 #include <devctl.h>
 
 #include "checks.h"
 
 #define PATH        "/dev/cs-check-death"
 #define DCMD_CHECK  __DIOT(_DCMD_MISC, 0x52, int)
-#define DEADLINE_NS 5000000000ull   /* 5 s */
+// 5 s
+#define DEADLINE_NS 5000000000ull
 
-static int received_fd = -1;    /* the server writes one byte here when it holds a request */
+// the server writes one byte here when it holds a request
+static int received_fd = -1;
 
-/* The server's devctl handler: report the request, then hang (never reply). */
+// The server's devctl handler: report the request, then hang (never reply).
 static int hang_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 {
     (void)ctp; (void)msg; (void)ocb;
@@ -82,7 +56,8 @@ int main(void)
         perror("pipe");
         return 1;
     }
-    received_fd = p[1];   /* inherited by the child through fork() in start_resmgr_child() */
+    // inherited by the child through fork() in start_resmgr_child()
+    received_fd = p[1];
     pid_t pid = start_resmgr_child(PATH, NULL, hang_devctl, 0);
     if (pid == -1) {
         fprintf(stderr, "could not start the resource manager\n");
@@ -107,7 +82,8 @@ int main(void)
         stop_child(pid);
         return 1;
     }
-    bench_sleep_ns(200000000);   /* 200 ms: Y is now waiting to be received */
+    // 200 ms: Y is now waiting to be received
+    bench_sleep_ns(200000000);
 
     procfs_status sx, sy;
     int rx = thread_status(getpid(), x.tid, &sx), ry = thread_status(getpid(), y.tid, &sy);

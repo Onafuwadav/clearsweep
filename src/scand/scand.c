@@ -1,93 +1,5 @@
-/*
- * src/scand/scand.c: the scan runner (task 13).
- *
- *     scand -c <config file> -f <frames folder> -P <progress file>
- *           [-o <log folder> -r <run-info.txt> -p <counters name>] [-N <tiles>]
- *
- * Usually started by `csctl start` (src/csctl/). What it does (docs/plan.md, "The processes",
- * Flow A steps 1, 2 and 10, "scand saves progress atomically", "scand scans in snake order",
- * "When things fail", "EDGE means something different on a blood tile"):
- *   - Runs at priority 30, SCHED_FIFO.
- *   - Takes the tiles of one stack (scand.stack, default the blood tiles) in snake order
- *     (lib/scan), and scans the first scand.tiles of them. Each scan position is one tile.
- *   - For each tile: MOVE_XY to it on staged's /dev/focus (staged answers once the stage has
- *     arrived), then one AUTOFOCUS to focusd (scand.method), covering the whole of THAT tile's
- *     own stack and centred on its middle plus the drift-tracking offset, both read from
- *     index.txt (docs/notes/decisions.md, "Option 1 is dropped" and "Drift tracking (m24)").
- *     scand stays blocked until focusd replies.
- *   - Drift tracking (task 24; lib/scan's scan_next_offset() holds the rule; decisions.md,
- *     "Drift tracking subtracts the scan's baseline"): for an OK tile, e = its fitted peak
- *     (focusd's reply) minus its stack middle. The first OK tile since a reset sets the
- *     baseline; the offset is the last OK tile's e minus the baseline, so the window follows
- *     how far focus has moved (the stage's slow drift), not each tile's own focus position.
- *     Resets (offset 0, baseline cleared): the start and a resume (the tracker is never
- *     saved), any tile whose last result was not OK, and an offset whose size would be more
- *     than half the next tile's stack range (2 um on blood tiles), which also writes an
- *     offset_reset row to the fault log (detail: the offset that was dropped, um). A fault
- *     repeat or an EDGE retry keeps the offset the tile started with. Every method gets the
- *     same centre. scand.drift_tracking = off (the default) keeps the offset at 0; = on turns
- *     tracking on. The default is off by decision (docs/notes/decisions.md, "Tracking
- *     stays on unless ..."): at the measurement drift, tracking on gave more sweeps with an
- *     out-of-stack frame than off in make scan-test, which reproduces it.
- *   - After each reply, by lib/scan's scan_decide():
- *       OK               the tile is done.
- *       LOW_SIGNAL       the tile is flagged.
- *       EDGE             on a blood tile: flagged at once (the sweep already covers the whole
- *                        stack, so the focus is not in the data). On zea or USAF: widen the
- *                        range by half on each side (same centre, range x 2) and call once
- *                        more (reason edge_retry); EDGE again flags it.
- *       CAMERA_FAULT     log camera_fault; send WAIT_CAMERA_OK to superd and wait for its
- *                        reply (it comes only after a fresh ping has been answered); then
- *                        repeat the tile from the start (reason fault_repeat), logging
- *                        scan_resumed just before that AUTOFOCUS is sent. More than 5 fault
- *                        repeats at one position stop the scan.
- *       BUSY             another client is using focusd: wait 100 ms and send the same call
- *                        again (no row: no sweep ran).
- *       ERROR, or the call itself failing (focusd gone)
- *                        a row with status call_failed, then the scan stops with a clear
- *                        error and exit code 1 (plan, "Other faults": focusd crashes).
- *   - Saves progress after every finished tile (lib/scan's scan_save_atomic(): temporary
- *     file, fsync(), rename(), fsync() of the folder), so a crash at any moment leaves a whole
- *     progress file. The file says which scan it is (config file name and text hash, seed,
- *     stack, method, tiles) and the first unfinished scan position.
- *   - On start, if the progress file exists and is for the same scan, it resumes at the first
- *     unfinished position; the first call after a restart has reason "resume". A progress file
- *     for another scan is refused (exit 1), never overwritten. A complete one: scand says so
- *     and exits 0.
- *   - With -o, writes <log folder>/scand-tile.csv (one row per AUTOFOCUS call) and
- *     <log folder>/fault-log-scand.csv (camera_fault, wait_ok_sent, wait_ok_returned,
- *     scan_resumed), docs/results-format.md. Both are rewritten whole after every call,
- *     through a temporary file and rename(), between sweeps, never during one. A resumed
- *     scand reads the rows the earlier scand wrote and keeps them, so one run has one file of
- *     each, and attempt numbers carry on. A fresh scan refuses to start if either file exists.
- *   - Each row's pings is superd's ping counter after the call minus before it (two memory
- *     reads, no message to superd).
- *   - Stops on SIGTERM or SIGINT, after the call in progress (its row and progress are saved).
- *   - With -N <tiles>, stops by itself once this many scan positions have been finished (done
- *     or flagged) in this run, exactly as after a signal: tools/run_matrix's dry run uses it
- *     to scan exactly N tiles per config, whatever the timing.
- *
- * Config keys (src/scand/README.md): scand.method, scand.tiles, scand.stack,
- * scand.drift_tracking.
- *
- * Exit code: 0 when the scan is complete (or was already), or after a stop by signal or by
- * -N; 1 on any error (the scan stopped, a file could not be written, a bad option or config).
- *
- * QNX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html):
- *   sched_setscheduler(0, SCHED_FIFO, 30)  make scand real-time at priority 30.
- *   open("/dev/focus"), devctl(fd, CS_DCMD_MOVE_XY, ...)  d/devctl.html: move the stage to a
- *       tile; staged answers when the stage has arrived. EBUSY (a z move has not ended, for
- *       example after an abandoned sweep) is tried again every 20 ms.
- *   name_open(CS_FOCUSD_NAME, 0), name_open(CS_SUPERD_NAME, 0)
- *       n/name_open.html: find focusd and superd by the names they registered.
- *   MsgSend(coid, &req, sizeof req, &rep, sizeof rep)  m/msgsend.html: send one request and
- *       stay blocked until the reply. Messages to focusd and superd have no deadline: neither
- *       is camd (CLAUDE.md hard rule 5 is for camd), focusd always ends a sweep (3 late frames,
- *       or camd killed by superd), and superd answers once camd is back.
- *   shm_open(O_RDONLY), mmap(PROT_READ)  superd's counters, read-only, for the pings column.
- *   pthread_sigmask(), sigwait()  a small thread waits for SIGTERM/SIGINT and sets a flag
- *       that the main loop reads between calls.
- */
+// Scan runner: tiles in snake order through focusd and superd -> progress, scand-tile, fault-log.
+
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
@@ -116,12 +28,16 @@
 #include "../../lib/sweep/sweep.h"
 #include "../../lib/tiles/tiles.h"
 
-#define SCAND_PRIO        30    /* plan */
-#define FAULT_REPEATS_MAX 5     /* fault repeats at one scan position before the scan stops */
-#define ROWS_MAX          4096  /* rows kept for each CSV (a 128-tile scan with retries fits) */
+// Below focusd (50) and superd (60)
+#define SCAND_PRIO        30
+// Fault repeats at one scan position before the scan stops
+#define FAULT_REPEATS_MAX 5
+// Rows kept for each CSV; a 128-tile scan with retries fits
+#define ROWS_MAX          4096
 #define ROW_LEN           192
 
-static struct config cfg;               /* about 90 KB: kept off the stack */
+// About 90 KB: kept off the stack
+static struct config cfg;
 static struct tiles tiles;
 static struct stamp_run_info run_info;
 
@@ -150,8 +66,6 @@ static void sleep_ms(int ms)
         ;
 }
 
-/* ---- settings ----------------------------------------------------------------------------- */
-
 static struct {
     char    method_name[32];
     int     method;
@@ -165,19 +79,16 @@ static int load_settings(const char *path)
 {
     int rc = config_load(&cfg, path);
     if (rc == CONFIG_OK) rc = config_seed(&cfg, &set.seed);
-    /* The method of the whole scan (docs/results-format.md, "Keys that set a condition"). */
+    // The method of the whole scan.
     if (rc == CONFIG_OK) rc = config_get_str(&cfg, "scand.method", "clearsweep",
                                              set.method_name, sizeof set.method_name);
-    /* Scan positions: measurements 2 and 5 use 20; the default is the whole 100-tile scan
-     * (plan, "Summary"). */
+    // Scan positions; the default is the whole 100-tile scan.
     if (rc == CONFIG_OK) rc = config_get_int(&cfg, "scand.tiles", 100, &set.tiles);
-    /* Which stack's tiles: the blood tiles, or zea/8 or USAF/11 (one tile each). */
+    // Which stack's tiles: the blood tiles, or zea/8 or USAF/11 (one tile each).
     if (rc == CONFIG_OK) rc = config_get_str(&cfg, "scand.stack", TILES_STACK_BLOOD, set.stack,
                                              sizeof set.stack);
-    /* Drift tracking (docs/notes/decisions.md, "Drift tracking (m24)" and "Tracking stays on
-     * unless ..."): off unless the config turns it on. Off by default by decision
-     * ("Tracking stays on unless ..."): at the measurement drift, tracking on gave more sweeps
-     * with an out-of-stack frame than off in make scan-test, which reproduces it. */
+    // Off by default: at the measurement drift, tracking on gave more sweeps with an out-of-stack
+    // frame than off in make scan-test, which reproduces it.
     if (rc == CONFIG_OK) rc = config_get_bool(&cfg, "scand.drift_tracking", 0,
                                               &set.drift_tracking);
     if (rc == CONFIG_OK) rc = config_finish(&cfg, "scand");
@@ -196,7 +107,7 @@ static int load_settings(const char *path)
     return 0;
 }
 
-/* ---- the CSVs, kept as text rows and rewritten whole after every call ---------------------- */
+// ---- the CSVs, kept as text rows and rewritten whole after every call, between sweeps
 
 static const char *outdir;
 static char tile_rows[ROWS_MAX][ROW_LEN], fault_rows[ROWS_MAX][ROW_LEN];
@@ -211,7 +122,7 @@ static int64_t pings_now(void)
     return p <= INT64_MAX ? (int64_t)p : INT64_MAX;
 }
 
-/* One fault-log row: event name at scan position pos; detail may be NULL (empty). */
+// Adds one fault-log row: event name at scan position pos; detail may be NULL (empty).
 static void fault_event_detail(const char *name, int pos, const char *detail)
 {
     int64_t t = now_ns();
@@ -236,7 +147,8 @@ static void write_rows(FILE *f)
         fprintf(f, "%s\n", rows_now[i]);
 }
 
-/* Write dir/file whole: dir/file.tmp first, then rename() over dir/file. */
+// Takes a file name, format and rows; writes dir/file.tmp, then renames it over dir/file so a
+// reader never sees half a file. Returns -1 after printing the error.
 static int write_csv(const char *file, const char *format, char (*rows)[ROW_LEN], int n)
 {
     char path[1024], tmp[1040];
@@ -276,10 +188,8 @@ static int write_csvs(void)
     return 0;
 }
 
-/* Read the data rows of an earlier scand's CSV (a resumed scan), into rows[]. 0 if the file
- * does not exist (nothing kept), the number of rows, or -1 on a problem. The column line must
- * be cols exactly, so a file from an older scand (task 24 added a column) is refused rather
- * than mixed with new rows. */
+// Takes an earlier scand's CSV (a resume) and keeps its data rows; returns how many, 0 if there is
+// no file, -1 if it cannot be read or its column line is not cols (an older scand's file).
 static int read_old_rows(const char *file, const char *format, const char *cols,
                          char (*rows)[ROW_LEN])
 {
@@ -299,7 +209,8 @@ static int read_old_rows(const char *file, const char *format, const char *cols,
         size_t len = strlen(line);
         if (len && line[len - 1] == '\n')
             line[--len] = '\0';
-        if (!header) {          /* the column line */
+        // The column line
+        if (!header) {
             header = 1;
             if (strcmp(line, cols) != 0) {
                 bad = 1;
@@ -319,11 +230,12 @@ static int read_old_rows(const char *file, const char *format, const char *cols,
     return n;
 }
 
-/* ---- staged, focusd, superd --------------------------------------------------------------- */
+// ---- staged, focusd, superd
 
 static int fd_focus = -1, coid_focusd = -1, coid_superd = -1;
 
-/* MOVE_XY to tile, waiting until the stage has arrived. EOK or an error number. */
+// Takes a tile, MOVE_XYs to it on /dev/focus and waits until the stage has arrived. Returns EOK or
+// an error number.
 static int move_xy(int tile)
 {
     int64_t give_up = now_ns() + 60 * INT64_C(1000000000);
@@ -334,15 +246,15 @@ static int move_xy(int tile)
         int rc = devctl(fd_focus, CS_DCMD_MOVE_XY, &m, sizeof m, NULL);
         if (rc == EOK)
             return EOK;
-        /* EBUSY: a z move (for example an abandoned sweep's) has not ended; EINTR: we were
-         * unblocked before the delay ended, and the stage still arrives. Try again. */
+        // EBUSY: a z move, such as an abandoned sweep's, has not ended; EINTR: we were unblocked
+        // early and the stage still arrives. Try again every 20 ms.
         if ((rc != EBUSY && rc != EINTR) || now_ns() > give_up)
             return rc;
         sleep_ms(20);
     }
 }
 
-/* ---- the stop flag ------------------------------------------------------------------------ */
+// ---- the stop flag, set by a thread that waits for SIGTERM or SIGINT and read between calls
 
 static atomic_int stop_requested;
 
@@ -355,7 +267,7 @@ static void *stop_thread(void *arg)
     return NULL;
 }
 
-/* ---- the scan ------------------------------------------------------------------------------ */
+// ---- the scan
 
 static int order[TILES_MAX];
 
@@ -370,7 +282,8 @@ int main(int argc, char **argv)
 {
     const char *conf = NULL, *frames = NULL, *progress_path = NULL, *runinfo = NULL,
                *pingshm = NULL;
-    long stop_after = 0;   /* -N: finished positions after which this run stops; 0 = no limit */
+    // -N: finished positions after which this run stops; 0 means no limit
+    long stop_after = 0;
     char *end;
     int opt;
     while ((opt = getopt(argc, argv, "c:f:P:o:r:p:N:")) != -1) {
@@ -413,7 +326,7 @@ int main(int argc, char **argv)
                         (long long)set.tiles, path, n_order, set.stack), 1;
     const int is_blood = strcmp(set.stack, TILES_STACK_BLOOD) == 0;
 
-    /* Which scan this is, and where it stands. */
+    // Which scan this is, and where it stands.
     struct scan_progress prog;
     memset(&prog, 0, sizeof prog);
     snprintf(prog.config_file, sizeof prog.config_file, "%s", cfg.name);
@@ -452,6 +365,7 @@ int main(int argc, char **argv)
     if (outdir) {
         if (stamp_read_run_info(&run_info, runinfo) != STAMP_OK)
             return fail_msg("run-info: %s", run_info.err), 1;
+        // superd's counters, read-only: a row's pings is the count after its call minus before.
         int fd = shm_open(pingshm, O_RDONLY, 0);
         if (fd == -1)
             return fail_msg("counters %s: shm_open: %s", pingshm, strerror(errno)), 1;
@@ -484,6 +398,7 @@ int main(int argc, char **argv)
     fd_focus = open(CS_PATH_FOCUS, O_RDWR);
     if (fd_focus == -1)
         return fail_msg("%s: %s (is staged running?)", CS_PATH_FOCUS, strerror(errno)), 1;
+    // name_open() finds focusd by the name it registered.
     coid_focusd = name_open(CS_FOCUSD_NAME, 0);
     if (coid_focusd == -1)
         return fail_msg("name_open %s: %s (is focusd running?)", CS_FOCUSD_NAME,
@@ -501,12 +416,13 @@ int main(int argc, char **argv)
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = SCAND_PRIO;
+    // SCHED_FIFO at 30: real-time, below the processes it calls.
     if (sched_setscheduler(0, SCHED_FIFO, &sp) == -1)
         return fail_msg("sched_setscheduler(SCHED_FIFO, %d): %s", SCAND_PRIO,
                         strerror(errno)), 1;
 
-    /* The progress file exists from the start, so a scand killed during its first tile still
-     * finds its own scan when it is started again. */
+    // The progress file exists from the start, so a scand killed during its first tile still finds
+    // its own scan when it is started again.
     if (!resumed) {
         if (scan_progress_format(&prog, text, sizeof text) != SCAN_OK ||
             scan_save_atomic(progress_path, text, strlen(text), err, sizeof err) != SCAN_OK)
@@ -522,8 +438,8 @@ int main(int argc, char **argv)
 
     int first_call = 1, rc = 0, n_done = 0, n_flagged = 0, n_fault = 0, n_edge = 0;
     int stopped_by_n = 0;
-    /* Drift tracking: what the previous tile ended with. A new scand (a fresh start or a
-     * resume) has nothing before it, so its first offset is 0. */
+    // Drift tracking: what the previous tile ended with. A new scand, fresh or resumed, has nothing
+    // before it, so its first offset is 0.
     int prev_status = SCAN_PREV_NONE;
     double prev_peak = 0, prev_mid = 0;
     struct scan_track track;
@@ -537,13 +453,15 @@ int main(int argc, char **argv)
         }
         int tile = order[pos - 1];
         const struct tiles_tile *t = &tiles.t[tile];
-        const double mid = (t->z_min_um + t->z_max_um) / 2;      /* the stack's middle */
-        double range = t->z_max_um - t->z_min_um;                /* the whole stack */
+        // The stack's middle
+        const double mid = (t->z_min_um + t->z_max_um) / 2;
+        // The whole stack
+        double range = t->z_max_um - t->z_min_um;
         if (range <= 0)
-            range = 1.0;   /* a one-plane stack (not in the dataset): any positive range */
-        /* This tile's offset, from the previous tile's last result (lib/scan). It stays the
-         * same for every attempt at this position: fault repeats and EDGE retries keep the
-         * offset the tile started with. */
+            // A one-plane stack (not in the dataset): any positive range
+            range = 1.0;
+        // This tile's offset from the previous tile's last result; fault repeats and EDGE retries
+        // keep it.
         enum scan_offset_why why = scan_next_offset(&track,
                                                     set.drift_tracking ? prev_status
                                                                        : SCAN_PREV_NONE,
@@ -551,12 +469,13 @@ int main(int argc, char **argv)
         const double offset = track.offset_um;
         if (why == SCAN_OFFSET_RESET_SIZE) {
             char d[32];
-            snprintf(d, sizeof d, "%.6f", track.dropped_um);   /* the offset dropped */
+            // The offset dropped
+            snprintf(d, sizeof d, "%.6f", track.dropped_um);
             fault_event_detail("offset_reset", pos, d);
         }
         const double centre = mid + offset;
         int edge_retried = 0, fault_repeats = 0;
-        /* Attempts carry on from an earlier scand's rows at this position. */
+        // Attempts carry on from an earlier scand's rows at this position.
         int attempt = 0;
         for (int i = 0; i < tile_n; i++) {
             int p, tl, a;
@@ -585,12 +504,16 @@ int main(int argc, char **argv)
             int busy = 0, sent;
             do {
                 if (busy)
-                    sleep_ms(100);   /* focusd is serving another client: try again */
+                    // focusd is serving another client: try again in 100 ms, with no row as no
+                    // sweep ran
+                    sleep_ms(100);
                 if (strcmp(reason, "fault_repeat") == 0 && !busy)
                     fault_event("scan_resumed", pos);
                 memset(&r, 0, sizeof r);
                 p0 = pings_now();
                 t_start = now_ns();
+                // No deadline: focusd is not camd and always ends a sweep (3 late frames, or camd
+                // killed by superd), so scand stays blocked until the reply.
                 sent = MsgSend(coid_focusd, &q, sizeof q, &r, sizeof r);
                 t_end = now_ns();
                 p1 = pings_now();
@@ -630,7 +553,8 @@ int main(int argc, char **argv)
                     rc = 1;
                     break;
                 }
-                write_csvs();   /* between sweeps: focusd has replied */
+                // Between sweeps: focusd has replied
+                write_csvs();
                 if (coid_superd == -1)
                     coid_superd = name_open(CS_SUPERD_NAME, 0);
                 struct cs_wait_ok_request w;
@@ -639,6 +563,7 @@ int main(int argc, char **argv)
                 memset(&wr, 0, sizeof wr);
                 w.type = CS_SUPERD_MSG_WAIT_CAMERA_OK;
                 fault_event("wait_ok_sent", pos);
+                // No deadline: superd replies only once a fresh ping has been answered.
                 if (coid_superd == -1 || MsgSend(coid_superd, &w, sizeof w, &wr, sizeof wr) == -1
                     || wr.status != EOK) {
                     fail_msg("WAIT_CAMERA_OK to superd failed (%s); stopping the scan at "
@@ -649,7 +574,7 @@ int main(int argc, char **argv)
                     break;
                 }
                 fault_event("wait_ok_returned", pos);
-                /* Repeat the tile from the start (plan, "Camera crash" step 5). */
+                // Repeat the tile from the start.
                 reason = "fault_repeat";
                 range = t->z_max_um - t->z_min_um > 0 ? t->z_max_um - t->z_min_um : 1.0;
                 edge_retried = 0;
@@ -659,7 +584,8 @@ int main(int argc, char **argv)
                 n_edge++;
                 write_csvs();
                 reason = "edge_retry";
-                range *= 2;     /* half the range more on each side, same centre */
+                // Half the range more on each side, same centre
+                range *= 2;
                 edge_retried = 1;
                 continue;
             }
@@ -671,9 +597,8 @@ int main(int argc, char **argv)
                 rc = 1;
                 break;
             }
-            /* Done or flagged: the CSVs, then the progress, so a crash between the two at most
-             * repeats this tile (with a "resume" row), never skips it. The tile's last result
-             * sets the next tile's offset. */
+            // CSVs first, then progress, so a crash between them at most repeats this tile (with a
+            // "resume" row), never skips it. The tile's last result sets the next tile's offset.
             if (act == SCAN_DONE) n_done++; else n_flagged++;
             prev_status = r.status;
             prev_peak = r.peak_z_um;

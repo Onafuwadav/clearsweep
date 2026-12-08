@@ -1,41 +1,5 @@
-/*
- * tests/qnx/test_camd.c: the frame store, superd's loader and camd, in the QNX guest.
- * Run by `make qnx-test`, from the guest folder qnx/qnx-test.sh copies into: there it finds
- * ./bin/staged, ./bin/superd, ./bin/camd and ./tests/fixtures/run-info.txt (made up). It writes
- * a made-up frames folder (tiny 8 x 4 frames), its config files and the logs under
- * ./camd-test/, emptied first. Needs root and no other staged or camd running.
- *
- * The made-up frames (tile numbers as lib/tiles gives them: all blood tiles have y = 800, so
- * they sort by x; USAF/11 comes last):
- *   tile 0  tile_example (-4000, 800)  9 planes, z -83.0, -82.5, ... -79.0   listed
- *   tile 1  tile_example (500, 800)    3 planes, z -60.0, -59.5, -59.0       listed
- *   tile 2  tile_example (1000, 800)   2 planes, z -45.0, -44.5              NOT listed
- *   tile 3  USAF/11                    4 planes, z 56.0, 58.5, 61.0, 63.5    listed
- * so the store holds 16 slots: tile 0 in slots 0-8, tile 1 in 9-11, tile 3 in 12-15. Every
- * pixel of a frame holds 16 x tile + plane + 1, so a slot's bytes show which plane it is.
- *
- * The stage (staged) runs with no ramp, no backlash, no drift and no delays, so its true z is
- * exactly the commanded path, which the test works out itself from each move's plan with
- * lib/motion. For every frame camd hands out, the test works out t_k = t0 + k x T, the stage's
- * tile and z at t_k from its own model, and the plane nearest that z from its own list of the
- * made-up planes, then checks camd's slot against that (and checks its model against staged's
- * POS_AT answer too).
- *
- * Exit code 0 if every check passed.
- *
- * QNX calls, besides those of staged, superd and camd (see their sources):
- *   devctl(fd, cmd, &buf, size, NULL)   d/devctl.html: send one command; EOK or an error.
- *   TimerTimeout()  t/timertimeout.html: a deadline on the next blocking kernel call; set before
- *       every message to camd (CLAUDE.md, hard rule 5), its return value checked.
- *   open("/proc/<pid>/ctl"), devctl(DCMD_PROC_TIDSTATUS)  read a thread's priority and policy.
- *   shm_open(), ftruncate(), mmap()  map the store; make the stand-in ping counter and broken
- *       copies of the store.
- *   fork(), execv(), kill(), waitpid()  start and stop the programs.
- *   pthread_attr_setschedpolicy()/setschedparam() with PTHREAD_EXPLICIT_SCHED
- *       start a thread as SCHED_FIFO at a chosen priority (p/pthread_attr_setschedparam.html).
- *   ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask)  pin a thread to one CPU (t/threadctl.html);
- *       _syspage_ptr->num_cpu  the number of CPUs.
- */
+// Guest test (root): frame store, superd's loader and camd on made-up frames under ./camd-test/.
+
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -71,7 +35,8 @@
 #define RUNINFO "tests/fixtures/run-info.txt"
 #define FW 8
 #define FH 4
-#define T_NS INT64_C(33333333)   /* 1e9 / 30, rounded */
+// 1e9 / 30, rounded
+#define T_NS INT64_C(33333333)
 
 static int passed, failed;
 
@@ -122,7 +87,7 @@ static int write_file(const char *path, const char *text)
 
 static char file_buf[65536];
 
-/* Whole file into buf (NUL-terminated); returns its length or -1. */
+// Whole file into buf (NUL-terminated); returns its length or -1.
 static long read_file(const char *path, char *buf, size_t size)
 {
     FILE *f = fopen(path, "r");
@@ -133,15 +98,19 @@ static long read_file(const char *path, char *buf, size_t size)
     return (long)n;
 }
 
-/* ---- the made-up frames ----------------------------------------------------------------- */
+// ---- the made-up frames -----------------------------------------------------------------
 
 struct fx_tile {
     const char *stack;
     int x, y, planes;
-    double z0, dz;          /* plane i is at z0 + i x dz */
-    int steps0, dsteps;     /* the same in steps, for the file names */
-    int listed;             /* in stacks.conf */
-    int first_slot;         /* where the store should put it; -1 if not listed */
+    // plane i is at z0 + i x dz
+    double z0, dz;
+    // the same in steps, for the file names
+    int steps0, dsteps;
+    // in stacks.conf
+    int listed;
+    // where the store should put it; -1 if not listed
+    int first_slot;
 };
 static const struct fx_tile fx[] = {
     { "tile_example", -4000, 800, 9, -83.0, 0.5, -1660, 10, 1, 0 },
@@ -188,9 +157,8 @@ static int make_fixture(void)
                       "tile_example -4000 800\ntile_example 500 800\nUSAF/11\n");
 }
 
-/* The plane of made-up tile t nearest z, the lower one on a tie. *amb = 1 if two planes are
- * within 1e-9 um of equally near (then either is accepted); *oos = 1 if z is outside the
- * stack (and *oos_amb = 1 if z is within 1e-9 um of an edge, where either is accepted). */
+// made-up tile t, z -> its nearest plane (lower on a tie); *amb if two are equally near within
+// 1e-9 µm, *oos if z is outside the stack, *oos_amb if within 1e-9 µm of an edge (either accepted).
 static int fx_nearest(int t, double z, int *amb, int *oos, int *oos_amb)
 {
     int best = 0;
@@ -212,9 +180,9 @@ static int fx_nearest(int t, double z, int *amb, int *oos, int *oos_amb)
     return best;
 }
 
-/* ---- starting and stopping programs ------------------------------------------------------ */
+// ---- starting and stopping programs ------------------------------------------------------
 
-/* Start args[0] with args; stdout and stderr go to WORK/<tag>.out and WORK/<tag>.err. */
+// Start args[0] with args; stdout and stderr go to WORK/<tag>.out and WORK/<tag>.err.
 static pid_t start_prog(char *const args[], const char *tag)
 {
     char out[256], err[256];
@@ -234,7 +202,7 @@ static pid_t start_prog(char *const args[], const char *tag)
     return pid;
 }
 
-/* Wait up to 10 s for path to appear. 0 if it did; -1 if not, or if child (when > 0) exited. */
+// Wait up to 10 s for path to appear. 0 if it did; -1 if not, or if child (when > 0) exited.
 static int wait_path(const char *path, pid_t child)
 {
     for (int i = 0; i < 1000; i++) {
@@ -248,8 +216,8 @@ static int wait_path(const char *path, pid_t child)
     return -1;
 }
 
-/* Wait up to 10 s for our child pid to exit; its exit code, or -1 (killed by a signal: then
- * *sig gets it), or -2 (did not exit: then it is killed with SIGKILL). */
+// Wait up to 10 s for our child pid to exit; its exit code, or -1 (killed by a signal: then
+// *sig gets it), or -2 (did not exit: then it is killed with SIGKILL).
 static int wait_exit(pid_t pid, int *sig)
 {
     if (sig) *sig = 0;
@@ -267,7 +235,7 @@ static int wait_exit(pid_t pid, int *sig)
     return -2;
 }
 
-/* Wait up to 10 s until pid (not our child) no longer exists. 0 if gone. */
+// Wait up to 10 s until pid (not our child) no longer exists. 0 if gone.
 static int wait_gone(pid_t pid)
 {
     for (int i = 0; i < 1000; i++) {
@@ -278,8 +246,8 @@ static int wait_gone(pid_t pid)
     return -1;
 }
 
-/* Run args to the end (they are expected to refuse and exit); exit code, and the first line of
- * its stderr in msg. */
+// Run args to the end (they are expected to refuse and exit); exit code, and the first line of
+// its stderr in msg.
 static int run_refused(char *const args[], const char *tag, char *msg, size_t len)
 {
     pid_t pid = start_prog(args, tag);
@@ -291,21 +259,25 @@ static int run_refused(char *const args[], const char *tag, char *msg, size_t le
         char *nl = strchr(file_buf, '\n');
         if (nl) *nl = '\0';
         size_t m = strlen(file_buf);
-        if (m >= len) m = len - 1;   /* keep the start of a long line */
+        // keep the start of a long line
+        if (m >= len) m = len - 1;
         memcpy(msg, file_buf, m);
         msg[m] = '\0';
     }
     return code;
 }
 
-/* ---- the stage, through staged, and the test's own model of it --------------------------- */
+// ---- the stage, through staged, and the test's own model of it ---------------------------
 
 static int fd_focus = -1, fd_sim = -1;
-static struct cs_plan plans[64];     /* every z move commanded, oldest first */
+// every z move commanded, oldest first
+static struct cs_plan plans[64];
 static int nplans;
-static struct { int64_t from; int tile; } xyh[64];   /* every tile change */
+// every tile change
+static struct { int64_t from; int tile; } xyh[64];
 static int nxy;
-static const double Z_START = -81.0; /* staged starts at tile 0's stack middle, on a step */
+// staged starts at tile 0's stack middle, on a step
+static const double Z_START = -81.0;
 
 static double commanded(const struct cs_plan *p, int64_t t)
 {
@@ -316,8 +288,8 @@ static double commanded(const struct cs_plan *p, int64_t t)
     return motion_move_z_at(&m, t);
 }
 
-/* The model: the newest move commanded at or before t gives z (staged.cmd_delay_ms = 0,
- * backlash 0, drift 0, so true z = commanded z). */
+// The model: the newest move commanded at or before t gives z (staged.cmd_delay_ms = 0,
+// backlash 0, drift 0, so true z = commanded z).
 static double model_z(int64_t t)
 {
     for (int i = nplans - 1; i >= 0; i--)
@@ -380,12 +352,13 @@ static int stage_xy(int tile)
     return rc;
 }
 
-/* ---- camd -------------------------------------------------------------------------------- */
+// ---- camd --------------------------------------------------------------------------------
 
-static const struct cs_store_header *store;   /* the test's own read-only mapping */
+// the test's own read-only mapping
+static const struct cs_store_header *store;
 static size_t store_len;
 
-/* devctl to camd with a 1 s deadline. Returns EOK or an error number. */
+// devctl to camd with a 1 s deadline. Returns EOK or an error number.
 static int cam_devctl(int fd, int cmd, void *buf, size_t n)
 {
     uint64_t deadline = 1000 * MS;
@@ -422,7 +395,7 @@ static struct cap capture(int fd, int client)
     return c;
 }
 
-/* Capture at the middle of frame k's period, so the newest frame then is k. */
+// Capture at the middle of frame k's period, so the newest frame then is k.
 static struct cap capture_mid(int fd, int client, int64_t t0, int64_t k)
 {
     sleep_until(t0 + k * T_NS + T_NS / 2);
@@ -434,7 +407,7 @@ static int64_t next_k(int64_t t0)
     return frameclock_frame_at(t0, T_NS, now_ns()) + 1;
 }
 
-/* Expected log rows of the first camd, one per frame it handed out, in order. */
+// Expected log rows of the first camd, one per frame it handed out, in order.
 #define MAXEXP 512
 static struct exp_row {
     int64_t k, t_k;
@@ -442,17 +415,16 @@ static struct exp_row {
     double z;
 } exp1[MAXEXP];
 static int nexp1;
-static int recording;   /* 1 while the first camd serves */
+// 1 while the first camd serves
+static int recording;
 
-/* Verdicts on handed-out frames, summed over a group of captures. */
+// Verdicts on handed-out frames, summed over a group of captures.
 struct verdict {
     int n, ts_exact, ts_ok, slot_ok, pix_ok, age_ok, k_ok, staged_ok, oos, edge_slot;
 };
 
-/*
- * Judge one frame: its timestamp (t_k + offset + the seed's jitter for k), its slot (the plane
- * of the model's tile nearest the model's z at t_k), its pixels, its age and its number.
- */
+// Judge one frame: its timestamp (t_k + offset + the seed's jitter for k), its slot (the plane
+// of the model's tile nearest the model's z at t_k), its pixels, its age and its number.
 static void judge(const struct cap *c, int64_t t0, int64_t offset_ns, int64_t jitter_ns,
                   uint64_t seed, struct verdict *v)
 {
@@ -484,7 +456,7 @@ static void judge(const struct cap *c, int64_t t0, int64_t offset_ns, int64_t ji
     if (frameclock_frame_at(t0, T_NS, c->t_send) <= k && k <= frameclock_frame_at(t0, T_NS, c->t_back))
         v->k_ok++;
 
-    /* The model against staged's own answer for t_k. */
+    // The model against staged's own answer for t_k.
     union cs_pos_at_msg m;
     memset(&m, 0, sizeof m);
     m.i.t_ns = tk;
@@ -516,7 +488,7 @@ static void report(const struct verdict *v, const char *what, int timestamps_exa
           "plane (%d)", what, v->oos, v->edge_slot);
 }
 
-/* ---- the tests --------------------------------------------------------------------------- */
+// ---- the tests ---------------------------------------------------------------------------
 
 static void test_store_mapping(const char *name)
 {
@@ -535,7 +507,7 @@ static void test_store_mapping(const char *name)
     CHECK(rc == STORE_OK, "store_check accepts it: %s", rc == STORE_OK ? "ok" : err);
     if (rc != STORE_OK) return;
     store = p;
-    /* 36,864 bytes of header (rounded to a page) + 16 frames x 32 bytes = 37,376. */
+    // 36,864 bytes of header (rounded to a page) + 16 frames x 32 bytes = 37,376.
     CHECK(store->frame_count == FX_SLOTS && store->width == FW && store->height == FH &&
           store->tile_count == FX_TILES && store->total_bytes == 36864 + FX_SLOTS * FW * FH,
           "header: %u frames of %ux%u, %u tiles, %llu bytes (expected 16 of 8x4, 4 tiles, "
@@ -565,7 +537,7 @@ static uint64_t store_sum(const void *p, size_t len)
     return store_fnv1a(STORE_FNV_START, p, len);
 }
 
-/* A copy of the store under another name, broken by how. */
+// A copy of the store under another name, broken by how.
 static int make_broken_copy(const char *name, int how)
 {
     shm_unlink(name);
@@ -629,7 +601,7 @@ static void test_basics(int fd, pid_t camd_pid, int64_t *t0)
           ts.priority, ts.real_priority, ts.policy == SCHED_FIFO ? "FIFO" : "other");
 }
 
-/* A sweep through tile 0's stack and beyond both ends, one capture per frame period. */
+// A sweep through tile 0's stack and beyond both ends, one capture per frame period.
 static void test_sweep(int fd, int64_t t0)
 {
     printf("== sweep: -84 -> -78 um at 10 um/s through tile 0's stack (-83 .. -79), one "
@@ -699,7 +671,7 @@ static void test_missed(int fd_a, int64_t t0)
           "after a pause of 6 periods: frame %lld then %lld, missed %lld (expected +6, 5 missed)",
           (long long)a1.o.frame_no, (long long)a2.o.frame_no, (long long)a2.o.missed);
 
-    /* Two requests in one period: the same frame, 0 missed. */
+    // Two requests in one period: the same frame, 0 missed.
     struct cap a3 = capture_mid(fd_a, CS_CLIENT_FOCUSD, t0, k + 7);
     struct cap a4 = capture(fd_a, CS_CLIENT_FOCUSD);
     judge(&a3, t0, 0, 0, 0, &v);
@@ -709,7 +681,7 @@ static void test_missed(int fd_a, int64_t t0)
           "same frame, 0)", (long long)a3.o.frame_no, (long long)a4.o.frame_no,
           (long long)a4.o.missed);
 
-    /* A second connection (as inspectd) asks in between; A's count is its own. */
+    // A second connection (as inspectd) asks in between; A's count is its own.
     int fd_b = open(CS_PATH_CAM, O_RDWR);
     CHECK(fd_b != -1, "a second connection to %s opened", CS_PATH_CAM);
     struct cap b[4];
@@ -743,8 +715,8 @@ static void test_tiles(int fd, int64_t t0)
     printf("== other tiles: a tile not in the store, USAF/11\n");
     struct verdict v;
     memset(&v, 0, sizeof v);
-    /* To tile 1 (stack -60 .. -59) with the stage still at -78: below its stack, so its lowest
-     * plane (slot 9), out of stack. */
+    // To tile 1 (stack -60 .. -59) with the stage still at -78: below its stack, so its lowest
+    // plane (slot 9), out of stack.
     int rc = stage_xy(1);
     CHECK(rc == EOK, "MOVE_XY to tile 1: %s", ename(rc));
     int64_t k = next_k(t0) + 1;
@@ -759,14 +731,14 @@ static void test_tiles(int fd, int64_t t0)
     CHECK(rc == EOK && c2.rc == EOK && c2.o.slot == 10, "tile 1 at z -59.5: slot %d (expected "
           "10: plane 1, -59.5)", c2.o.slot);
 
-    /* Tile 2 is not in the store. */
+    // Tile 2 is not in the store.
     rc = stage_xy(2);
     struct cap c3 = capture_mid(fd, CS_CLIENT_FOCUSD, t0, next_k(t0) + 1);
     CHECK(rc == EOK && c3.rc == ENODATA, "tile 2 (not in stacks.conf): CAPTURE_LATEST %s "
           "(expected ENODATA)", ename(c3.rc));
 
-    /* USAF/11 (planes 56, 58.5, 61, 63.5): at -59.5, below, so slot 12; then at 61.2, plane 2,
-     * slot 14 (61.2 is 0.2 from 61.0 and 2.3 from 63.5). */
+    // USAF/11 (planes 56, 58.5, 61, 63.5): at -59.5, below, so slot 12; then at 61.2, plane 2,
+    // slot 14 (61.2 is 0.2 from 61.0 and 2.3 from 63.5).
     rc = stage_xy(3);
     struct cap c4 = capture_mid(fd, CS_CLIENT_FOCUSD, t0, next_k(t0) + 1);
     judge(&c4, t0, 0, 0, 0, &v);
@@ -781,7 +753,7 @@ static void test_tiles(int fd, int64_t t0)
     report(&v, "tile captures", 1);
 }
 
-/* camd's own log, written when it was stopped: every frame it handed out, in order. */
+// camd's own log, written when it was stopped: every frame it handed out, in order.
 static void test_log(const char *path, int64_t t0)
 {
     printf("== camd's log: %s\n", path);
@@ -855,13 +827,13 @@ static void test_jitter(int fd, int64_t t0, uint64_t seed)
     }
     double mean_ms = n ? (double)sum / n / 1e6 : 0;
     CHECK(n == 60 && in_range == n, "%d of %d timestamps within t_k + 10 ms +- 2 ms", in_range, n);
-    /* 60 even draws over +-2 ms: the spread is almost surely above 2 ms, and the mean's standard
-     * error is 2 / sqrt(3 x 60) = 0.15 ms, so 0.75 ms is 5 of those. */
+    // 60 even draws over +-2 ms: the spread is almost surely above 2 ms, and the mean's standard
+    // error is 2 / sqrt(3 x 60) = 0.15 ms, so 0.75 ms is 5 of those.
     CHECK(hi - lo > 2 * MS && fabs(mean_ms) < 0.75, "jitter seen: from %.3f to %.3f ms, mean "
           "%.3f ms", (double)lo / 1e6, (double)hi / 1e6, mean_ms);
     report(&v, "jitter captures", 0);
 
-    /* Two connections asking in the same period get the same frame and the same timestamp. */
+    // Two connections asking in the same period get the same frame and the same timestamp.
     int fd2 = open(CS_PATH_CAM, O_RDWR);
     k = next_k(t0);
     struct cap a = capture_mid(fd, CS_CLIENT_FOCUSD, t0, k);
@@ -874,11 +846,11 @@ static void test_jitter(int fd, int64_t t0, uint64_t seed)
     close(fd2);
 }
 
-/* ---- priority inheritance: camd, and staged behind it, run at the caller's priority ------ */
+// ---- priority inheritance: camd, and staged behind it, run at the caller's priority ------
 
 struct hog { unsigned cpu; int64_t until; int64_t started; int pinned; };
 
-/* Busy on one CPU until h->until, doing nothing useful, at the priority it was started with. */
+// Busy on one CPU until h->until, doing nothing useful, at the priority it was started with.
 static void *hog_fn(void *arg)
 {
     struct hog *h = arg;
@@ -899,7 +871,7 @@ static void *prio_client_fn(void *arg)
     return NULL;
 }
 
-/* Wakes at p->at and notes when it actually got to run. */
+// Wakes at p->at and notes when it actually got to run.
 struct observer { int64_t at, ran; };
 
 static void *observer_fn(void *arg)
@@ -925,18 +897,11 @@ static int start_fifo_thread(pthread_t *t, int prio, void *(*fn)(void *), void *
     return rc;
 }
 
-/*
- * Every CPU is kept busy for 400 ms by a thread at priority 30, above camd's and staged's own
- * 10, so nothing below 30 can run then. 100 ms in, a client at priority 50 sends
- * CAPTURE_LATEST, and an observer thread at 20 asks to run. If camd runs at its caller's
- * priority, and staged at camd's while answering its POS_AT, the client is served at once:
- * both are lifted to 50, above the busy threads. The observer shows the load was real: it can
- * only run once the busy threads stop, about 300 ms late.
- * The client and the observer are created first: once the busy threads run, this thread
- * (priority 10) cannot run until they stop.
- */
+// All CPUs busy 400 ms at 30; at 100 ms a client at 50 sends CAPTURE_LATEST and an observer at 20
+// waits. With inheritance camd and staged rise to 50 and serve at once; the observer runs late.
 static void test_inheritance(int fd)
 {
+    // The system page holds the kernel's CPU count; at most 8 busy threads are started.
     unsigned ncpu = _syspage_ptr->num_cpu;
     if (ncpu > 8) ncpu = 8;
     printf("== priority inheritance: every CPU (%u) busy at priority 30 for 400 ms; at 100 ms a "
@@ -946,6 +911,7 @@ static void test_inheritance(int fd)
     pthread_t ht[8], ct, ot;
     struct prio_call call = { fd, start + 100 * MS, { 0 } };
     struct observer obs = { start + 100 * MS, 0 };
+    // Client and observer first: once the busy threads run, this thread (at 10) cannot run.
     int crc = start_fifo_thread(&ct, 50, prio_client_fn, &call);
     int orc = start_fifo_thread(&ot, 20, observer_fn, &obs);
     unsigned started = 0;
@@ -969,7 +935,7 @@ static void test_inheritance(int fd)
           "lifted to 50)", ename(call.c.rc), (double)wait / 1e6);
 }
 
-/* Fill camd's log array and one more: the extra row is counted, not kept, and reported. */
+// Fill camd's log array and one more: the extra row is counted, not kept, and reported.
 static int64_t fill_log(int fd, long capacity)
 {
     long ok = 0;
@@ -978,20 +944,21 @@ static int64_t fill_log(int fd, long capacity)
     return ok;
 }
 
-/* Count the data rows (lines not starting with '#', after the column line) of a CSV. */
+// Count the data rows (lines not starting with '#', after the column line) of a CSV.
 static long count_rows(const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) return -1;
     char line[512];
-    long rows = -1;   /* the column line is not a row */
+    // the column line is not a row
+    long rows = -1;
     while (fgets(line, sizeof line, f))
         if (line[0] != '#') rows++;
     fclose(f);
     return rows;
 }
 
-/* ---- main -------------------------------------------------------------------------------- */
+// ---- main --------------------------------------------------------------------------------
 
 int main(void)
 {
@@ -1011,7 +978,7 @@ int main(void)
     shm_unlink(STORE);
     shm_unlink(NOTREADY);
     shm_unlink(BADMAGIC);
-    /* The stand-in for superd's ping counter: 8 bytes holding 7. */
+    // The stand-in for superd's ping counter: 8 bytes holding 7.
     shm_unlink(PING_SHM);
     int sfd = shm_open(PING_SHM, O_RDWR | O_CREAT, 0600);
     uint64_t *pings = MAP_FAILED;
@@ -1035,7 +1002,7 @@ int main(void)
                "run.base_seed = 1000\nrun.repeat = 1\n"
                "camd.fps = 30\ncamd.ts_offset_ms = 10\ncamd.ts_jitter_ms = 2\n");
 
-    /* ---- refusals before anything runs ---- */
+    // ---- refusals before anything runs ----
     printf("== refusals\n");
     char msg[512];
     write_file(WORK "/bad-camd.conf", "run.base_seed = 1\nrun.repeat = 0\ncamd.fsp = 30\n");
@@ -1069,7 +1036,7 @@ int main(void)
         CHECK(shm_open(STORE, O_RDONLY, 0) == -1, "no store was left behind");
     }
 
-    /* ---- staged, then superd (which builds the store and starts camd) ---- */
+    // ---- staged, then superd (which builds the store and starts camd) ----
     char *sa[] = { "./bin/staged", "-c", WORK "/main.conf", "-f", WORK "/frames", NULL };
     pid_t staged = start_prog(sa, "staged");
     if (wait_path(CS_PATH_FOCUS_SIM, staged) != 0) {
@@ -1107,7 +1074,7 @@ int main(void)
     }
     uint64_t sum0 = store_sum(store, store_len);
 
-    /* camd refuses a store that is not ready, or not a store. */
+    // camd refuses a store that is not ready, or not a store.
     if (make_broken_copy(NOTREADY, 0) == 0 && make_broken_copy(BADMAGIC, 1) == 0) {
         char *a[] = { "./bin/camd", "-c", WORK "/main.conf", "-s", NOTREADY, NULL };
         int code = run_refused(a, "notready", msg, sizeof msg);
@@ -1133,7 +1100,7 @@ int main(void)
     test_tiles(fd_a, t0_1);
     recording = 0;
 
-    /* ---- stop the first camd: it writes its log ---- */
+    // ---- stop the first camd: it writes its log ----
     printf("== stopping camd 1 (SIGTERM): it writes its log as its last act\n");
     kill(camd1, SIGTERM);
     CHECK(wait_gone(camd1) == 0, "camd 1 stopped");
@@ -1149,7 +1116,7 @@ int main(void)
     snprintf(logpath, sizeof logpath, WORK "/log/camd-frame-%lld.csv", (long long)t0_1);
     test_log(logpath, t0_1);
 
-    /* ---- camd 2: with jitter, started by hand; then killed ---- */
+    // ---- camd 2: with jitter, started by hand; then killed ----
     printf("== camd 2, started by hand on the same store, with jitter; then killed\n");
     char *c2a[] = { "./bin/camd", "-c", WORK "/jitter.conf", "-s", STORE, "-o", WORK "/log2",
                     "-r", RUNINFO, "-p", PING_SHM, NULL };
@@ -1175,7 +1142,7 @@ int main(void)
               "(%s/log2 is empty)", WORK);
     }
 
-    /* ---- the store after the kill, and camd 3 on it ---- */
+    // ---- the store after the kill, and camd 3 on it ----
     printf("== after the kill: the store is intact, and a new camd uses it\n");
     char err[STORE_ERR_LEN] = "";
     int rc = store_check(store, store_len, err, sizeof err);
@@ -1236,8 +1203,8 @@ int main(void)
         char *row = n > 0 ? strstr(file_buf, "t_ns,process,event,scan_pos,detail,value\n") : NULL;
         long long t_drop = 0, val = 0;
         int ok = row && sscanf(row + 41, "%lld,camd,log_rows_dropped,,,%lld", &t_drop, &val) == 2;
-        /* camd 3 handed out 1 frame, then 1 under load, then capacity + 1: so 3 rows more than
-         * the array holds. Its own stop line gives the count it handed out. */
+        // camd 3 handed out 1 frame, then 1 under load, then capacity + 1: so 3 rows more than
+        // the array holds. Its own stop line gives the count it handed out.
         long handed = -1;
         read_file(WORK "/camd3.out", file_buf, sizeof file_buf);
         char *hp = strstr(file_buf, "camd: stopped; ");
@@ -1247,7 +1214,7 @@ int main(void)
               "%ld: %ld handed out, %ld kept)", val, handed - capacity, handed, capacity);
     }
 
-    /* ---- superd stops; a second superd reuses the store; a changed list rebuilds it ---- */
+    // ---- superd stops; a second superd reuses the store; a changed list rebuilds it ----
     printf("== superd: stop, reuse, rebuild\n");
     kill(superd, SIGTERM);
     int code = wait_exit(superd, NULL);

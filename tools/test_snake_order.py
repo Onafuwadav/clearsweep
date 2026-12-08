@@ -1,18 +1,14 @@
-"""scand's snake order (lib/scan, task 13) must equal tools/neighbour_check.py's.
-
-Both are checked against the same made-up index, tests/fixtures/tiles/index.txt, with the same
-expected list: tests/test_scan.c checks lib/scan's scan_snake_order(); this test checks
-neighbour_check.snake_order() (rows share one y). Tile numbers come from tools/analyse.py's
-numbering, which tools/test_tile_numbering.py ties to lib/tiles'.
-"""
+# neighbour_check.py's snake order must equal scand's (lib/scan) on the made-up fixture index.
 import os
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import analyse  # noqa: E402
-import neighbour_check  # noqa: E402
+# noqa: E402
+import analyse
+# noqa: E402
+import neighbour_check
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURE_DIR = REPO / "tests" / "fixtures" / "tiles"

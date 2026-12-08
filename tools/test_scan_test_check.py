@@ -1,16 +1,4 @@
-"""Tests for tools/scan_test_check.py on made-up TEST DATA (run by make test).
-
-Each test writes a small scan-test folder (four scans of 4 tiles, fault at position 2, and the
-four drift scans of 4 tiles: a measurement pair and a stress pair) into a temporary folder, then breaks one thing and checks that the
-checker fails on it.
-
-The drift scans use a made-up frames index of 4 blood tiles (numbered by y, then x, as
-lib/tiles and tools/analyse.py number them), 9 planes 0.5 um apart each:
-    tile 0 (0_0): 50.0 .. 54.0, middle 52.0     tile 1 (1_0): 60.0 .. 64.0, middle 62.0
-    tile 2 (0_1): 70.0 .. 74.0, middle 72.0     tile 3 (1_1): 80.0 .. 84.0, middle 82.0
-So each stack's half-range is 2.0 um (the offset cap) and the out-of-stack bounds are half a
-plane (0.25 um) beyond: 49.75 .. 54.25 for tile 0, and so on.
-"""
+# Tests for scan_test_check.py: a made-up scan-test folder, then one thing broken per test.
 import io
 import os
 import sys
@@ -20,7 +8,8 @@ import unittest
 from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import scan_test_check  # noqa: E402
+# noqa: E402
+import scan_test_check
 
 TILE_COLS = ("scan_pos,tile,attempt,reason,sweep_id,t_start_ns,t_end_ns,status,peak_z_um,"
              "tile_result,pings")
@@ -28,6 +17,8 @@ DRIFT_TILE_COLS = TILE_COLS + ",centre_offset_um"
 MID = {0: 52.0, 1: 62.0, 2: 72.0, 3: 82.0}
 
 
+# 4 blood tiles numbered by y then x, 9 planes 0.5 µm apart around MID: half-range 2.0 µm (the cap),
+# out-of-stack bounds 0.25 µm beyond the ends (49.75 .. 54.25 for tile 0).
 def write_index(folder):
     os.makedirs(folder, exist_ok=True)
     lines = ["# made-up index for tools/test_scan_test_check.py (TEST DATA)"]
@@ -40,11 +31,10 @@ def write_index(folder):
         f.write("\n".join(lines) + "\n")
 
 
+# One drift scan of 4 tiles (positions 1..4 = tiles 0..3): per position the offset scand wrote,
+# the peak (empty unless ok), the final approach's drift (true end - target), scored frames' true z.
 def drift_scan(top, name, tracking, offsets, peaks, drifts, true_z, statuses=None,
                resets=(), seed=10, drift="0.01"):
-    """One drift scan of 4 tiles (positions 1 to 4 = tiles 0 to 3). Per position: the offset
-    scand wrote, the peak (empty unless ok), the drift at the final approach (the final
-    approach move: true end - target), and the true z of each scored frame."""
     statuses = statuses or ["ok"] * 4
     log = os.path.join(top, name, "log")
     os.makedirs(log)
@@ -81,22 +71,15 @@ def drift_scan(top, name, tracking, offsets, peaks, drifts, true_z, statuses=Non
             f.write(stamped(config, cols, rows))
 
 
-# A good pair. The stage drifts down: -0.4, -0.8, -1.2, -1.6 um at the four final approaches.
-# Tracking on: each peak (commanded z) is the middle minus the drift: 52.4, 62.8, 73.2, 83.6,
-#   so e = peak - middle = 0.4, 0.8, 1.2, 1.6. Tile 0 is the first OK tile: the baseline 0.4.
-#   Offsets by the rule: 0 (start), 0 (the baseline tile's own e minus itself), 0.8 - 0.4 = 0.4,
-#   1.2 - 0.4 = 0.8. The tests set LAST_N to 2: over positions 3 and 4, mean drift -1.4 minus
-#   the first OK tile's -0.4 = -1.0; mean offset 0.6; left -0.4, under half the drift (0.5).
-#   One frame out of stack (tile 0, true z 49.7, below the bound 49.75): 1 frame, 1 sweep.
-# Tracking off: offsets 0; frames below the bound on tiles 1, 2 and 3 (59.7, 69.5, 79.0).
+# Good pair, drift -0.4 .. -1.6 µm: tracking on peaks 52.4 .. 83.6, offsets 0 0 0.4 0.8; over
+# the last 2 tiles drift -1.0 since the baseline, mean offset 0.6; 1 frame out of stack (49.7).
 GOOD_ON = dict(tracking="on", offsets=[0, 0, 0.4, 0.8], peaks=[52.4, 62.8, 73.2, 83.6],
                drifts=[-0.4, -0.8, -1.2, -1.6],
                true_z=[[49.7, 52.0], [60.0, 62.0], [72.0], [82.0, 80.5]])
 GOOD_OFF = dict(tracking="off", offsets=[0, 0, 0, 0], peaks=[52.4, 62.8, 73.2, 83.6],
                 drifts=[-0.4, -0.8, -1.2, -1.6],
                 true_z=[[52.0], [59.7, 62.0], [69.5, 72.0], [79.0, 82.0]])
-# The measurement pair: the same scans without staged.drift_um_s in the config (staged's
-# default) and with seed 2042.
+# The measurement pair: no staged.drift_um_s in the config (staged's default), seed 2042.
 MEAS = dict(drift=None, seed=2042)
 
 
@@ -224,8 +207,8 @@ class ScanTestCheck(unittest.TestCase):
             self.assertIn("FAIL  config: staged.drift_um_s 0.001", out)
 
     def test_meas_more_with_tracking_is_reported_not_failed(self):
-        # At the measurement drift, tracking on with more out-of-stack sweeps than off is
-        # reported (decisions.md: the default then becomes off), not a failed check.
+        # At the measurement drift, tracking on with more out-of-stack sweeps than off is reported,
+        # not a failed check.
         with tempfile.TemporaryDirectory() as top:
             self.build(top, meas_on={"true_z": [[49.7], [59.7], [69.7], [82.0]]})
             rc, out = self.run_check(top)
@@ -261,9 +244,8 @@ class ScanTestCheck(unittest.TestCase):
             self.assertIn("tracking off; rows that differ, by scan position: [3, 4]", out)
 
     def test_not_ok_reset_sets_a_new_baseline(self):
-        # Tile 0 ok, e 0.4: the baseline; position 2's offset 0. Tile 1 is low_signal: a reset,
-        # position 3's offset 0. Tile 2 ok at 73.0, e 1.0: the new baseline, so position 4's
-        # offset is 0 (with the old baseline 0.4 kept it would be 0.6).
+        # Tile 0 ok e 0.4 (baseline); tile 1 low_signal resets; tile 2 ok at 73.0, e 1.0, is the new
+        # baseline, so position 4's offset is 0 (keeping 0.4 would give 0.6).
         on = dict(offsets=[0, 0, 0, 0], peaks=[52.4, 62.8, 73.0, 83.6],
                   statuses=["ok", "low_signal", "ok", "ok"])
         with tempfile.TemporaryDirectory() as top:
@@ -278,9 +260,8 @@ class ScanTestCheck(unittest.TestCase):
             self.assertIn("rows that differ, by scan position: [4]", out)
 
     def test_size_cap_resets_and_is_logged(self):
-        # e = 0 (peak 52.0), 0.5 (62.5), 2.5 (74.5): baseline 0; position 3's offset 0.5;
-        # position 4's would be 2.5, more than tile 3's half-range 2.0: reset to 0 there, and an
-        # offset_reset row is expected at position 4.
+        # e 0, 0.5, 2.5: position 3's offset 0.5; position 4's would be 2.5 > half-range 2.0, so it
+        # resets to 0 with an offset_reset row.
         on = dict(offsets=[0, 0, 0.5, 0], peaks=[52.0, 62.5, 74.5, 83.6])
         with tempfile.TemporaryDirectory() as top:
             self.build(top, drift_on=dict(on, resets=(4,)))
@@ -289,7 +270,8 @@ class ScanTestCheck(unittest.TestCase):
                           "(tracking on", out)
             self.assertIn("ok    offset_reset rows at positions [4]; the rule resets at [4]", out)
         with tempfile.TemporaryDirectory() as top:
-            self.build(top, drift_on=on)       # no offset_reset row logged
+            # no offset_reset row logged
+            self.build(top, drift_on=on)
             rc, out = self.run_check(top)
             self.assertEqual(rc, 1)
             self.assertIn("FAIL  offset_reset rows at positions []; the rule resets at [4]", out)

@@ -1,57 +1,5 @@
-/*
- * src/csctl/csctl.c: the ClearSweep command line (task 13): start a scan, show its status,
- * inject a fault into camd (docs/plan.md, "The processes" (tools), "Fault injection for the
- * demo").
- *
- *   csctl start -c <config> -f <frames folder> -P <progress file>
- *               [-o <log folder> -r <run-info.txt> -p <counters name>] [-x <scand program>]
- *               [-L <scand output file>]
- *       Starts scand in the background, detached from this terminal, with the same options,
- *       and returns once scand has said it has started (or prints scand's error and exits 1).
- *       The scan's tiles, method and stack are the config's scand.tiles, scand.method and
- *       scand.stack, so the stamp of every CSV records them; csctl prints them. If the
- *       progress file is for this scan and unfinished, scand resumes it. scand's output goes
- *       to -L, default <progress file>.out (appended). scand's program defaults to "scand"
- *       in csctl's own folder.
- *
- *   csctl status -P <progress file> [-p <counters name>]
- *       The scan in the progress file (which scan, the next scan position) and superd's
- *       counters: pings sent, camd restarts, the longest ping wait, camd's pid. -p defaults to
- *       CS_PINGS_NAME.
- *
- *   csctl fault crash [-t <scan position> -f <frames folder> [-S <stack>]] [-a <n>]
- *   csctl fault hang <N> before|holding [-t <scan position> -f <frames folder> [-S <stack>]]
- *               [-a <n>]
- *   csctl fault -c <config> -f <frames folder> [-a <n>]
- *       Arms a fault in the running camd with FAULT (include/clearsweep.h, "camd: fault
- *       injection"): crash = abort(); hang N before = stop receiving for N seconds; hang N
- *       holding = hold a request unanswered for N seconds. It fires during the sweep on the
- *       armed tile, on focusd's n-th capture there (-a, default 3), so it lands mid-sweep.
- *         -t  the scan position (from 1) to arm it for. csctl turns it into the tile number
- *             with the same snake order scand uses (lib/scan) over the frames' index.txt (-f),
- *             for the stack -S (default tile_example). Without -t: the next sweep, any tile.
- *         -c  read the fault from the config instead: csctl.fault (none, crash, hang_before
- *             or hang_holding), csctl.fault_scan_pos and csctl.hang_s, and scand.stack for the
- *             order; csctl.fault = none arms nothing.
- *       FAULT is sent with a 1 s TimerTimeout() deadline, as every message to camd (CLAUDE.md
- *       hard rule 5). A camd restarted after the fault has no armed fault, so one FAULT gives
- *       at most one fault.
- *
- * Config keys (src/csctl/README.md): csctl.fault (default none), csctl.fault_scan_pos (10),
- * csctl.hang_s (5).
- *
- * Exit code: 0 on success, 1 on any error, 2 on a usage error.
- *
- * QNX and POSIX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html):
- *   fork(), setsid(), execv()  start scand as a new process in its own session, so it is not
- *       tied to this terminal and lives on after csctl exits.
- *   waitpid(pid, WNOHANG)  see whether scand has already exited (a start-up error).
- *   open("/dev/cam0"), devctl(fd, CS_DCMD_FAULT, ...)  send FAULT to camd.
- *   TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL)
- *       t/timertimeout.html: a deadline on that devctl(): ETIMEDOUT if camd has not answered
- *       within 1 s (for example because it is hung). Its return value is checked.
- *   shm_open(O_RDONLY), mmap(PROT_READ)  superd's counters, read-only.
- */
+// csctl: start a scan (scand), show its progress and superd's counters, arm a fault in camd.
+
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -71,12 +19,15 @@
 #include "../../lib/scan/scan.h"
 #include "../../lib/tiles/tiles.h"
 
-#define FAULT_DEADLINE_NS (1000 * INT64_C(1000000))   /* 1 s for camd to answer FAULT */
-#define AFTER_DEFAULT     3        /* fire on focusd's 3rd capture on the tile: mid-sweep */
+// ASSUMPTION: camd answers FAULT within 1000 ms, even under load.
+#define FAULT_DEADLINE_NS (1000 * INT64_C(1000000))
+// Third capture on the armed tile, so the fault lands mid-sweep, not at its first frame.
+#define AFTER_DEFAULT     3
 
 static struct config cfg;
 static struct tiles tiles;
-static const char *self_path;   /* argv[0]: csctl's own path */
+// argv[0]: scand is looked up next to it.
+static const char *self_path;
 
 static int usage(void)
 {
@@ -112,8 +63,8 @@ static long read_text(const char *path, char *buf, size_t size)
     return (long)n;
 }
 
-/* ---- start ----------------------------------------------------------------------------------- */
-
+// args after "start" -> scand running detached in its own session; 0 once it reports it started.
+// 1 if scand exits first or says nothing within 10 s; 2 on bad options.
 static int cmd_start(int argc, char **argv)
 {
     const char *conf = NULL, *frames = NULL, *progress = NULL, *outdir = NULL, *runinfo = NULL,
@@ -136,7 +87,7 @@ static int cmd_start(int argc, char **argv)
     if (!conf || !frames || !progress || optind != argc)
         return usage();
 
-    /* What the scan is: scand's own keys, read here only to print them. */
+    // Read only to print them, so the operator sees which scan starts.
     char method[32], stack[TILES_STACK_LEN];
     int64_t ntiles;
     if (config_load(&cfg, conf) != CONFIG_OK ||
@@ -147,7 +98,7 @@ static int cmd_start(int argc, char **argv)
 
     static char scand_default[1024], out_default[1100];
     if (!scand) {
-        /* "scand" in the same folder as csctl. */
+        // Default: the scand that was installed alongside this csctl.
         const char *slash = strrchr(self_path, '/');
         int dirlen = slash ? (int)(slash - self_path) : 1;
         snprintf(scand_default, sizeof scand_default, "%.*s/scand", dirlen,
@@ -177,7 +128,7 @@ static int cmd_start(int argc, char **argv)
     if (pid == -1)
         return fail("fork: %s%s", strerror(errno), "");
     if (pid == 0) {
-        /* The child: its own session (no terminal), output appended to the output file. */
+        // New session: scand must outlive this terminal and csctl; output goes to the -L file.
         setsid();
         int fd = open(outfile, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd == -1)
@@ -194,7 +145,8 @@ static int cmd_start(int argc, char **argv)
     printf("csctl: started scand (pid %d): %s, %lld %s tiles, method %s; output in %s\n",
            (int)pid, cfg.name, (long long)ntiles, stack, method, outfile);
     fflush(stdout);
-    /* Wait up to 10 s for scand to say it has started, or to exit (an error). */
+    // Poll for up to 10 s (1000 x 10 ms) for scand's start line or its early exit.
+    // waitpid(WNOHANG) sees an exit without blocking, so a start-up error is reported at once.
     static char buf[1 << 16];
     for (int i = 0; i < 1000; i++) {
         int status;
@@ -218,8 +170,8 @@ static int cmd_start(int argc, char **argv)
     return 1;
 }
 
-/* ---- status ---------------------------------------------------------------------------------- */
-
+// args after "status" -> prints the scan's progress and superd's counters; 0.
+// 1 if the progress file cannot be parsed or the counters cannot be mapped.
 static int cmd_status(int argc, char **argv)
 {
     const char *progress = NULL, *pings = CS_PINGS_NAME;
@@ -251,6 +203,7 @@ static int cmd_status(int argc, char **argv)
             printf("scan: %d of %d positions finished; next is position %d\n", p.next_pos - 1,
                    p.tiles, p.next_pos);
     }
+    // superd's counters live in shared memory; read-only, so csctl cannot disturb them.
     int fd = shm_open(pings, O_RDONLY, 0);
     struct stat st;
     if (fd == -1 || fstat(fd, &st) != 0 ||
@@ -273,8 +226,7 @@ static int cmd_status(int argc, char **argv)
     return rc;
 }
 
-/* ---- fault ----------------------------------------------------------------------------------- */
-
+// config value of csctl.fault -> CS_FAULT_* kind; 0 for "none" or an unknown name.
 static int kind_from_name(const char *s)
 {
     if (strcmp(s, "crash") == 0) return CS_FAULT_CRASH;
@@ -282,7 +234,8 @@ static int kind_from_name(const char *s)
     if (strcmp(s, "hang_holding") == 0) return CS_FAULT_HANG_HOLDING;
     return 0;
 }
-
+// args after "fault" -> FAULT armed in camd for one tile (or any); 0 once camd accepts it.
+// 1 on a bad config, frames index or scan position, or if camd refuses or misses its deadline.
 static int cmd_fault(int argc, char **argv)
 {
     const char *conf = NULL, *frames = NULL, *stack = TILES_STACK_BLOOD;
@@ -290,7 +243,7 @@ static int cmd_fault(int argc, char **argv)
     int64_t pos = 0, after = AFTER_DEFAULT;
     int opt;
     optind = 1;
-    /* Words first (crash | hang N before|holding), options after them, or only options. */
+    // Accepted: "crash", "hang N before|holding", then options; or options only (-c).
     int kind = 0, w = 1;
     double hang_s = 0;
     if (w < argc && argv[w][0] != '-') {
@@ -328,9 +281,7 @@ static int cmd_fault(int argc, char **argv)
         return usage();
 
     if (conf) {
-        /* The fault of a measurement-5 config (docs/results-format.md, "Keys that set a
-         * condition"). Defaults: none; scan position 10 (plan: tile 10 of 20); 5 s (plan's
-         * "csctl fault hang 5"). */
+        // ASSUMPTION: defaults csctl.fault = none, csctl.fault_scan_pos = 10, csctl.hang_s = 5 s.
         char name[32];
         int rc = config_load(&cfg, conf);
         if (rc == CONFIG_OK) rc = config_get_str(&cfg, "csctl.fault", "none", name, sizeof name);
@@ -383,14 +334,17 @@ static int cmd_fault(int argc, char **argv)
     f.tile = tile;
     f.hang_ns = kind == CS_FAULT_CRASH ? 0 : llround(hang_s * 1e9);
     f.after_captures = (int32_t)after;
+    // camd's resource manager: FAULT goes as a devctl() on this connection.
     int fd = open(CS_PATH_CAM, O_RDWR);
     if (fd == -1)
         return fail("%s: %s (is camd running?)", CS_PATH_CAM, strerror(errno));
     uint64_t ns = (uint64_t)FAULT_DEADLINE_NS;
     int rc;
+    // TimerTimeout() bounds the next kernel call, the devctl(), so a hung camd cannot block csctl.
     if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL)
         == -1)
-        rc = errno;   /* no deadline: do not send */
+        // TimerTimeout() failed, so the devctl() would have no deadline: do not send it.
+        rc = errno;
     else
         rc = devctl(fd, CS_DCMD_FAULT, &f, sizeof f, NULL);
     close(fd);
@@ -414,7 +368,7 @@ int main(int argc, char **argv)
     self_path = argv[0];
     if (argc < 2)
         return usage();
-    /* Each command parses the arguments after its own name. */
+    // Each command parses only the arguments after its own name.
     if (strcmp(argv[1], "start") == 0)
         return cmd_start(argc - 1, argv + 1);
     if (strcmp(argv[1], "status") == 0)

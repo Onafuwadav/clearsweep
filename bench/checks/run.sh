@@ -1,26 +1,11 @@
 #!/usr/bin/env bash
-# bench/checks/run.sh <output folder>: run every QNX behaviour check (bench/checks/check_*.c) in
-# the guest and write their output, stamped, to <output folder>/checks.txt.
-# make bench-checks uses results/bench; make bench-rerun uses build/bench.
-#
-# The same preconditions as bench/run.sh: build/qnx/ and build/qnx/run-info.txt made from HEAD,
-# no changes outside results/. The stamp at the top of checks.txt is "# name: value" lines: the
-# commit and the machine facts copied from run-info.txt. It is a text file, not a CSV, so
-# tools/check_results.py does not read it.
-#
-# Each check prints a RESULT line: "as the plan expects", "DIFFERS from the plan: ..." or
-# "observed (...)" (see bench/checks/checks.h). A check that exits non-zero could not make its
-# observation; then nothing is written to the output folder, the failures are counted and the
-# script exits 1. A check whose observation differs from the plan still counts as run: the
-# difference is the result, and it is counted in the last line of checks.txt.
-#
-# Holds the guest lock for the whole run.
+# run.sh <folder>: every QNX behaviour check in the guest -> stamped checks.txt, all or none.
 set -euo pipefail
 . "$(dirname "$0")/../../qnx/common.sh"
 
 [ $# -eq 1 ] && [ -n "$1" ] || die "usage: bench/checks/run.sh <output folder>"
 out=$1
-# In the order of the plan's "QNX behaviour to confirm with the priority micro-benchmark".
+# The checks, run in this order.
 CHECKS=(check_fixed_priority check_runmask check_priority_range check_unblock
         check_open_timeout check_server_death check_shm_survives)
 
@@ -28,6 +13,8 @@ qbuild=$REPO_DIR/build/qnx
 for c in "${CHECKS[@]}"; do
     [ -x "$qbuild/bench/checks/$c" ] || die "not built: build/qnx/bench/checks/$c (run: make qnx)"
 done
+# The stamp's commit must be the code that ran: build and run-info from HEAD, no changes
+# outside results/ (left out so one target's results do not block the next).
 head=$(git -C "$REPO_DIR" rev-parse HEAD)
 [ -z "$(git -C "$REPO_DIR" status --porcelain -- . ':!results')" ] ||
     die "the worktree has changes outside results/; commit them, then: make qnx && make run-info"

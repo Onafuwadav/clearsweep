@@ -1,34 +1,5 @@
-/*
- * bench/bench.h: small helpers shared by the priority micro-benchmark (server, client, hog) and
- * the QNX checks in bench/checks/. Header only: every function is "static inline", so a program
- * that does not use one gets no copy of it and no "unused function" warning.
- *
- * QNX calls used here, each checked in the SDP's C Library Reference
- * (com.qnx.doc.neutrino.lib_ref/topic/...):
- *   clock_gettime(CLOCK_MONOTONIC)   c/clock_gettime.html: read a clock. CLOCK_MONOTONIC counts
- *                         up at a steady rate from boot and is never set back, so the difference
- *                         of two readings is a true elapsed time (CLAUDE.md: every time comes
- *                         from this clock).
- *   clock_nanosleep()     c/clock_nanosleep.html: sleep until a time on a given clock. With
- *                         TIMER_ABSTIME the time is a moment ("wake at t"), not a length, so a
- *                         periodic loop does not drift.
- *   ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask)
- *                         t/threadctl.html: set which CPU cores the calling thread may run on
- *                         (its "runmask"; bit 0 = core 0). On return, mask holds the previous
- *                         runmask. A mask of 0 changes nothing and just reads the current one.
- *   sched_setscheduler(0, SCHED_FIFO, &param)
- *                         s/sched_setscheduler.html: set the calling thread's scheduling policy
- *                         and priority. On QNX scheduling belongs to threads; with pid 0 it is the
- *                         calling thread. SCHED_FIFO: the highest-priority ready thread runs
- *                         until it blocks; threads of equal priority do not take turns.
- *                         Returns the previous policy, or -1 with errno set.
- *   sched_getparam(0, &param)
- *                         s/sched_getparam.html and s/sched_param.html: read the calling
- *                         thread's priority. sched_priority is the priority it was given;
- *                         sched_curpriority is the one it runs at right now, which is higher
- *                         while it serves a message from a higher-priority client if priority
- *                         inheritance is on.
- */
+// Helpers shared by the priority benchmark and bench/checks: pinning, SCHED_FIFO, clock, sleep.
+
 #ifndef CLEARSWEEP_BENCH_H
 #define CLEARSWEEP_BENCH_H
 
@@ -42,25 +13,33 @@
 
 #include "../lib/config/config.h"
 
-/* The benchmark's fixed numbers (task 09). */
-#define BENCH_PRIO_SERVER 10        /* the server's own priority, like camd */
-#define BENCH_PRIO_HOG    20        /* the busy middle load, like inspectd */
-#define BENCH_PRIO_CLIENT 50        /* the client, like focusd */
-#define BENCH_PERIOD_NS   33333333  /* T = 1/30 s: the client sends one request per T */
-#define BENCH_CPU_MASK    0x1u      /* all three programs run on core 0 only */
+// The server's own priority, like camd.
+#define BENCH_PRIO_SERVER 10
+// the busy middle load, like inspectd
+#define BENCH_PRIO_HOG    20
+// the client, like focusd
+#define BENCH_PRIO_CLIENT 50
+// ASSUMPTION: T = 33333333 ns (30 fps); the client sends one request per T.
+#define BENCH_PERIOD_NS   33333333
+// all three programs run on core 0 only
+#define BENCH_CPU_MASK    0x1u
 
-/* The one message the client sends, and the server's reply. */
+// The one message the client sends, and the server's reply.
 #define BENCH_MSG_REQUEST 1u
 struct bench_msg {
-    uint32_t type;          /* BENCH_MSG_REQUEST */
-    uint32_t seq;           /* request number, from 1 */
+    // BENCH_MSG_REQUEST
+    uint32_t type;
+    // request number, from 1
+    uint32_t seq;
 };
 struct bench_reply {
-    uint32_t seq;           /* the request number it answers */
-    int32_t  cur_priority;  /* the priority the server thread ran at while doing the work */
+    // the request number it answers
+    uint32_t seq;
+    // the priority the server thread ran at while doing the work
+    int32_t  cur_priority;
 };
 
-/* Now, in nanoseconds, on CLOCK_MONOTONIC. */
+// -> now (ns) on CLOCK_MONOTONIC, which never steps back, so differences are true elapsed times.
 static inline int64_t bench_now_ns(void)
 {
     struct timespec ts;
@@ -68,26 +47,24 @@ static inline int64_t bench_now_ns(void)
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
-/* Sleep until the CLOCK_MONOTONIC time t_ns (returns at once if it has passed). */
+// CLOCK_MONOTONIC time t_ns -> returns at or after it (at once if past).
+// TIMER_ABSTIME sleeps until a moment, not for a length, so a periodic loop does not drift.
 static inline void bench_sleep_until(int64_t t_ns)
 {
     struct timespec ts = { .tv_sec = t_ns / 1000000000, .tv_nsec = t_ns % 1000000000 };
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
-        /* a signal woke us early: sleep again until the same moment */
+        // a signal woke us early: sleep again until the same moment
     }
 }
 
-/* Sleep for ns nanoseconds. */
+// ns -> returns after ns nanoseconds on CLOCK_MONOTONIC.
 static inline void bench_sleep_ns(int64_t ns)
 {
     bench_sleep_until(bench_now_ns() + ns);
 }
 
-/*
- * Pin the calling thread to the cores in mask (bit 0 = core 0). Returns 0, or -1 with errno set
- * (EINVAL if the mask names no core this machine has). *old_mask, if not NULL, gets the runmask
- * the thread had before.
- */
+// mask (bit 0 = core 0) -> the calling thread runs only on those cores; *old_mask gets the old set.
+// -1 with errno set (EINVAL if no such core). ThreadCtl() runmasks are per thread, not per process.
 static inline int bench_pin(unsigned mask, unsigned *old_mask)
 {
     unsigned m = mask;
@@ -98,16 +75,18 @@ static inline int bench_pin(unsigned mask, unsigned *old_mask)
     return 0;
 }
 
-/* The calling thread's runmask, read without changing it; 0 if the call failed. */
+// The calling thread's runmask, read without changing it; 0 if the call failed.
 static inline unsigned bench_runmask(void)
 {
-    unsigned m = 0;   /* 0 = "do not change", so the call only reads */
+    // 0 = "do not change", so ThreadCtl() only reads
+    unsigned m = 0;
     if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &m) == -1)
         return 0;
     return m;
 }
 
-/* Make the calling thread SCHED_FIFO at priority prio. Returns 0, or -1 with errno set. */
+// prio -> calling thread SCHED_FIFO at prio: it runs until it blocks; equal priorities never share.
+// -1 with errno set.
 static inline int bench_set_fifo(int prio)
 {
     struct sched_param p;
@@ -116,7 +95,8 @@ static inline int bench_set_fifo(int prio)
     return sched_setscheduler(0, SCHED_FIFO, &p) == -1 ? -1 : 0;
 }
 
-/* The priority the calling thread runs at right now (its "current" priority); -1 on error. */
+// -> the calling thread's current priority (raised while serving a higher client if inheritance).
+// -1 on error.
 static inline int bench_cur_priority(void)
 {
     struct sched_param p;
@@ -125,7 +105,7 @@ static inline int bench_cur_priority(void)
     return p.sched_curpriority;
 }
 
-/* An errno value's name, for CSVs and printouts (text without commas). */
+// errno value -> its name, for CSVs and printouts (no commas).
 static inline const char *bench_errname(int e)
 {
     switch (e) {
@@ -151,27 +131,27 @@ static inline const char *bench_errname(int e)
     }
 }
 
-/*
- * The benchmark's settings, from the config file (docs/results-format.md, "Keys that set a
- * condition", the bench.* rows). Every program reads all of them with bench_load(), so a typo in
- * any bench.* key stops every program, and the client's stamp records exactly what ran.
- */
+// The benchmark's settings. Every program reads all bench.* keys, so a typo in any key stops all
+// three and the client's stamp records exactly what ran.
 struct bench_settings {
-    int     inheritance;    /* bench.inheritance: 1 = on (default), 0 = off */
-    int64_t requests;       /* bench.requests: requests the client sends */
-    int64_t work_us;        /* bench.work_us: the server's work per request, in µs */
-    double  hog_busy_ms;    /* bench.hog_busy_ms: the hog's busy time per loop */
-    double  hog_sleep_ms;   /* bench.hog_sleep_ms: the hog's sleep per loop */
-    double  deadline_ms;    /* bench.deadline_ms: the client's TimerTimeout() deadline */
-    uint64_t seed;          /* run.base_seed + run.repeat (no randomness here; for the stamp) */
+    // bench.inheritance: 1 = on (default), 0 = off
+    int     inheritance;
+    // bench.requests: requests the client sends
+    int64_t requests;
+    // bench.work_us: the server's work per request, in µs
+    int64_t work_us;
+    // bench.hog_busy_ms: the hog's busy time per loop
+    double  hog_busy_ms;
+    // bench.hog_sleep_ms: the hog's sleep per loop
+    double  hog_sleep_ms;
+    // bench.deadline_ms: the client's TimerTimeout() deadline
+    double  deadline_ms;
+    // run.base_seed + run.repeat (no randomness here; for the stamp)
+    uint64_t seed;
 };
 
-/*
- * Load the config file at path into cfg and read every bench.* key into s. Defaults (used when a
- * key is absent) are below. Prints a one-line message to stderr naming the problem and returns
- * -1 if the file is missing, a value is bad or out of range, or there is an unknown bench.* or
- * run.* key; 0 otherwise.
- */
+// path -> cfg loaded and every bench.* key read into s (defaults below); 0 on success.
+// -1 with a one-line message for a missing file, a bad value or an unknown bench.* or run.* key.
 static inline int bench_load(struct config *cfg, const char *path, struct bench_settings *s)
 {
     int rc = config_load(cfg, path);
@@ -199,4 +179,5 @@ static inline int bench_load(struct config *cfg, const char *path, struct bench_
     return 0;
 }
 
-#endif /* CLEARSWEEP_BENCH_H */
+// CLEARSWEEP_BENCH_H
+#endif

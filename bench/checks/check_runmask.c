@@ -1,35 +1,17 @@
-/*
- * bench/checks/check_runmask.c: the runmask call in QNX 8.0.
- *
- * Plan: focusd, camd and inspectd are pinned to one core with a runmask, set with ThreadCtl()
- * ("focusd, camd and inspectd share one core"); "the runmask call in 8.0" is to be confirmed.
- *
- * Steps:
- *   1. read this thread's runmask without changing it;
- *   2. pin it to core 0 (mask 0x1), the call bench/bench.h uses, and read the mask back;
- *   3. 300 times: spin 0.5 ms, sleep 1 ms, then ask the process manager which CPU the thread
- *      last ran on; every answer should be CPU 0;
- *   4. the same with all cores allowed, for contrast (it may use any core);
- *   5. ask for a core the machine does not have; the ThreadCtl page says EINVAL.
- *
- * QNX calls: ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET) through bench.h (t/threadctl.html),
- * DCMD_PROC_TIDSTATUS through checks.h, and
- *   _syspage_ptr->num_cpu   com.qnx.doc.neutrino.lib_ref/topic/s/_syspage_ptr.html: the number
- *                           of CPUs, from the read-only "system page" the kernel fills at boot.
- *   pthread_self(), getpid()  p/pthread_self.html, g/getpid.html: this thread's and process's IDs.
- */
+// Check: ThreadCtl() runmask get, pin to core 0, and read back in QNX 8.0.
+
 #include <sys/syspage.h>
 
 #include "checks.h"
 
-/* Sample which CPU this thread last ran on, n times; count[c] gets the hits for CPU c. */
+// Sample which CPU this thread last ran on, n times; count[c] gets the hits for CPU c.
 static int sample_cpus(int n, long count[64])
 {
     memset(count, 0, 64 * sizeof count[0]);
     for (int i = 0; i < n; i++) {
         int64_t t_end = bench_now_ns() + 500000;
         while (bench_now_ns() < t_end) {
-            /* spin 0.5 ms */
+            // spin 0.5 ms
         }
         bench_sleep_ns(1000000);
         procfs_status st;

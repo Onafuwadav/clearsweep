@@ -1,183 +1,151 @@
-/*
- * focus.h: the focus library. Plain C, no QNX calls, no memory allocation, so it builds and is
- * unit-tested on Ubuntu as well as in `focusd`.
- *
- * It turns a list of (z, frame) pairs into a focus answer, in three parts:
- *
- *   1. Sharpness metrics: one number per frame, higher = sharper. Four are here: Brenner,
- *      Tenengrad, OpenFlexure's Laplacian and normalised variance (docs/notes/decisions.md, "The
- *      focus metrics"). The focus loop uses Brenner (plan, "Measurements": Brenner for the whole
- *      submission); the other three are for the metric comparison (measurements 1 and 6). JPEG
- *      size, the fifth metric in measurement 6, is computed on the host and is not in this
- *      library.
- *   2. The dark-frame guard: rejects a frame that is too dark to score (a blank or near-black
- *      frame can fool a metric; plan, "Other faults").
- *   3. The peak fit: a least-squares parabola through the sweep's good frames, giving the peak z
- *      and a status: OK, EDGE or LOW_SIGNAL (plan, "Flow A", step 7).
- *
- * Images are 8-bit grey, stored row after row with no padding: pixel (row r, column c) is
- * img[r * w + c]. `focusd`'s frames are FOCUS_FRAME_W x FOCUS_FRAME_H; the functions take any
- * size from the metric's minimum up to FOCUS_MAX_PIXELS pixels, so the tests can use tiny images
- * worked out by hand.
- */
+// Focus library: sharpness metrics, the dark-frame guard and the peak fit for 8-bit grey frames
 #ifndef CLEARSWEEP_FOCUS_H
 #define CLEARSWEEP_FOCUS_H
 
 #include <stdint.h>
 
-/* The frame size of the converted OpenFlexure frames (plan, "Guest setup for every run"). */
+// Converted OpenFlexure frame size, in pixels.
 #define FOCUS_FRAME_W 832
 #define FOCUS_FRAME_H 624
 
-/*
- * The most pixels (w * h) an image may have. Above it every metric and the guard return
- * FOCUS_EINVAL, because the 64-bit whole-number sums in focus.c are only shown to fit up to
- * here. 2^21 = 2,097,152 pixels, about 4 frames' worth (a frame is 519,168). With N <= 2^21
- * pixels, the largest whole-number sum of each user (focus.c notes each one) is:
- *   normalised variance: N * S2  <= 2^21 * 2^21 * 255^2  = about 2.9e17, and
- *                        S1^2    <= (255 * 2^21)^2       = about 2.9e17;
- *   Tenengrad:           sum     <= 2 * 1020^2 * 2^21    = about 4.4e12;
- *   Laplacian:           sum L^2 <= 1020^2 * 2^21        = about 2.2e12;
- *   Brenner:             sum     <= 255^2 * 2^21         = about 1.4e11;
- *   the guard:           sum     <= 255 * 2^21           = about 5.3e8.
- * The tightest is normalised variance's, about 64 times below 2^64 - 1 (about 1.8e19). Its bound
- * grows with N^2, so it would reach 2^64 near N = 2^32 / 255, about 2^24 pixels; the limit is
- * kept at 2^21 (task 16), well inside that. It is not raised without redoing these bounds.
- */
+// Largest image, in pixels (2^21, about 4 frames): focus.c's 64-bit sums are shown to stay below
+// 2^64 up to here, tightest for normalised variance (about 2.9e17). Raise it only with new bounds.
 #define FOCUS_MAX_PIXELS (UINT64_C(1) << 21)
 
-/* The most frames one sweep may pass to focus_fit(). A 4 um sweep at 10 um/s and 30 frames a
- * second is about 12 frames; an EDGE retry widens it to about 24. */
+// Most frames one sweep may fit: a 4 µm sweep at 10 µm/s and 30 frames/s is about 12 frames,
+// an EDGE retry about 24.
 #define FOCUS_MAX_FRAMES 512
 
-/* Return codes. */
 #define FOCUS_OK       0
-#define FOCUS_EINVAL (-1) /* NULL pointer, image too small or over FOCUS_MAX_PIXELS, n out of
-                             range, a bad parameter */
+// NULL pointer, image too small or too large, n out of range, or a bad parameter
+#define FOCUS_EINVAL (-1)
 
-/* The four metrics in this library (JPEG size, measurement 6's fifth, is host-only). */
+// JPEG size, the fifth metric compared, is computed on the host and is not here.
 enum focus_metric {
     FOCUS_BRENNER = 0,
     FOCUS_TENENGRAD,
-    FOCUS_LAPLACIAN,   /* OpenFlexure's Laplacian: squared and averaged, no mean subtracted */
-    FOCUS_NORMVAR,     /* normalised variance */
+    // Squared and averaged, no mean subtracted
+    FOCUS_LAPLACIAN,
+    FOCUS_NORMVAR,
     FOCUS_N_METRICS
 };
 
-/* The result of a sweep. */
 enum focus_status {
     FOCUS_STATUS_OK = 0,
-    FOCUS_STATUS_EDGE,        /* the peak is at or past the sweep's ends, or the curve is too flat */
-    FOCUS_STATUS_LOW_SIGNAL   /* too many frames rejected as dark, or too few left to fit */
+    // The peak is at or past the sweep's ends, or the curve is too flat
+    FOCUS_STATUS_EDGE,
+    // Too many frames rejected as dark, or too few left to fit
+    FOCUS_STATUS_LOW_SIGNAL
 };
 
-/* Why a sweep got its status, for logs and tests. */
+// Why a sweep got its status, for logs and tests.
 enum focus_reason {
-    FOCUS_REASON_NONE = 0,       /* status OK */
-    FOCUS_REASON_TOO_DARK,       /* LOW_SIGNAL: more than max_rejected_fraction frames rejected */
-    FOCUS_REASON_TOO_FEW,        /* LOW_SIGNAL: fewer than 3 frames passed the guard */
-    FOCUS_REASON_FLAT,           /* EDGE: highest and lowest score too close (min_rel_range) */
-    FOCUS_REASON_BEST_AT_END,    /* EDGE: the highest score is on the first or last frame */
-    FOCUS_REASON_NOT_DOWN,       /* EDGE: the fitted parabola does not open downwards */
-    FOCUS_REASON_PEAK_OUTSIDE    /* EDGE: the parabola's top lies outside the frames' z range */
+    FOCUS_REASON_NONE = 0,
+    // LOW_SIGNAL: more than max_rejected_fraction of the frames rejected
+    FOCUS_REASON_TOO_DARK,
+    // LOW_SIGNAL: fewer than 3 frames passed the guard
+    FOCUS_REASON_TOO_FEW,
+    // EDGE: highest and lowest score closer than min_rel_range
+    FOCUS_REASON_FLAT,
+    // EDGE: the highest score is on the first or last frame
+    FOCUS_REASON_BEST_AT_END,
+    // EDGE: the fitted parabola does not open downwards
+    FOCUS_REASON_NOT_DOWN,
+    // EDGE: the parabola's top lies outside the frames' z range
+    FOCUS_REASON_PEAK_OUTSIDE
 };
 
-/*
- * Every parameter of the library, in one place. focus_params_default() fills in the defaults
- * below. The thresholds are not taken from any source; each is marked ASSUMPTION.
- */
+// Every tunable of the library; focus_params_default() fills in the defaults. No threshold has
+// a source, so each is an ASSUMPTION.
 struct focus_params {
-    /* The metric the sweep scores with. Default FOCUS_BRENNER (plan, "Measurements"). */
+    // Metric the sweep scores with; default FOCUS_BRENNER.
     enum focus_metric metric;
 
-    /* Dark-frame guard. A frame is rejected if its mean grey level is below dark_mean_min, or
-     * if its brightest pixels are below bright_level_min. "Its brightest pixels" means the
-     * grey level reached by the brightest bright_fraction of the frame's pixels (counted down
-     * from 255), so one stuck bright pixel cannot make a black frame look lit. */
-    double dark_mean_min;      /* Default 20 grey levels (of 0..255).            ASSUMPTION */
-    int    bright_level_min;   /* Default 50 grey levels.                         ASSUMPTION */
-    double bright_fraction;    /* Default 0.01 (the brightest 1 % of pixels).     ASSUMPTION */
+    // Guard: reject a frame with mean below dark_mean_min or its brightest bright_fraction below
+    // bright_level_min, so one stuck bright pixel cannot make a black frame look lit.
+    // ASSUMPTION: dark_mean_min = 20 grey levels (of 0..255).
+    double dark_mean_min;
+    // ASSUMPTION: bright_level_min = 50 grey levels.
+    int    bright_level_min;
+    // ASSUMPTION: bright_fraction = 0.01 (the brightest 1 % of pixels).
+    double bright_fraction;
 
-    /* LOW_SIGNAL when more than this fraction of the sweep's frames are rejected. */
-    double max_rejected_fraction;   /* Default 0.25.                              ASSUMPTION */
+    // ASSUMPTION: max_rejected_fraction = 0.25; more rejected frames than this gives LOW_SIGNAL.
+    double max_rejected_fraction;
 
-    /* Peak fit. A frame is in the fit if its score is at least
-     *     lowest + fit_fraction * (highest - lowest)
-     * where lowest and highest are over the frames the guard accepted. */
-    double fit_fraction;            /* Default 0.75.                              ASSUMPTION
-                                     * Chosen from measurement 1's synthetic sweeps: with 0.5,
-                                     * normalised variance ended over 1 frame off on one sweep;
-                                     * see agents/handoff/06.md. */
+    // Fit frames: score >= lowest + fit_fraction * (highest - lowest), over accepted frames.
+    // ASSUMPTION: fit_fraction = 0.75 (0.5 left normvar more than 1 frame off on a sweep).
+    double fit_fraction;
 
-    /* EDGE ("too flat to fit") when (highest - lowest) <= min_rel_range * |highest|. */
-    double min_rel_range;           /* Default 0.05.                              ASSUMPTION */
+    // ASSUMPTION: min_rel_range = 0.05; EDGE when (highest - lowest) <= min_rel_range * |highest|.
+    double min_rel_range;
 };
 
+// Fills *p with the defaults given above.
 void focus_params_default(struct focus_params *p);
 
-/* Checks every field of p: a known metric, fractions within their ranges, finite numbers. */
+// Takes a parameter set; returns FOCUS_OK if the metric is known and every value is finite and in
+// range, else FOCUS_EINVAL.
 int focus_params_check(const struct focus_params *p);
 
-/*
- * Metrics. Each writes its score to *out and returns FOCUS_OK, or returns FOCUS_EINVAL (and
- * leaves *out alone) if a pointer is NULL, the image is smaller than the metric needs, or it
- * has more than FOCUS_MAX_PIXELS pixels.
- * The formula and source of each are in focus.c.
- */
-int focus_brenner(const uint8_t *img, int w, int h, double *out);    /* needs w >= 3, h >= 1 */
-int focus_tenengrad(const uint8_t *img, int w, int h, double *out);  /* needs w >= 3, h >= 3 */
-int focus_laplacian(const uint8_t *img, int w, int h, double *out);  /* needs w >= 3, h >= 3 */
-int focus_normvar(const uint8_t *img, int w, int h, double *out);    /* needs w >= 1, h >= 1 */
+// Each metric takes a w x h image and writes its score to *out (higher is sharper).
+// Returns FOCUS_EINVAL, leaving *out alone, on NULL or an image too small (w >= 3) or too large.
+int focus_brenner(const uint8_t *img, int w, int h, double *out);
+// Needs w >= 3, h >= 3.
+int focus_tenengrad(const uint8_t *img, int w, int h, double *out);
+// Needs w >= 3, h >= 3.
+int focus_laplacian(const uint8_t *img, int w, int h, double *out);
+// Needs w >= 1, h >= 1.
+int focus_normvar(const uint8_t *img, int w, int h, double *out);
 
-/* The metric chosen by m, or FOCUS_EINVAL for an unknown m. */
+// Takes a metric and an image, writes that metric's score to *out.
+// Returns FOCUS_EINVAL for an unknown metric or a bad image.
 int focus_score(enum focus_metric m, const uint8_t *img, int w, int h, double *out);
 
-/* The metric's short name, used in CSVs ("brenner", "tenengrad", "laplacian", "normvar"), or
- * NULL for an unknown m. */
+// Returns the metric's short name as written in CSVs ("brenner" ...), or NULL for an unknown m.
 const char *focus_metric_name(enum focus_metric m);
 
-/* What the guard measured on one frame. */
 struct focus_guard_info {
-    double mean;          /* mean grey level */
-    int    bright_level;  /* grey level reached by the brightest bright_fraction of pixels */
-    int    accepted;      /* 1 if the frame passed the guard, 0 if it was rejected */
+    double mean;
+    // Grey level reached by the brightest bright_fraction of pixels
+    int    bright_level;
+    // 1 if the frame passed the guard, 0 if it was rejected
+    int    accepted;
 };
 
-/* Runs the dark-frame guard on one frame. Needs w >= 1, h >= 1, w * h <= FOCUS_MAX_PIXELS. */
+// Takes a frame and fills *info with its mean, bright level and whether it passed the guard.
+// Returns FOCUS_EINVAL on NULL, an empty image or one over FOCUS_MAX_PIXELS pixels.
 int focus_guard(const struct focus_params *p, const uint8_t *img, int w, int h,
                 struct focus_guard_info *out);
 
-/* The answer for one sweep. */
 struct focus_result {
     enum focus_status status;
     enum focus_reason reason;
-    int    n_frames;     /* frames passed in */
-    int    n_rejected;   /* frames the guard rejected */
-    int    n_fit;        /* frames in the parabola fit (0 if no fit was made) */
-    int    best;         /* index (as passed in) of the highest-scoring accepted frame, or -1 */
-    double threshold;    /* the fit threshold on the score, or 0 if not reached */
-    double a, b, c;      /* score = a*u^2 + b*u + c with u = z - z_ref; 0 if no fit */
-    double z_ref;        /* mean z of the fit frames (the fit is done about it for accuracy) */
-    double peak_z;       /* the parabola's top, z_ref - b/(2a); only meaningful when OK */
+    int    n_frames;
+    int    n_rejected;
+    // Frames in the parabola fit; 0 if no fit was made
+    int    n_fit;
+    // Index of the highest-scoring accepted frame, or -1
+    int    best;
+    // Score threshold for joining the fit, or 0 if not reached
+    double threshold;
+    // score = a*u^2 + b*u + c with u = z - z_ref (µm); 0 if no fit
+    double a, b, c;
+    // Mean z of the fit frames (µm); fitting about it keeps the sums accurate
+    double z_ref;
+    // The parabola's top in µm, z_ref - b/(2a); only meaningful when OK
+    double peak_z;
 };
 
-/*
- * Fits the peak of one sweep.
- *   z[i]        the z of frame i (um), any order; z values should be distinct
- *   score[i]    its metric score
- *   accepted[i] 1 if the guard accepted it, 0 if not (a rejected frame's z and score are
- *               ignored)
- *   n           number of frames, 0 .. FOCUS_MAX_FRAMES
- *   in_fit      if not NULL, n bytes: set to 1 for each frame used in the parabola fit, else 0
- * The status rules are in focus.c, above focus_fit().
- */
+// Takes n frames' z (µm, distinct), scores and guard verdicts; fits the peak into *r, and marks
+// the frames used in in_fit if not NULL. Returns FOCUS_EINVAL on bad arguments or n out of range.
 int focus_fit(const struct focus_params *p, const double *z, const double *score,
               const uint8_t *accepted, int n, uint8_t *in_fit, struct focus_result *out);
 
-/* "ok", "edge", "low_signal", or NULL for an unknown value. */
+// Returns "ok", "edge", "low_signal", or NULL for an unknown value.
 const char *focus_status_name(enum focus_status s);
 
-/* "none", "too_dark", "too_few", "flat", "best_at_end", "not_down", "peak_outside", or NULL. */
+// Returns the reason's name as written in CSVs ("none", "too_dark" ...), or NULL.
 const char *focus_reason_name(enum focus_reason r);
 
-#endif /* CLEARSWEEP_FOCUS_H */
+#endif

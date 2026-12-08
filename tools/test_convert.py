@@ -1,7 +1,4 @@
-"""Unit tests for tools/convert.py on small synthetic zips built inside each test.
-
-No real data is read. Run with: python3 -m unittest discover -s tools -p "test_*.py"
-"""
+# Unit tests for tools/convert.py on small synthetic zips built in each test; no real data is read.
 import contextlib
 import io
 import json
@@ -21,8 +18,8 @@ import convert
 W, H = convert.WIDTH, convert.HEIGHT
 
 
+# A flat-colour JPEG of size w x h, in memory.
 def jpeg_bytes(w, h, rgb):
-    """A flat-colour JPEG of size w x h, in memory."""
     buf = io.BytesIO()
     Image.new("RGB", (w, h), rgb).save(buf, "JPEG", quality=95)
     return buf.getvalue()
@@ -47,9 +44,9 @@ def good_stack(heights):
             "sharpness": [1] * len(heights)}
 
 
+# One tile entry: 9 images 10 steps apart from z0, and a data.json whose successful
+# stack lists two more heights below them (as in the real data).
 def tile(x, y, z0, zs=None, stacks=None):
-    """One tile entry: 9 images 10 steps apart from z0, and a data.json whose successful
-    stack lists two more heights below them (as in the real data)."""
     zs = zs if zs is not None else [z0 + 10 * i for i in range(9)]
     heights = [z0 - 20, z0 - 10] + [z0 + 10 * i for i in range(9)]
     stacks = stacks if stacks is not None else [good_stack(heights)]
@@ -65,12 +62,9 @@ def default_tiles():
     ])
 
 
+# tiles {(x, y): (z list with an image, data.json bytes)}, sd_bad {z: (w, h)} -> the three zips
+# in <tmp>/<name>, --out <tmp>/frames; sd_bad gives that zea/USAF _SD plane a wrong size.
 class Fixture:
-    """Builds tile_example.zip, zea.zip and USAF.zip in <tmp>/<name>; --out is <tmp>/frames.
-
-    tiles: {(x, y): (list of z with an image, data.json bytes)}
-    sd_bad: {z: (w, h)} gives that zea/USAF _SD plane a wrong size.
-    """
 
     def __init__(self, tmp, tiles, zea_z=(100, 120, 140), usaf_z=(50, 100), sd_bad=None,
                  tile_size=(2 * W, 2 * H), extra_tile_member=None, name="raw"):
@@ -105,10 +99,14 @@ def quiet(*_):
 class BoxDownscaleTest(unittest.TestCase):
     def test_exact_2x_blocks(self):
         src = np.zeros((4, 4), np.uint8)
-        src[0:2, 0:2] = [[0, 1], [2, 3]]       # mean 1.5 -> 2 (half up)
-        src[0:2, 2:4] = 10                     # mean 10
-        src[2:4, 0:2] = [[0, 0], [0, 1]]       # mean 0.25 -> 0
-        src[2:4, 2:4] = [[255, 255], [255, 254]]  # mean 254.75 -> 255
+        # mean 1.5 -> 2 (half up)
+        src[0:2, 0:2] = [[0, 1], [2, 3]]
+        # mean 10
+        src[0:2, 2:4] = 10
+        # mean 0.25 -> 0
+        src[2:4, 0:2] = [[0, 0], [0, 1]]
+        # mean 254.75 -> 255
+        src[2:4, 2:4] = [[255, 255], [255, 254]]
         out = convert.box_downscale(src, 2, 2)
         self.assertEqual(out.tolist(), [[2, 10], [0, 255]])
         self.assertEqual(out.dtype, np.uint8)
@@ -138,8 +136,8 @@ class ConvertTestBase(unittest.TestCase):
     def run_convert(self, fx, um=0.05):
         return convert.convert(fx.raw, fx.out, um, log=quiet)
 
+    # The run must raise ConvertError matching pattern and leave no --out and no temp folder.
     def assert_stops(self, fx, pattern):
-        """The run must raise ConvertError matching pattern and leave no --out and no temp folder."""
         with self.assertRaisesRegex(convert.ConvertError, pattern):
             self.run_convert(fx)
         self.assertFalse(os.path.exists(fx.out), "nothing may be written when a check fails")
@@ -250,7 +248,7 @@ class ConvertTest(ConvertTestBase):
 
 
 class FixRound1Test(ConvertTestBase):
-    # ---- finding 1: temporary folder, full check, then replace --out
+    # ---- a temporary folder, a full check, then --out is replaced
 
     def test_wrong_sd_size_stops_before_any_decode_or_write(self):
         fx = Fixture(self.tmp, default_tiles(), sd_bad={50: (800, 600)})
@@ -303,7 +301,8 @@ class FixRound1Test(ConvertTestBase):
     def test_verify_output_finds_problems(self):
         fx = Fixture(self.tmp, default_tiles())
         header, rows = self.run_convert(fx)
-        convert.verify_output(fx.out, header, rows)   # a good folder passes
+        # a good folder passes
+        convert.verify_output(fx.out, header, rows)
 
         stray = os.path.join(fx.out, "tile_example", "9_9", "0.raw")
         os.makedirs(os.path.dirname(stray))
@@ -346,7 +345,7 @@ class FixRound1Test(ConvertTestBase):
         header, rows = self.run_convert(fx)
         self.assertEqual(len(convert.files_under(fx.out)), len(rows) + 2)
 
-    # ---- finding 2: git must report the commit
+    # ---- git must report the commit
 
     def test_git_failure_stops(self):
         cases = {
@@ -370,7 +369,7 @@ class FixRound1Test(ConvertTestBase):
     def test_git_commit_is_never_unknown(self):
         self.assertRegex(convert.git_commit(), r"^[0-9a-f]{40}(-dirty)?$")
 
-    # ---- finding 3: malformed data.json is a ConvertError, not a traceback
+    # ---- a malformed data.json is a ConvertError, not a traceback
 
     MALFORMED = {
         "not json": (b"{not json", "not valid JSON"),
@@ -424,7 +423,7 @@ class FixRound1Test(ConvertTestBase):
                       err.getvalue())
         self.assertNotIn("Traceback", err.getvalue())
 
-    # ---- finding 4: exactly 9 planes per tile, constant spacing per stack
+    # ---- exactly 9 planes per tile, constant spacing per stack
 
     def test_tile_plane_count_stops(self):
         for n in (8, 10):

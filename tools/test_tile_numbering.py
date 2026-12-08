@@ -1,16 +1,12 @@
-"""The tile numbering in tools/analyse.py must equal lib/tiles' (and include/clearsweep.h's).
-
-Both are checked against the same made-up index, tests/fixtures/tiles/index.txt, with the same
-expected list (worked out by hand in tests/fixtures/README.md); tests/test_tiles.c checks
-lib/tiles. If either side changes its numbering, one of the two tests fails.
-"""
+# analyse.py's tile numbering must equal lib/tiles' on the made-up fixture index.
 import os
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import analyse  # noqa: E402
+# noqa: E402
+import analyse
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURE_DIR = REPO / "tests" / "fixtures" / "tiles"

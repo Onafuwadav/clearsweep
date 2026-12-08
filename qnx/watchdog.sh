@@ -1,34 +1,10 @@
 #!/usr/bin/env bash
-# qnx/watchdog.sh: keep an unattended run in the QNX guest going (task 14; docs/plan.md, "One
-# stuck run cannot waste a night").
-#
-#   qnx/watchdog.sh [-m <minutes>] [-g <restarts>] [-c <seconds>] -d <finished text> -- <start command>...
-#
-#   -m  restart the guest if its serial console (qnx-guest/serial.log) shows no new line
-#       for this many minutes (default 10, the plan's figure).
-#   -g  give up (exit 1) after this many restarts (default 6), so a run that kills the guest
-#       every time cannot loop all night.
-#   -c  how often to look, in seconds (default 15).
-#   -d  the line that means the work is finished (for tools/run_matrix: "run_matrix: finished:").
-#       Only lines the console printed after the start command ran count.
-#   <start command>  a host command that starts the work in the guest and returns at once
-#       (tools/matrix.sh launch ...). It is run once at the start, and again after every
-#       restart; tools/run_matrix then skips the configs that already finished.
-#
-# What it does:
-#   1. Takes the guest lock and keeps it until it ends, so no other script uses the guest
-#      meanwhile (the scripts it calls see the lock is held and do not wait for themselves).
-#   2. Starts the guest if it is not running, then runs the start command.
-#   3. Every -c seconds: if the console has printed the -d line since the start command ran,
-#      exit 0. If QEMU is no longer running, or the console's size has not changed for -m
-#      minutes, restart the guest: qnx/stop-guest.sh (sync and shut down if SSH still answers,
-#      otherwise just stop QEMU), qnx/start-guest.sh, then the start command again.
-#   Each event is printed with the time, and appended to qnx-guest/watchdog.log.
-#
-# Exit code 0 when the work printed its finished line; 1 if it gave up.
+# watchdog.sh [-m min] [-g n] [-c s] -d <text> -- <cmd>: restarts a stuck guest and its work.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
+# Defaults: restart after 10 min with no new console line; give up after 6 restarts, so a run
+# that kills the guest every time cannot loop all night; look every 15 s.
 minutes=10
 max_restarts=6
 check_s=15

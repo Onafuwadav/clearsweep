@@ -1,6 +1,4 @@
-"""Host tests for the guest scripts in qnx/ that need no QNX guest: the guest lock and the
-scripts' argument checks. Each test points GUEST_DIR at a fresh temporary folder, so it never
-touches the real guest or its lock."""
+# Host tests for qnx/ scripts: the guest lock and argument checks, on a temporary GUEST_DIR.
 
 import os
 import subprocess
@@ -12,13 +10,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QNX = os.path.join(REPO, "qnx")
 
 # Takes the guest lock, writes "<name> start <time>", holds it for 1 s, writes "<name> end <time>".
-HOLD = """
+HOLD = '''
 . "{qnx}/common.sh"
 guest_lock
 echo "$1 start $(date +%s.%N)" >> "$2"
 sleep 1
 echo "$1 end $(date +%s.%N)" >> "$2"
-"""
+'''
 
 
 class GuestScriptTests(unittest.TestCase):

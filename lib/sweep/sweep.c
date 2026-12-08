@@ -1,7 +1,4 @@
-/*
- * sweep.c: focusd's per-frame arithmetic and capture rules. See sweep.h.
- * No QNX calls; builds and is tested on the Ubuntu host.
- */
+// focusd's per-frame arithmetic and capture rules; the rules are in sweep.h
 #include "sweep.h"
 
 #include <errno.h>
@@ -56,7 +53,7 @@ const char *sweep_af_status_name(int status)
     }
 }
 
-/* lib/motion's plan of a cs_plan: the same call staged makes, so the same numbers. */
+// Takes a cs_plan, fills lib/motion's plan with the call staged makes, so the numbers are the same.
 static int plan_of(const struct cs_plan *p, struct motion_move *m)
 {
     if (!p)
@@ -83,8 +80,7 @@ double sweep_z_twopoint(int64_t t_before, double z_before, int64_t t_after, doub
         return z_before;
     if (t_ns >= t_after)
         return z_after;
-    /* Fraction of the way from the first reading to the second. The times are subtracted as
-     * whole numbers first, so no precision is lost on large CLOCK_MONOTONIC values. */
+    // Times are subtracted as integers first, so large CLOCK_MONOTONIC values lose no precision.
     double f = (double)(t_ns - t_before) / (double)(t_after - t_before);
     return z_before + f * (z_after - z_before);
 }
@@ -95,7 +91,8 @@ int sweep_in_ramp(const struct cs_plan *p, int64_t t_ns)
     if (plan_of(p, &m) != SWEEP_OK)
         return SWEEP_EINVAL;
     if (m.t_ramp_s <= 0.0)
-        return 0;   /* no ramp: every frame is taken at full speed */
+        // No ramp: every frame is taken at full speed
+        return 0;
     int64_t ramp_ns = (int64_t)llround(m.t_ramp_s * 1e9);
     if (t_ns >= m.t0_ns && t_ns <= m.t0_ns + ramp_ns)
         return 1;
@@ -119,7 +116,7 @@ int64_t sweep_first_frame_from(int64_t t0, int64_t period, int64_t t_ns)
         return -1;
     if (t_ns <= t0)
         return 0;
-    /* ceil((t - t0) / period) for t > t0, in whole numbers. */
+    // ceil((t - t0) / period) for t > t0, in integers.
     return (t_ns - t0 + period - 1) / period;
 }
 
@@ -167,7 +164,8 @@ int sweep_track_capture(struct sweep_track *t, enum sweep_capture_rc rc, int64_t
         break;
     case SWEEP_CAP_REPLY:
         if (t->have_seen && frame_no <= t->last_frame)
-            return SWEEP_REPEAT;   /* already seen: neither late nor on time */
+            // Already seen: neither late nor on time
+            return SWEEP_REPEAT;
         t->have_seen = 1;
         t->last_frame = frame_no;
         if (age_ns > t->deadline_ns) {

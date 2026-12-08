@@ -1,7 +1,4 @@
-/*
- * scan.c: scand's scan order, decisions and progress file. See scan.h for the rules.
- * POSIX file calls only (open, write, fsync, rename); no QNX calls.
- */
+// scand's scan order, next actions, drift tracker and progress file, as specified in scan.h.
 #define _POSIX_C_SOURCE 200809L
 
 #include "scan.h"
@@ -28,14 +25,12 @@ static void set_err(char *err, size_t len, const char *fmt, ...)
     va_end(ap);
 }
 
-/* ---- the order ----------------------------------------------------------------------------- */
-
 int scan_snake_order(const struct tiles *t, const char *stack, int *out, int max)
 {
     if (!t || !stack || !out || max < 0)
         return SCAN_EINVAL;
-    /* lib/tiles numbers a stack's tiles by tile_y, then tile_x, so each row (one y) is a run of
-     * consecutive tile numbers in increasing x. Collect the stack's tiles in that order. */
+    // lib/tiles numbers a stack's tiles by tile_y, then tile_x, so each row is a run of consecutive
+    // numbers in increasing x.
     int list[TILES_MAX], n = 0;
     for (int i = 0; i < t->n; i++)
         if (strcmp(t->t[i].stack, stack) == 0)
@@ -47,8 +42,7 @@ int scan_snake_order(const struct tiles *t, const char *stack, int *out, int max
         int b = a;
         while (b < n && t->t[list[b]].y_steps == t->t[list[a]].y_steps)
             b++;
-        /* Tiles list[a .. b-1] form one row. Even rows (from 0) go in increasing x, odd rows
-         * back in decreasing x. */
+        // Even rows (from 0) go in increasing x, odd rows back in decreasing x.
         for (int j = 0; j < b - a; j++)
             out[k++] = (row % 2 == 0) ? list[a + j] : list[b - 1 - j];
         row++;
@@ -56,8 +50,6 @@ int scan_snake_order(const struct tiles *t, const char *stack, int *out, int max
     }
     return k;
 }
-
-/* ---- what to do after a reply ------------------------------------------------------------- */
 
 enum scan_action scan_decide(int af_status, int is_blood, int edge_retried)
 {
@@ -67,9 +59,8 @@ enum scan_action scan_decide(int af_status, int is_blood, int edge_retried)
     case CS_AF_LOW_SIGNAL:
         return SCAN_FLAGGED;
     case CS_AF_EDGE:
-        /* On a blood tile the sweep already covers the whole stack, so EDGE means the focus
-         * is not in the data at all: flag at once (plan, "EDGE means something different on a
-         * blood tile"). On zea or USAF: widen and retry once, then flag (Flow A step 10). */
+        // A blood sweep already covers the whole stack, so EDGE means focus is not in the data:
+        // flag at once. On zea or USAF widen and retry once, then flag.
         if (is_blood || edge_retried)
             return SCAN_FLAGGED;
         return SCAN_EDGE_RETRY;
@@ -91,8 +82,6 @@ const char *scan_tile_result_name(enum scan_action a)
     }
 }
 
-/* ---- drift tracking ----------------------------------------------------------------------- */
-
 enum scan_offset_why scan_next_offset(struct scan_track *s, int last_status, double last_peak_um,
                                       double last_mid_um, double half_range_um)
 {
@@ -100,18 +89,19 @@ enum scan_offset_why scan_next_offset(struct scan_track *s, int last_status, dou
         return SCAN_OFFSET_ZERO;
     s->dropped_um = 0;
     if (last_status == SCAN_PREV_SAME_TILE)
-        return SCAN_OFFSET_KEPT;          /* offset and baseline as they were */
+        return SCAN_OFFSET_KEPT;
     if (last_status == CS_AF_OK && isfinite(last_peak_um) && isfinite(last_mid_um)) {
         double e = last_peak_um - last_mid_um;
         if (!s->have_base) {
-            /* First OK tile since a reset: it is the baseline; nothing has moved yet. */
+            // First OK tile since a reset: it is the baseline; nothing has moved yet.
             s->have_base = 1;
             s->base_um = e;
             s->offset_um = 0;
             return SCAN_OFFSET_BASELINE;
         }
         double v = e - s->base_um;
-        if (!(fabs(v) <= half_range_um)) {   /* also catches a NaN half-range */
+        // Written as !(<=) so a NaN half-range also resets
+        if (!(fabs(v) <= half_range_um)) {
             s->have_base = 0;
             s->offset_um = 0;
             s->dropped_um = v;
@@ -120,14 +110,12 @@ enum scan_offset_why scan_next_offset(struct scan_track *s, int last_status, dou
         s->offset_um = v;
         return SCAN_OFFSET_CARRIED;
     }
-    /* Anything else (SCAN_PREV_NONE, SCAN_PREV_CALL_FAILED, EDGE, LOW_SIGNAL, CAMERA_FAULT,
-     * BUSY, ERROR, an unknown status): a reset. */
+    // Anything else (no previous, a failed call, EDGE, LOW_SIGNAL, CAMERA_FAULT, BUSY, ERROR, an
+    // unknown status): a reset.
     s->have_base = 0;
     s->offset_um = 0;
     return SCAN_OFFSET_ZERO;
 }
-
-/* ---- the progress file ---------------------------------------------------------------------- */
 
 #define PROGRESS_COMMENT "# scand progress: written by scand (temporary file, fsync, rename)"
 
@@ -169,7 +157,7 @@ int scan_progress_format(const struct scan_progress *p, char *buf, size_t len)
     return SCAN_OK;
 }
 
-/* Whole number, digits only (no sign), into *out; 0 if not. */
+// Takes a string of digits only (no sign) in the given base; returns 1 with *out set, 0 if not.
 static int parse_u64(const char *s, int base, uint64_t *out)
 {
     if (!*s)
@@ -289,7 +277,7 @@ int scan_save_atomic(const char *path, const char *text, size_t len, char *err, 
         set_err(err, err_len, "bad path");
         return SCAN_EINVAL;
     }
-    /* The folder that holds path, for the last fsync(). */
+    // The folder holding path, for the last fsync().
     const char *slash = strrchr(path, '/');
     if (slash == path)
         snprintf(dir, sizeof dir, "/");
@@ -316,8 +304,8 @@ int scan_save_atomic(const char *path, const char *text, size_t len, char *err, 
         }
         done += (size_t)w;
     }
-    /* fsync(): wait until the file's bytes are on the disk, not only in the file system's
-     * cache, so the rename below can never publish a file whose bytes were lost. */
+    // The bytes must be on disk before the rename publishes the file, or a crash could expose an
+    // empty one.
     if (fsync(fd) != 0) {
         set_err(err, err_len, "fsync %s: %s", tmp, strerror(errno));
         close(fd);
@@ -329,13 +317,13 @@ int scan_save_atomic(const char *path, const char *text, size_t len, char *err, 
         unlink(tmp);
         return SCAN_EIO;
     }
-    /* rename(): replaces path in one step; a reader sees the old file or the new one. */
+    // rename() replaces path in one step: a reader sees the old file or the new one.
     if (rename(tmp, path) != 0) {
         set_err(err, err_len, "rename %s to %s: %s", tmp, path, strerror(errno));
         unlink(tmp);
         return SCAN_EIO;
     }
-    /* fsync() on the folder: make the rename itself reach the disk. */
+    // fsync() on the folder makes the rename itself durable.
     int dfd = open(dir, O_RDONLY);
     if (dfd == -1) {
         set_err(err, err_len, "open folder %s: %s", dir, strerror(errno));

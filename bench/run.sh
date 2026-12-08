@@ -1,21 +1,5 @@
 #!/usr/bin/env bash
-# bench/run.sh <output folder>: run the priority micro-benchmark in the QNX guest, inheritance on
-# and then off, and write one stamped CSV per run into the output folder:
-#   <output folder>/bench-request-inherit-on.csv
-#   <output folder>/bench-request-inherit-off.csv
-# make bench uses results/bench; make bench-rerun uses build/bench.
-#
-# Before it starts it checks that build/qnx/ and build/qnx/run-info.txt were made from HEAD and
-# that the worktree has no changes outside results/ (so the stamp's commit is the code that ran;
-# results/ is left out so the results of one target do not block the next). Run first:
-#   make qnx && make run-info          (guest running: make guest-start)
-#
-# Each run's CSV goes first to build/bench-stage/; tools/check_results.py checks the stamp and
-# columns there. Only if every run passed and every file passed the check are the files copied
-# to the output folder. Otherwise nothing is written there, the failures are printed, and the
-# script exits 1.
-#
-# Holds the guest lock for the whole run.
+# run.sh <folder>: priority benchmark, inheritance on then off -> two stamped CSVs, all or none.
 set -euo pipefail
 . "$(dirname "$0")/../qnx/common.sh"
 
@@ -30,6 +14,8 @@ done
 for c in "${CONFIGS[@]}"; do
     [ -f "$REPO_DIR/bench/configs/$c.conf" ] || die "missing bench/configs/$c.conf"
 done
+# The stamp's commit must be the code that ran: build and run-info from HEAD, no changes
+# outside results/ (left out so one target's results do not block the next).
 head=$(git -C "$REPO_DIR" rev-parse HEAD)
 [ -z "$(git -C "$REPO_DIR" status --porcelain -- . ':!results')" ] ||
     die "the worktree has changes outside results/; commit them, then: make qnx && make run-info"
@@ -43,6 +29,7 @@ ri_commit=$(sed -n 's/^git_commit *= *//p' "$qbuild/run-info.txt")
 guest_lock
 require_guest_up
 
+# CSVs are staged and checked here; only if every run and file passed are they copied out.
 stage=$REPO_DIR/build/bench-stage
 rm -rf "$stage"
 mkdir -p "$stage"

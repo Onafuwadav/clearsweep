@@ -1,7 +1,4 @@
-/*
- * store.c: build, check and read the shared frame store. See store.h for the rules.
- * No QNX calls; builds and is tested on the Ubuntu host.
- */
+// Builds, checks and reads the shared frame store; the rules are in store.h
 #include "store.h"
 
 #include <errno.h>
@@ -33,7 +30,8 @@ uint64_t store_fnv1a(uint64_t h, const void *data, size_t n)
     const unsigned char *b = data;
     for (size_t i = 0; i < n; i++) {
         h ^= b[i];
-        h *= UINT64_C(0x100000001b3);   /* the FNV 64-bit prime */
+        // The FNV 64-bit prime
+        h *= UINT64_C(0x100000001b3);
     }
     return h;
 }
@@ -44,7 +42,7 @@ uint64_t store_frames_offset(void)
     return (n + CS_STORE_PAGE - 1) / CS_STORE_PAGE * CS_STORE_PAGE;
 }
 
-/* Hash a whole file into *h. Returns 0, or -1 if it cannot be read. */
+// Takes a path and hashes the whole file into *h; returns 0, or -1 if it cannot be read.
 static int hash_file(const char *path, uint64_t *h)
 {
     FILE *f = fopen(path, "rb");
@@ -59,7 +57,8 @@ static int hash_file(const char *path, uint64_t *h)
     return bad ? -1 : 0;
 }
 
-/* Whole decimal number, the whole text, fits in int64_t. */
+// Takes text that must be one whole decimal number fitting int64_t; returns 0 with *out set,
+// or -1 if it is not.
 static int parse_i64(const char *s, int64_t *out)
 {
     if (*s == '\0')
@@ -73,8 +72,7 @@ static int parse_i64(const char *s, int64_t *out)
     return 0;
 }
 
-/* Split s in place into words separated by spaces or tabs. Returns the number of words, or
- * max + 1 if there are more than max. */
+// Splits s in place into words separated by spaces or tabs; returns the count, or max + 1 if more.
 static int split_words(char *s, char **w, int max)
 {
     int n = 0;
@@ -93,7 +91,7 @@ static int split_words(char *s, char **w, int max)
     }
 }
 
-/* Read one line; strip '\n' and '\r'. Returns 1 for a line, 0 at the end, -1 if too long. */
+// Reads one line without '\n' or '\r'; returns 1 for a line, 0 at the end, -1 if too long.
 static int read_line(FILE *f, char *line, size_t size)
 {
     if (!fgets(line, (int)size, f))
@@ -108,10 +106,10 @@ static int read_line(FILE *f, char *line, size_t size)
     return 1;
 }
 
-/* ---- planning ---------------------------------------------------------------------------- */
-
-static struct tiles tiles;               /* lib/tiles' numbering of the whole index */
-static int listed_line[TILES_MAX];       /* stacks.conf line that listed each tile; 0 = not */
+// lib/tiles' numbering of the whole index
+static struct tiles tiles;
+// The stacks.conf line that listed each tile; 0 if none
+static int listed_line[TILES_MAX];
 
 struct entry {
     int    tile, plane, width, height;
@@ -130,7 +128,7 @@ static int entry_order(const void *pa, const void *pb)
     return 0;
 }
 
-/* Mark tile i as listed on line ln; refuses a second listing. */
+// Marks tile i as listed on line ln; returns STORE_EFORMAT if it was already listed.
 static int list_tile(struct store_plan *p, const char *conf, int ln, int i)
 {
     if (listed_line[i])
@@ -206,8 +204,8 @@ static int read_stacks_conf(struct store_plan *p, const char *conf)
     return rc;
 }
 
-/* Second pass over index.txt (lib/tiles has already checked every line): collect the listed
- * tiles' planes into entries[]. Returns a STORE_ code; *n gets the number collected. */
+// Takes index.txt, already checked by lib/tiles, and collects the listed tiles' planes into
+// entries[], their count in *n. Returns a STORE_ code.
 static int collect_planes(struct store_plan *p, const char *index, int *n)
 {
     FILE *f = fopen(index, "r");
@@ -297,7 +295,8 @@ int store_plan_load(struct store_plan *p, const char *frames_dir, const char *st
         rc = collect_planes(p, index, &n);
     if (rc != STORE_OK)
         return rc;
-    if (n == 0)   /* cannot happen: every listed tile has at least one plane in index.txt */
+    // Cannot happen: every listed tile has at least one plane in index.txt
+    if (n == 0)
         return PFAIL(p, STORE_EFORMAT, "%s: the listed stacks have no planes", index);
 
     qsort(entries, (size_t)n, sizeof entries[0], entry_order);
@@ -343,8 +342,6 @@ int store_plan_load(struct store_plan *p, const char *frames_dir, const char *st
     return STORE_OK;
 }
 
-/* ---- filling ----------------------------------------------------------------------------- */
-
 int store_fill(struct store_plan *p, void *base, size_t len)
 {
     if (!p || !base)
@@ -374,13 +371,11 @@ int store_fill(struct store_plan *p, void *base, size_t len)
                          path, (unsigned long long)h->frame_bytes, h->width, h->height,
                          got != h->frame_bytes ? "fewer" : "more");
     }
-    /* Last: the ready flag. A release store: every write above is visible to any process that
-     * reads ready = 1 with an acquire load (store_check()). */
+    // Last, with a release store: a reader that sees ready = 1 (acquire load) sees every write
+    // above.
     __atomic_store_n(&out->ready, 1u, __ATOMIC_RELEASE);
     return STORE_OK;
 }
-
-/* ---- reading ----------------------------------------------------------------------------- */
 
 int store_check(const void *base, size_t len, char *err, size_t err_len)
 {
@@ -401,7 +396,7 @@ int store_check(const void *base, size_t len, char *err, size_t err_len)
     if (h->version != CS_STORE_VERSION)
         return fail(err, err_len, STORE_EBADSTORE, "format version %u, expected %u",
                     h->version, CS_STORE_VERSION);
-    /* Acquire load: pairs with store_fill()'s release store of the flag. */
+    // Pairs with store_fill()'s release store of the flag.
     if (__atomic_load_n(&h->ready, __ATOMIC_ACQUIRE) != 1)
         return fail(err, err_len, STORE_ENOTREADY, "the store's ready flag is not set (its "
                     "loader has not finished, or died)");
@@ -452,8 +447,8 @@ int store_nearest(const struct cs_store_header *h, int tile, double z_um, int *s
     if (tile < 0 || (uint32_t)tile >= h->tile_count || h->tiles[tile].planes <= 0)
         return STORE_ENOTILE;
     const struct cs_store_tile *t = &h->tiles[tile];
-    /* Planes are in order of z, lowest first, so the first plane with the smallest distance
-     * is the lower one of two equally near planes. */
+    // Planes are in z order, so the first plane at the smallest distance is the lower of two
+    // equally near ones.
     int best = t->first_slot;
     double best_d = fabs(h->frames[best].z_um - z_um);
     for (int s = t->first_slot + 1; s < t->first_slot + t->planes; s++) {

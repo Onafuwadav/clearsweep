@@ -1,18 +1,5 @@
 #!/usr/bin/env bash
-# qnx/stop-guest.sh: stop the QNX guest so that what was written to /data is kept.
-#
-# Steps:
-#   1. In the guest, run "sync": it tells the filesystem to write all cached data to disk.
-#      Its page in the SDP (Utilities Reference, "sync",
-#      com.qnx.doc.neutrino.utilities/topic/s/sync.html) says it returns before the writing is
-#      finished and that this rarely takes more than four to five seconds, so we wait 5 s.
-#   2. In the guest, run "shutdown -b -q" (Utilities Reference, "shutdown",
-#      com.qnx.doc.neutrino.utilities/topic/s/shutdown.html): an orderly shutdown that asks
-#      every process to end (SIGTERM, then SIGKILL if it does not), -b = do not reboot,
-#      -q = quiet. QEMU itself keeps running after this, so:
-#   3. Ask QEMU to exit (SIGTERM), and kill it (SIGKILL) only if it has not exited after 10 s.
-# Steps 1 and 2 each get at most 30 s (timeout 30), so QEMU is stopped in step 3 even if the
-# guest hangs. If SSH does not answer, steps 1 and 2 are skipped and a warning is printed.
+# Stops the guest so /data is kept: sync, shutdown, then QEMU (each step time-limited).
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
@@ -24,6 +11,8 @@ if ! pid=$(guest_pid); then
     exit 0
 fi
 
+# sync returns before the writes finish (rarely over 5 s), hence the wait; each SSH step gets
+# at most 30 s, so QEMU is still stopped below if the guest hangs.
 if guest_ssh_within 30 sync; then
     sleep 5
     # The guest closes the SSH connection while shutting down, so SSH's exit code is ignored.

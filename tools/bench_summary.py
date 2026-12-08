@@ -1,48 +1,28 @@
 #!/usr/bin/env python3
-"""Print the priority micro-benchmark's statistics from its stamped CSVs.
-
-Usage:
-    python3 tools/bench_summary.py [FOLDER]      (default: results/bench)
-    make bench-summary                           (BENCH_RESULTS=FOLDER to change it)
-
-Reads every `bench-request` CSV in FOLDER (bench/run.sh writes one per run: inheritance on and
-off). Each file is first checked with tools/check_results.py's rules; a file that fails is
-reported and no statistics are printed for any file.
-
-For each file it prints: the config file and its bench.inheritance setting; how many requests
-were sent; how many were answered (ok), timed out, or failed; and the wait of the answered
-requests in milliseconds: median, p95, p99 and max. The wait is t_reply_ns - t_send_ns (from
-the send until the send returned). Percentiles use the nearest-rank method: the p-th percentile
-of n sorted waits is the value at rank ceil(p/100 * n), counting from 1; the median is p50.
-Timed-out requests are counted, not included in the wait figures (their wait is the deadline).
-Last, it prints the server priorities seen: from the server_prio column of the answered
-requests, each priority with how many requests the server ran at it (for example "50:1000"),
-which shows whether priority inheritance happened.
-
-Exits 1 if a file fails the check or the folder holds no bench-request CSV, 2 if the folder
-cannot be read, 0 otherwise.
-"""
+# bench-request CSVs in a folder -> per run: outcomes, wait median/p95/p99/max, server priorities.
 import argparse
 import math
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import check_results  # noqa: E402  (the same checker as make check-results)
+# noqa: E402  (the same checker as make check-results)
+import check_results
 
 DESCRIPTION = "Print the priority micro-benchmark's statistics from its stamped CSVs."
 
 FORMAT = "bench-request"
 
 
+# Nearest-rank p-th percentile (0 < p <= 100) of an ascending, non-empty list: rank ceil(p/100 n).
 def percentile(sorted_values, p):
-    """Nearest-rank p-th percentile (0 < p <= 100) of an ascending, non-empty list."""
     rank = max(1, math.ceil(p / 100.0 * len(sorted_values)))
     return sorted_values[rank - 1]
 
 
+# Checked CSV text -> statistics; wait = t_reply_ns - t_send_ns of answered requests only,
+# as a timed-out request's wait is just the deadline.
 def summarise(text):
-    """Return a dict of statistics for one bench-request CSV's text (already checked)."""
     config_file = ""
     inheritance = ""
     rows = []
@@ -71,7 +51,8 @@ def summarise(text):
     for r in rows:
         if r[3] == "ok":
             prios[r[5]] = prios.get(r[5], 0) + 1
-    s["server_prio"] = prios   # {priority text: answered requests}
+    # {priority text: answered requests}
+    s["server_prio"] = prios
     return s
 
 
@@ -79,8 +60,8 @@ def fmt_ms(v):
     return "-" if v is None else f"{v:.3f}"
 
 
+# {"50": 1000} -> "50:1000"; several are sorted by priority; none -> "-".
 def fmt_prios(prios):
-    """{"50": 1000} -> "50:1000"; several are sorted by priority; none -> "-"."""
     if not prios:
         return "-"
     def key(p):

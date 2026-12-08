@@ -1,6 +1,4 @@
-/*
- * config.c: see config.h. Plain C, no QNX calls.
- */
+// Parses config files; the format and rules are in config.h
 #include "config.h"
 
 #include <errno.h>
@@ -15,8 +13,7 @@ const char *const config_processes[] = {
     NULL
 };
 
-/* Leave a message in c->err, formatted like printf. Returns code, so callers can
- * "return fail(c, CODE, ...)". */
+// Takes a code and a printf format, leaves the message in c->err and returns code.
 static int fail(struct config *c, int code, const char *fmt, ...)
 {
     va_list ap;
@@ -30,7 +27,7 @@ static int is_lower(char ch) { return ch >= 'a' && ch <= 'z'; }
 static int is_digit(char ch) { return ch >= '0' && ch <= '9'; }
 static int is_space(char ch) { return ch == ' ' || ch == '\t'; }
 
-/* 1 if the first len characters of s are a known process name. */
+// Returns 1 if the first len characters of s are a known process name.
 static int known_process(const char *s, size_t len)
 {
     for (int i = 0; config_processes[i] != NULL; i++) {
@@ -40,11 +37,8 @@ static int known_process(const char *s, size_t len)
     return 0;
 }
 
-/*
- * Check that key is "process.key": letters, digits and '_', each part starting with a letter,
- * exactly one '.'. Returns 0 if well formed, -1 if not, -2 if well formed but the process is
- * not known.
- */
+// Returns 0 if key is "process.key" (letters, digits and '_', parts starting with a letter),
+// -1 if malformed, -2 if well formed but the process is unknown.
 static int check_part(const char *s, size_t len)
 {
     if (len == 0 || !is_lower(s[0]))
@@ -68,8 +62,8 @@ static int check_key(const char *key)
     return 0;
 }
 
-/* Copy s[0..len) into out (size out_len) with spaces and tabs removed at both ends.
- * Returns the new length, or -1 if it does not fit. */
+// Copies s[0..len) into out without spaces and tabs at either end; returns the new length, or -1
+// if it does not fit.
 static long trim_copy(const char *s, size_t len, char *out, size_t out_len)
 {
     while (len > 0 && is_space(s[0])) { s++; len--; }
@@ -90,19 +84,19 @@ static struct config_entry *find(struct config *c, const char *key)
     return NULL;
 }
 
-/* Parse one line (without its '\n'). Adds an entry, or nothing for a blank or comment line. */
+// Takes one line without its '\n', adds its entry; blank and comment lines add nothing.
 static int parse_line(struct config *c, const char *line, size_t len, int lineno)
 {
     const char *hash = memchr(line, '#', len);
     if (hash != NULL)
-        len = (size_t)(hash - line);            /* drop the comment */
+        len = (size_t)(hash - line);
 
     char buf[CONFIG_MAX_KEY + CONFIG_MAX_VALUE + 8];
     long blen = trim_copy(line, len, buf, sizeof buf);
     if (blen < 0)
         return fail(c, CONFIG_ETOOBIG, "%s:%d: line too long", c->name, lineno);
     if (blen == 0)
-        return CONFIG_OK;                        /* blank or comment only */
+        return CONFIG_OK;
 
     char *eq = strchr(buf, '=');
     if (eq == NULL)
@@ -190,7 +184,7 @@ int config_load(struct config *c, const char *path)
     const char *slash = strrchr(path, '/');
     const char *name = (slash != NULL) ? slash + 1 : path;
 
-    /* The text is read into a static buffer, not the stack, because it can be 16 KB. */
+    // Static, not on the stack: it can be 16 KB.
     static char buf[CONFIG_MAX_TEXT + 1];
     FILE *f = fopen(path, "rb");
     if (f == NULL)
@@ -210,7 +204,7 @@ int config_load(struct config *c, const char *path)
     return config_parse(c, name, buf);
 }
 
-/* Shared start of every getter: check the key and find (and mark) its entry. */
+// Takes a key, checks it, finds its entry and marks it asked for.
 static int lookup(struct config *c, const char *key, struct config_entry **en)
 {
     if (c == NULL)
@@ -224,8 +218,7 @@ static int lookup(struct config *c, const char *key, struct config_entry **en)
     return CONFIG_OK;
 }
 
-/* A whole number: an optional '-', then decimal digits only. strtoll would also take a
- * leading '+' or spaces; both are refused here, so "+5" is a value error. */
+// strtoll would also take a leading '+' or spaces; both are refused, so "+5" is a value error.
 static int parse_int(const char *s, int64_t *out)
 {
     const char *digits = (s[0] == '-') ? s + 1 : s;
@@ -273,7 +266,7 @@ int config_get_double(struct config *c, const char *key, double def, double *out
     char *end;
     errno = 0;
     double v = strtod(en->value, &end);
-    /* strtod also takes hex ("0x1p3"); refuse it, so only plain decimals pass. */
+    // strtod also takes hex ("0x1p3"); refused, so only plain decimals pass.
     if (end == en->value || *end != '\0' || errno == ERANGE || !isfinite(v) ||
         strpbrk(en->value, "xX") != NULL)
         return fail(c, CONFIG_EVALUE, "%s:%d: key '%s': '%s' is not a finite decimal number",
@@ -321,7 +314,7 @@ int config_get_str(struct config *c, const char *key, const char *def, char *out
     return CONFIG_OK;
 }
 
-/* A required whole number: CONFIG_EMISSING if absent. */
+// Like config_get_int, but CONFIG_EMISSING if the key is absent.
 static int get_required_int(struct config *c, const char *key, int64_t *out)
 {
     struct config_entry *en;
@@ -353,7 +346,7 @@ int config_seed(struct config *c, uint64_t *seed)
         return fail(c, CONFIG_EVALUE, "%s: key 'run.base_seed' must be 1 or more", c->name);
     if (repeat < 0)
         return fail(c, CONFIG_EVALUE, "%s: key 'run.repeat' must be 0 or more", c->name);
-    /* Both are at most INT64_MAX, so their sum fits in a uint64_t without wrapping. */
+    // Both are at most INT64_MAX, so their sum fits in a uint64_t without wrapping.
     *seed = (uint64_t)base + (uint64_t)repeat;
     return CONFIG_OK;
 }
@@ -370,7 +363,7 @@ int config_finish(struct config *c, const char *process)
         const struct config_entry *en = &c->e[i];
         int mine = strncmp(en->key, process, plen) == 0 && en->key[plen] == '.';
         int run = strncmp(en->key, "run.", 4) == 0;
-        /* The seed keys are every process's business, whether or not it reads the seed. */
+        // The seed keys are every process's business, whether or not it reads the seed.
         int seed_key = strcmp(en->key, "run.base_seed") == 0 ||
                        strcmp(en->key, "run.repeat") == 0;
         if ((mine || run) && !en->used && !seed_key)

@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
-# qnx/start-guest.sh: start the QNX guest in QEMU, headless, in the background, and wait until
-# SSH answers. The serial console goes to $GUEST_SERIAL_LOG (the previous one is kept as .prev).
-#
-# The QEMU command line follows the one the SDP's own run script builds for mkqnximage images
-# ($QNX_SDP/host/common/mkqnximage/qemu/runimage): same disk, kernel (the image's IFS),
-# CPU, memory and random-number device. One difference: that script uses bridge networking,
-# which needs root to set up on the host (a setuid helper and /etc/qemu/bridge.conf). Here
-# QEMU's user-mode networking is used instead, which needs no root: the guest gets its address
-# from QEMU's built-in DHCP server, and only the guest's SSH port is reachable from the host,
-# forwarded to 127.0.0.1:$GUEST_SSH_PORT.
+# Starts the QNX guest in QEMU, headless, and waits until SSH answers.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
@@ -49,6 +40,8 @@ args=(
     -smp "$GUEST_VCPUS" "${cpu_args[@]}"
     -m "${GUEST_RAM_MB}M"
     -drive "file=$out/disk-qemu.vmdk,if=ide,id=drv0"
+    # User-mode networking needs no root on the host (bridging would); only SSH is forwarded,
+    # to 127.0.0.1:$GUEST_SSH_PORT.
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$GUEST_SSH_PORT-:22"
     -device "virtio-net-pci,netdev=net0,mac=$mac"
     -object rng-random,filename=/dev/urandom,id=rng0

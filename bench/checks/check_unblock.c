@@ -1,46 +1,13 @@
-/*
- * bench/checks/check_unblock.c: how TimerTimeout() behaves on a channel made with
- * _NTO_CHF_UNBLOCK, for a client that is SEND-blocked and one that is REPLY-blocked; and does a
- * slow single-threaded server reply before it sees the unblock?
- *
- * Plan ("Camera hang", the exception; "A slow frame is a missed frame"): on an _NTO_CHF_UNBLOCK
- * channel (resource managers such as camd use one),
- *   - a client whose message the server has already received (REPLY-blocked) stays blocked
- *     after its TimerTimeout() fires, until the server replies; a slow server's reply then
- *     arrives late but successful, and the server sees the unblock pulse only after replying;
- *   - a client whose message has not been received yet (SEND-blocked) is freed at its deadline
- *     with ETIMEDOUT.
- * The same is run on a channel without the flag, for contrast: there the REPLY-blocked client
- * should be freed at its deadline too, and the server's late reply should fail.
- *
- * Timeline of each case (times from the start):
- *     0 ms  client A sends, deadline 100 ms. The server receives it at once, then takes
- *           300 ms (it sleeps: a slow server) before replying.
- *    50 ms  client B sends, deadline 100 ms. The server is busy with A, so B waits to be
- *           received (SEND-blocked).
- * The server thread logs when it received each message, when it replied (and whether
- * MsgReply() succeeded), and when it received any pulse.
- *
- * QNX calls (com.qnx.doc.neutrino.lib_ref/topic/...), besides bench.h and checks.h:
- *   ChannelCreate(_NTO_CHF_UNBLOCK)  c/channelcreate.html: "Deliver a pulse when a thread that's
- *                    REPLY-blocked on a channel attempts to unblock before its message is replied
- *                    to ... Setting the _NTO_CHF_UNBLOCK bit in flags prevents a thread that's in
- *                    the REPLY-blocked state from unblocking." The pulse's code is
- *                    _PULSE_CODE_UNBLOCK and its value is the rcvid of the message.
- *   TimerTimeout()   t/timertimeout.html: "MsgSend*() doesn't unblock if the server has already
- *                    received the message via MsgReceive*() and has specified _NTO_CHF_UNBLOCK".
- *   MsgReceive()     m/msgreceive.html: returns 0 for a pulse, which fills a struct _pulse.
- *   MsgReply()       m/msgreply.html: ESRCH if the client "is no longer REPLY-blocked".
- *   ConnectDetach(coid), ChannelDestroy(chid)
- *                          c/connectdetach.html, c/channeldestroy.html: close the connection and
- *                          remove the channel once a case is done.
- *   pthread_create(), pthread_join()  p/pthread_create.html, p/pthread_join.html.
- */
+// Check: TimerTimeout() on an _NTO_CHF_UNBLOCK channel, SEND- and REPLY-blocked clients.
+
 #include "checks.h"
 
-#define SERVER_WORK_NS 300000000   /* the slow server takes 300 ms per request */
-#define DEADLINE_NS    100000000   /* each client's TimerTimeout() deadline: 100 ms */
-#define B_DELAY_NS      50000000   /* client B sends 50 ms after client A */
+// the slow server takes 300 ms per request
+#define SERVER_WORK_NS 300000000
+// each client's TimerTimeout() deadline: 100 ms
+#define DEADLINE_NS    100000000
+// client B sends 50 ms after client A
+#define B_DELAY_NS      50000000
 #define MSG_QUIT        99
 
 static int64_t t0;
@@ -118,7 +85,7 @@ static void *client_thread(void *p)
     return NULL;
 }
 
-/* Run one case; fills a and b. Returns 0, or -1 if a call failed. */
+// Run one case; fills a and b. Returns 0, or -1 if a call failed.
 static int run_case(unsigned flags, struct client *a, struct client *b)
 {
     memset(&slog, 0, sizeof slog);
@@ -130,7 +97,8 @@ static int run_case(unsigned flags, struct client *a, struct client *b)
     *a = (struct client){ .name = 'A', .delay_ns = 0 };
     *b = (struct client){ .name = 'B', .delay_ns = B_DELAY_NS };
     pthread_t ts, ta, tb;
-    t0 = bench_now_ns() + 20000000;   /* start 20 ms from now, once every thread is ready */
+    // start 20 ms from now, once every thread is ready
+    t0 = bench_now_ns() + 20000000;
     if (pthread_create(&ts, NULL, server_thread, NULL) != EOK ||
         pthread_create(&ta, NULL, client_thread, a) != EOK ||
         pthread_create(&tb, NULL, client_thread, b) != EOK) {
@@ -139,7 +107,8 @@ static int run_case(unsigned flags, struct client *a, struct client *b)
     }
     pthread_join(ta, NULL);
     pthread_join(tb, NULL);
-    bench_sleep_ns(50000000);   /* 50 ms: let the server take any pulse still queued */
+    // 50 ms: let the server take any pulse still queued
+    bench_sleep_ns(50000000);
     int coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
     char quit = MSG_QUIT;
     if (coid == -1 || MsgSend(coid, &quit, 1, NULL, 0) == -1) {
@@ -165,7 +134,7 @@ static int run_case(unsigned flags, struct client *a, struct client *b)
     return 0;
 }
 
-/* Index of the first log line starting with prefix, or -1. */
+// Index of the first log line starting with prefix, or -1.
 static int find_event(const char *prefix)
 {
     for (int i = 0; i < slog.n; i++)
@@ -189,11 +158,15 @@ int main(void)
     int i_reply = find_event("server replied to client A: MsgReply() succeeded");
     int i_pulse = find_event("server received a pulse, code");
     int unblock_ok =
-        a.rc == 0 && a_wait >= SERVER_WORK_NS / 1e6 - 1 &&     /* A: late but successful */
+        // A: late but successful
+        a.rc == 0 && a_wait >= SERVER_WORK_NS / 1e6 - 1 &&
         b.rc == -1 && b.err == ETIMEDOUT &&
-        b_wait < DEADLINE_NS / 1e6 + 20 &&                     /* B: freed at its deadline */
-        i_reply >= 0 && i_pulse > i_reply &&                   /* pulse seen after the reply */
-        find_event("server received client B") < 0;            /* B's message never received */
+        // B: freed at its deadline
+        b_wait < DEADLINE_NS / 1e6 + 20 &&
+        // pulse seen after the reply
+        i_reply >= 0 && i_pulse > i_reply &&
+        // B's message never received
+        find_event("server received client B") < 0;
     printf("  => REPLY-blocked client A: %s after %.1f ms; SEND-blocked client B: %s after "
            "%.1f ms; server saw the unblock pulse %s its reply to A\n",
            a.rc == 0 ? "OK" : bench_errname(a.err), a_wait,

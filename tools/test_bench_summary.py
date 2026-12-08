@@ -1,4 +1,4 @@
-"""Host tests for tools/bench_summary.py, on hand-made bench-request CSVs (not measurements)."""
+# Host tests for tools/bench_summary.py, on hand-made bench-request CSVs (not measurements).
 
 import io
 import os
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import bench_summary
 
-STAMP = """# stamp: 1
+STAMP = '''# stamp: 1
 # format: bench-request
 # writer: bench-client
 # git_commit: 0123456789abcdef0123456789abcdef01234567
@@ -27,12 +27,12 @@ STAMP = """# stamp: 1
 # config: run.repeat = 0
 # config: bench.inheritance  = {inh}   # a comment
 seq,t_send_ns,t_reply_ns,outcome,err,server_prio
-"""
+'''
 
 
+# A bench-request CSV whose ok rows have the given waits (ms) and server priority, then
+# timeouts and errors.
 def make_csv(name, inh, waits_ms, timeouts=0, errors=0, prio=50):
-    """A bench-request CSV whose ok rows have the given waits (ms) and server priority, then
-    timeouts and errors."""
     rows = []
     t = 1000
     for w in waits_ms:
@@ -49,13 +49,15 @@ def make_csv(name, inh, waits_ms, timeouts=0, errors=0, prio=50):
 
 class PercentileTests(unittest.TestCase):
     def test_nearest_rank(self):
-        v = list(range(1, 101))            # 1..100
+        # 1..100
+        v = list(range(1, 101))
         self.assertEqual(bench_summary.percentile(v, 50), 50)
         self.assertEqual(bench_summary.percentile(v, 95), 95)
         self.assertEqual(bench_summary.percentile(v, 99), 99)
         self.assertEqual(bench_summary.percentile(v, 100), 100)
         self.assertEqual(bench_summary.percentile([7], 50), 7)
-        self.assertEqual(bench_summary.percentile([1, 2, 3], 50), 2)   # rank ceil(1.5) = 2
+        # rank ceil(1.5) = 2
+        self.assertEqual(bench_summary.percentile([1, 2, 3], 50), 2)
 
 
 class SummaryTests(unittest.TestCase):
@@ -67,7 +69,8 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((s["requests"], s["ok"], s["timeout"], s["error"]), (7, 4, 2, 1))
         self.assertAlmostEqual(s["median"], 2.0)
         self.assertAlmostEqual(s["max"], 4.0)
-        self.assertEqual(s["server_prio"], {"50": 4})   # answered requests only
+        # answered requests only
+        self.assertEqual(s["server_prio"], {"50": 4})
 
     def test_no_answered_requests(self):
         s = bench_summary.summarise(make_csv("off.conf", "off", [], timeouts=3))

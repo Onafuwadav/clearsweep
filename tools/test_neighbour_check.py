@@ -1,9 +1,5 @@
-"""Unit tests for tools/neighbour_check.py on synthetic stacks built inside each test.
-
-The stacks are synthetic: one random grey pattern, blurred more the further a plane is from
-a chosen sharpest plane, so the sharpest plane and the z differences are known in advance.
-No real data is read. Run with: python3 -m unittest discover -s tools -p "test_*.py"
-"""
+# Unit tests for tools/neighbour_check.py on synthetic stacks: one random pattern blurred more
+# further from a chosen sharpest plane, so the answers are known in advance; no real data is read.
 import contextlib
 import io
 import os
@@ -16,41 +12,49 @@ import numpy as np
 
 import neighbour_check as nc
 
-W, H = 40, 32            # small frames keep the tests fast; the script reads sizes from the index
+# small frames keep the tests fast; the script reads sizes from the index
+W, H = 40, 32
 PLANES = 9
-SPACING = 10             # steps between planes, as in the real blood tiles
+# steps between planes, as in the real blood tiles
+SPACING = 10
 UM_PER_STEP = 0.05
 
 # Synthetic grid, listed in the snake order expected with rows sharing one y:
 # (x, y, z of the tile's lowest plane in steps, index of the sharpest plane)
 GRID = [
-    (0, 0, -1000, 4),        # sharpest z -960
-    (1000, 0, -1000, 0),     # -1000: lowest plane; dz -40 steps = -2.0 um, exactly the threshold
-    (2000, 0, -900, 8),      # -820: highest plane; dz +180 = +9.0 um
-    (2000, 800, -900, 7),    # -830; dz -10 = -0.5 um
-    (1000, 800, -1500, 3),   # -1470; dz -640 = -32.0 um
-    (0, 800, -1500, 5),      # -1450; dz +20 = +1.0 um
+    # sharpest z -960
+    (0, 0, -1000, 4),
+    # -1000: lowest plane; dz -40 steps = -2.0 um, exactly the threshold
+    (1000, 0, -1000, 0),
+    # -820: highest plane; dz +180 = +9.0 um
+    (2000, 0, -900, 8),
+    # -830; dz -10 = -0.5 um
+    (2000, 800, -900, 7),
+    # -1470; dz -640 = -32.0 um
+    (1000, 800, -1500, 3),
+    # -1450; dz +20 = +1.0 um
+    (0, 800, -1500, 5),
 ]
 EXPECTED_DZ_UM = [None, -2.0, 9.0, -0.5, -32.0, 1.0]
 
 
+# Blur img (float array) by averaging each pixel with its 4 neighbours, `times` times.
 def box_blur(img, times):
-    """Blur img (float array) by averaging each pixel with its 4 neighbours, `times` times."""
     for _ in range(times):
         p = np.pad(img, 1, mode="edge")
         img = (p[1:-1, 1:-1] + p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:]) / 5.0
     return img
 
 
+# PLANES synthetic frames (uint8, H x W); plane `best` is the sharp one.
 def synthetic_stack(best, seed):
-    """PLANES synthetic frames (uint8, H x W); plane `best` is the sharp one."""
     sharp = np.random.default_rng(seed).integers(0, 256, size=(H, W)).astype(np.float64)
     return [np.clip(np.rint(box_blur(sharp, 2 * abs(i - best))), 0, 255).astype(np.uint8)
             for i in range(PLANES)]
 
 
+# Write synthetic frames and an index.txt in the converter's format under root.
 def write_frames(root, grid, um_per_step=UM_PER_STEP, extra_rows=()):
-    """Write synthetic frames and an index.txt in the converter's format under root."""
     lines = ["# ClearSweep frame index, written by tools/convert.py",
              "# git_commit: " + "a" * 40,
              f"# um_per_step: {um_per_step}",
@@ -86,9 +90,7 @@ class TempDirTest(unittest.TestCase):
 
 class BrennerTest(unittest.TestCase):
     def test_hand_worked(self):
-        # Row 0: [0 0 3 3]: c=0: (3-0)^2 = 9; c=1: (3-0)^2 = 9; row total 18.
-        # Row 1: [1 2 3 4]: c=0: (3-1)^2 = 4; c=1: (4-2)^2 = 4; row total 8.
-        # Whole frame: 18 + 8 = 26.
+        # Row [0 0 3 3]: (3-0)^2 + (3-0)^2 = 18; row [1 2 3 4]: (3-1)^2 + (4-2)^2 = 8; frame 26.
         img = np.array([[0, 0, 3, 3], [1, 2, 3, 4]], dtype=np.uint8)
         self.assertEqual(nc.brenner(img), 26)
 
@@ -184,7 +186,8 @@ class EndToEndTest(TempDirTest):
     def test_threshold_option(self):
         write_frames(self.frames, GRID)
         _, counts = self.run_check(commit="c" * 40, threshold_um=0.75)
-        self.assertEqual(counts["pairs_over_threshold"], 4)   # 2.0, 9.0, 32.0, 1.0
+        # 2.0, 9.0, 32.0, 1.0
+        self.assertEqual(counts["pairs_over_threshold"], 4)
 
     def test_um_per_step_override(self):
         write_frames(self.frames, GRID)

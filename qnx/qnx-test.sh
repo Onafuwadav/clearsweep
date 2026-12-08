@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
-# qnx/qnx-test.sh <program...>: copy QNX test programs into the guest and run each one there.
-# Each program is a path under build/qnx/ (for example bench/hello). It is copied to the same
-# path under $GUEST_WORK_DIR/qnx/ with qnx/deploy.sh, then run with qnx/guest.sh, from that
-# folder. A program passes if it exits 0.
-# Also copied there first, for tests that start a ClearSweep process: the built processes
-# (build/qnx/bin/ -> bin/), the test fixtures (tests/fixtures/ -> tests/fixtures/) and the
-# reference focus table (results/reference-focus.csv -> results/, for test_focusd).
-# Prints "qnx-test: N passed, M failed" and exits 1 if any failed.
-#
-# Holds the guest lock for the whole run, so another caller cannot use the guest between the
-# copy and the runs.
+# qnx-test.sh <program...>: copies QNX test programs into the guest, runs each; 1 if any fail.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 

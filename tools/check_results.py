@@ -1,22 +1,6 @@
 #!/usr/bin/env python3
-"""Check that every CSV under a folder has a complete stamp and the right columns.
-
-Usage:
-    python3 tools/check_results.py FOLDER [--every-format]
-    make check-results RESULTS=FOLDER          (FOLDER defaults to results)
-
-The rules are in docs/results-format.md ("What tools/check_results.py checks"). The column
-lists are read from that file's "### Format `name`" tables, so the doc is the only place
-they are written down. A format may also accept an older column line, exactly as it was before
-a column was added (OLDER_COLUMNS below), so files written before the change still pass.
-
---every-format also requires at least one CSV of every format in the doc; `make test` uses it
-on the CSVs that tests/test_stamp.c writes with lib/stamp, so a format missing on either side
-is caught.
-
-Prints one line per problem and exits 1 if there is any, 2 if the folder or the doc cannot be
-read, 0 otherwise.
-"""
+# Results folder -> one line per CSV problem (stamp, columns); exit 0 clean, 1 problems, 2
+# unreadable.
 import argparse
 import re
 import sys
@@ -27,33 +11,28 @@ DESCRIPTION = 'Check that every CSV under a folder has a complete stamp and the 
 REPO = Path(__file__).resolve().parent.parent
 DOC = REPO / "docs" / "results-format.md"
 
-# The stamp lines, in order (docs/results-format.md, "The stamp"); then the "# config:" lines.
+# The stamp lines, in order; then the "# config:" lines.
 STAMP_FIELDS = [
     "stamp", "format", "writer", "git_commit", "config_file", "seed", "qemu_version",
     "qemu_args", "host_cpu", "kvm", "vcpus", "guest_ram_mb", "config_lines",
 ]
 
-# Host-analysis CSVs that are not in any format of docs/results-format.md: they are written on
-# the host by their own tool, with that tool's own header. Each is named by its path relative to
-# the folder being checked (so the same name in a subfolder is not exempt), with the tool that
-# writes it. An exempt file is not checked against a format, but its leading '#' lines must still
-# hold "# git_commit: <40 lower-case hex characters>", so it still says which code made it.
+# Host-analysis CSVs in no format, by path relative to the checked folder, with their writer.
+# Not format-checked, but their leading '#' lines must still hold a 40-hex "# git_commit:".
 EXEMPT = {
     "neighbour_check.csv": "tools/neighbour_check.py (task 03, the neighbour check)",
     "m1-metrics.csv": "tests/test_focus.c via make m1 (task 06, measurement 1)",
-    # Measurement 6, offline half: host results with no QEMU facts to stamp (task 19;
-    # docs/notes/decisions.md, "Reference focus for the analysis").
+    # Offline host results with no QEMU facts to stamp.
     "m6-offline.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
     "m6-guard.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
     "m6-fit.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
     "reference-focus.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
 }
 
-# Older column lines still accepted, by format: files written before a column was added to the
-# doc's table. Each entry is the whole column line as it was, so only that exact older layout
-# passes; any other difference from the doc's table still fails.
+# Older column lines still accepted, by format: each whole line exactly as it was before a column
+# was added, so only that layout passes and files written before the change still check.
 OLDER_COLUMNS = {
-    # Before task 24 added centre_offset_um (docs/notes/decisions.md, "Drift tracking (m24)").
+    # Before centre_offset_um was added.
     "scand-tile": [["scan_pos", "tile", "attempt", "reason", "sweep_id", "t_start_ns",
                     "t_end_ns", "status", "peak_z_um", "tile_result", "pings"]],
 }
@@ -73,27 +52,28 @@ COUNT = re.compile(r"^[0-9]+$")
 
 # The closing stamp line, last in every file: superd's ping count when the file was written.
 CLOSING = "# pings: "
-PINGS_NONE_FORMAT = "bench-request"   # the only format that may close with "# pings: none"
+# the only format that may close with "# pings: none"
+PINGS_NONE_FORMAT = "bench-request"
 
 
+# The format document could not be read or has no usable format tables.
 class DocError(Exception):
-    """docs/results-format.md could not be read or has no usable format tables."""
+    pass
 
 
+# format document -> {format name: [column names]} from each "### Format `name`" heading's first
+# table, rows with a backticked first cell only; the column lists are written in one place only.
 def load_formats(doc_path=DOC):
-    """Return {format name: [column names]} from the doc's "### Format `name`" tables.
-
-    Only the first table after each heading is read, and only rows whose first cell is a name
-    in backticks (so the header and separator rows are skipped).
-    """
     try:
         lines = Path(doc_path).read_text(encoding="utf-8").splitlines()
     except OSError as e:
         raise DocError(f"{doc_path}: {e}") from e
     formats = {}
-    current = None       # format whose table we are looking for or reading
+    # format whose table we are looking for or reading
+    current = None
     in_table = False
-    in_code = False      # inside a ``` block, where '#' lines are not headings
+    # inside a ``` block, where '#' lines are not headings
+    in_code = False
     for line in lines:
         if line.startswith("```"):
             in_code = not in_code
@@ -109,7 +89,8 @@ def load_formats(doc_path=DOC):
             in_table = False
             continue
         if line.startswith("#"):
-            current = None   # any other heading ends the format's section
+            # any other heading ends the format's section
+            current = None
             continue
         if current is None:
             continue
@@ -119,7 +100,8 @@ def load_formats(doc_path=DOC):
             if c:
                 formats[current].append(c.group(1))
         elif in_table:
-            current = None   # the first table has ended
+            # the first table has ended
+            current = None
             in_table = False
     if not formats:
         raise DocError(f"{doc_path}: no '### Format' tables found")
@@ -131,8 +113,8 @@ def load_formats(doc_path=DOC):
     return formats
 
 
+# Check the "# config:" lines' content and that the seed is base seed + repeat.
 def check_config(config_lines, stamp, problems):
-    """Check the "# config:" lines' content and that the seed is base seed + repeat."""
     seen = {}
     for n, text in config_lines:
         body = text.split("#", 1)[0].strip()
@@ -166,12 +148,13 @@ def check_config(config_lines, stamp, problems):
                                f"({base} + {repeat})"))
 
 
+# Check one CSV's text. Returns (format name or None, [(line number or None, message)]).
 def check_text(text, formats):
-    """Check one CSV's text. Returns (format name or None, [(line number or None, message)])."""
     problems = []
     lines = text.split("\n")
     if lines and lines[-1] == "":
-        lines.pop()                  # the final newline does not start another line
+        # the final newline does not start another line
+        lines.pop()
     i = 0
 
     # 1. The stamp lines, in order, each non-empty.
@@ -233,7 +216,8 @@ def check_text(text, formats):
     if fmt in formats:
         cols = formats[fmt]
         if got != cols and got in OLDER_COLUMNS.get(fmt, []):
-            pass   # a file written before a column was added: accepted as it is
+            # a file written before a column was added: accepted as it is
+            pass
         elif got != cols:
             missing = [c for c in cols if c not in got]
             extra = [c for c in got if c not in cols]
@@ -276,8 +260,8 @@ def check_text(text, formats):
     return fmt, problems
 
 
+# An exempt file's only check: a "# git_commit:" line among its leading '#' lines.
 def check_exempt(text):
-    """An exempt file's only check: a "# git_commit:" line among its leading '#' lines."""
     for line in text.split("\n"):
         if not line.startswith("#"):
             break
@@ -286,11 +270,8 @@ def check_exempt(text):
     return [(None, "exempt file has no '# git_commit: <40 hex>' line in its header")]
 
 
+# folder -> (files, exempt files, [problem lines]); with every_format, one CSV of each is required.
 def check_folder(folder, formats, every_format=False):
-    """Check every .csv under folder.
-
-    Returns (number of files, number of them exempt, [problem lines]).
-    """
     out = []
     seen_formats = set()
     exempt = 0

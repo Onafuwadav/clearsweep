@@ -1,40 +1,5 @@
-/*
- * bench/client.c: the benchmark's high-priority client, a stand-in for focusd.
- *
- *     client -c <config file> -a <address file> -r <run-info.txt> -o <output CSV>
- *
- * Priority 50 (SCHED_FIFO), pinned to core 0. It reads the server's address ("<pid> <chid>")
- * from the address file, connects, then sends bench.requests requests, one every T = 33.3 ms.
- * Before each send it sets a TimerTimeout() deadline of bench.deadline_ms. It records when each
- * request was sent, when the send returned, and whether it was answered, timed out or failed.
- *
- * Rows stay in memory while requests are being sent (nothing touches the disk mid-run). After
- * the last request it writes them as a stamped CSV in the `bench-request` format
- * (docs/results-format.md), through a temporary file renamed into place. The `server_prio`
- * column is the priority the server's reply says it ran at while working (answered requests
- * only), so the CSV itself shows whether inheritance happened.
- *
- * Its own checks: no row's reply time is before its send time, and no request ended in an error other than a
- * timeout (an error means the server is gone, so the run is broken). If any check fails it
- * writes no CSV, prints how many failed and exits 1.
- *
- * QNX calls (com.qnx.doc.neutrino.lib_ref/topic/...), besides those in bench.h:
- *   ConnectAttach(0, pid, chid, _NTO_SIDE_CHANNEL, 0)
- *                         c/connectattach.html: connect to the server's channel. Returns a
- *                         connection ID (coid) to send on. _NTO_SIDE_CHANNEL keeps it out of the
- *                         file-descriptor numbers, as the page recommends.
- *   TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL)
- *                         t/timertimeout.html: a deadline for the next blocking kernel call:
- *                         if this thread is still waiting to be received (SEND-blocked) or
- *                         waiting for the reply (REPLY-blocked) ns nanoseconds from now, the
- *                         call fails with ETIMEDOUT. NULL for the event means "just unblock".
- *                         The timeout is relative to the TimerTimeout() call, is one-shot, and
- *                         is cleared by the next kernel call, so it is set right before MsgSend().
- *   MsgSend(coid, smsg, sbytes, rmsg, rbytes)
- *                         m/msgsend.html: send a message and wait for the reply. Returns the
- *                         server's status, or -1 with errno (ETIMEDOUT, or ESRCH if the server
- *                         died, EBADF if the connection is gone).
- */
+// Benchmark client (focusd stand-in): timed requests at 50 on core 0 -> bench-request CSV.
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,18 +13,21 @@
 static struct config cfg;
 static struct stamp_run_info ri;
 
-/* One request's record; becomes one CSV row. */
+// One request's record; becomes one CSV row.
 struct row {
     int64_t t_send_ns;
     int64_t t_reply_ns;
-    int     outcome;        /* 0 ok, 1 timeout, 2 error */
-    int     err;            /* errno, if not ok */
-    int     server_prio;    /* the server's priority while working, from the reply (ok only) */
+    // 0 ok, 1 timeout, 2 error
+    int     outcome;
+    // errno, if not ok
+    int     err;
+    // the server's priority while working, from the reply (ok only)
+    int     server_prio;
 };
 
 static const char *const outcome_name[] = { "ok", "timeout", "error" };
 
-/* Wait up to 10 s for the server's address file, then read "<pid> <chid>". */
+// Wait up to 10 s for the server's address file, then read "<pid> <chid>".
 static int read_address(const char *path, int *pid, int *chid)
 {
     for (int tries = 0; tries < 100; tries++) {
@@ -70,7 +38,8 @@ static int read_address(const char *path, int *pid, int *chid)
             if (n == 2)
                 return 0;
         }
-        bench_sleep_ns(100000000);  /* 100 ms */
+        // 100 ms
+        bench_sleep_ns(100000000);
     }
     return -1;
 }
@@ -88,7 +57,8 @@ static int write_csv(const char *path, const struct row *rows, long n)
     int rc = stamp_write(f, STAMP_BENCH_REQUEST, "bench-client", &cfg, &ri, err, sizeof err);
     for (long i = 0; rc == STAMP_OK && i < n; i++) {
         const struct row *r = &rows[i];
-        char prio[16] = "";   /* server_prio: only for answered requests */
+        // server_prio: only for answered requests
+        char prio[16] = "";
         if (r->outcome == 0)
             snprintf(prio, sizeof prio, "%d", r->server_prio);
         if (fprintf(f, "%ld,%lld,%lld,%s,%s,%s\n", i + 1, (long long)r->t_send_ns,
@@ -130,7 +100,7 @@ int main(int argc, char **argv)
                 "-o <output CSV>\n");
         return 2;
     }
-    /* Everything that can fail before the run is checked first. */
+    // Everything that can fail before the run is checked first.
     if (bench_load(&cfg, conf, &s) != 0)
         return 1;
     if (stamp_read_run_info(&ri, runinfo) != STAMP_OK) {
@@ -148,6 +118,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "client: no server address in %s after 10 s\n", addr);
         return 1;
     }
+    // A side-channel connection to the server's channel, so it never clashes with file descriptors.
     int coid = ConnectAttach(0, pid, chid, _NTO_SIDE_CHANNEL, 0);
     if (coid == -1) {
         perror("client: ConnectAttach");
@@ -167,8 +138,8 @@ int main(int argc, char **argv)
     fflush(stdout);
 
     const uint64_t deadline_ns = (uint64_t)(s.deadline_ms * 1e6 + 0.5);
-    /* Request k is due at t_start + k*T. If a request is late (a long wait before it), the next
-     * one is sent at once rather than skipped, so every request is counted. */
+    // Request k is due at t_start + k*T. If a request is late (a long wait before it), the next
+    // one is sent at once rather than skipped, so every request is counted.
     const int64_t t_start = bench_now_ns() + BENCH_PERIOD_NS;
     for (long i = 0; i < s.requests; i++) {
         bench_sleep_until(t_start + (int64_t)i * BENCH_PERIOD_NS);
@@ -177,6 +148,7 @@ int main(int argc, char **argv)
         struct row *r = &rows[i];
 
         r->t_send_ns = bench_now_ns();
+        // Bounds only the next kernel call, this MsgSend(): ETIMEDOUT past bench.deadline_ms.
         TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL,
                      &deadline_ns, NULL);
         long st = MsgSend(coid, &msg, sizeof msg, &rep, sizeof rep);
@@ -185,7 +157,8 @@ int main(int argc, char **argv)
             r->err = errno;
             r->outcome = (r->err == ETIMEDOUT) ? 1 : 2;
         } else if (rep.seq != msg.seq) {
-            r->err = EBADMSG;   /* a reply to another request: should never happen */
+            // a reply to another request: should never happen
+            r->err = EBADMSG;
             r->outcome = 2;
         } else {
             r->outcome = 0;
@@ -193,7 +166,7 @@ int main(int argc, char **argv)
         }
     }
 
-    /* Summary, and the client's own checks. */
+    // Summary, and the client's own checks.
     long n_ok = 0, n_timeout = 0, n_error = 0;
     static long by_prio[256];
     for (long i = 0; i < s.requests; i++) {

@@ -1,70 +1,8 @@
 #!/bin/sh
-# tools/run_matrix: run measurement configs one after another in the QNX guest, unattended
-# (task 14; docs/plan.md, "Runs are unattended", "One stuck run cannot waste a night",
-# "Guest setup for every run").
-#
-#   sh run_matrix [-n <sweeps>] [-R] [-C <console>] -b <bin folder> -f <frames folder>
-#                 -l <stacks.conf> -k <keys file> -r <run-info.txt> -o <out folder> <config>...
-#
-#   -b  the folder holding staged, superd, camd, focusd, scand, csctl, inspectd and af_client.
-#   -f  the converted frames (index.txt and the frames); -l stacks.conf, for superd.
-#   -k  the list of every config key the programs know (tools/config_keys.py writes it from
-#       the programs' own config_get_*() calls).
-#   -r  run-info.txt, for every CSV's stamp.
-#   -o  the batch's output folder (made if missing):
-#         runs/<config>/   a config that finished: its log/ folder of stamped CSVs, each
-#                          program's output (*.out) and run.txt (times, exit codes). Moved here
-#                          whole, only when every step passed (CLAUDE.md, hard rule 8);
-#         work/<config>/   the config being run now. Its file "started" is written when the
-#                          config starts and removed when it is moved to runs/ or failed/, so a
-#                          "started" found when run_matrix starts means the config was cut off
-#                          (a guest restart): it is moved to failed/, "interrupted by a guest
-#                          restart", and not run again unless -R;
-#         failed/<config>-<time>/  a config that failed or ran past its time limit, kept for
-#                          a look, never counted;
-#         run_matrix.log   one line per event; failed.txt, one line per failed config.
-#   -n  the dry run: at most this many sweeps per config (scand -N stops a scan by itself after
-#       that many finished tiles).
-#   -R  run configs that failed before in this batch again (by default they are skipped and
-#       listed, so a config that fails every time cannot eat the night).
-#   -C  the console device the progress lines go to (default /dev/ser1, the serial console
-#       QEMU writes to qnx-guest/serial.log, which qnx/watchdog.sh watches).
-#
-# For each config, in the order given:
-#   1. Skip it if runs/<config>/ exists (it already has stamped CSVs), or if it failed before
-#      in this batch (unless -R).
-#   2. Check every key in the whole file against the known keys (-k), so a typo under a
-#      process that is not started in this condition still fails; check its first line is
-#      "# mN:" with N 2 to 5. A bad config is logged as failed, naming the key, and not run.
-#   3. Restart every process, in the order of tools/qnx/scan-test-one.sh: superd (builds or
-#      reuses the frame store, makes the ping counters, waits for staged), staged; wait for
-#      /dev/cam0 (camd, started by superd); focusd; inspectd if inspectd.load_t is above 0.
-#      Every program writes its stamped CSVs into work/<config>/log.
-#   4. Run it, by the measurement on its first line:
-#        m2, m3: scand scans scand.tiles tiles of scand.stack with scand.method;
-#        m5:     csctl fault -c arms the config's fault (in the background, under the time
-#                limit), then the same scan;
-#        m4:     10 AUTOFOCUS requests (af_client -S <scand.stack> -m <scand.method>, each over
-#                the whole stack, from wherever the last one left the stage): measurement 4's
-#                "10 sweeps" on zea/8, which is one tile, so scand (one call per tile) cannot.
-#      After each sweep, one progress line goes to the console (-C). While waiting for a
-#      program, a "still running" line goes there too at least once a minute, so the console is
-#      silent only if the guest itself is stuck (qnx/watchdog.sh restarts the guest after 10
-#      silent minutes); a config that is merely stuck is ended by its own time limit.
-#   5. Stop inspectd, focusd, superd (which stops camd) and staged with SIGTERM; each must exit
-#      0 (camd and staged write their in-memory logs as they stop).
-#   6. If it all passed: write run.txt and move work/<config> to runs/<config>. Otherwise move
-#      it to failed/ and add a line to failed.txt.
-#   A config that runs past its time limit (below) is killed (SIGKILL to scand, af_client or csctl,
-#   then SIGTERM, and SIGKILL after 20 s, to the rest) and logged as failed; the next starts.
-#
-# Time limit per config, by measurement, in minutes: 3 times the longest expected length of
-# that measurement's configs, rounded up, as tools/matrix_summary.py worked it out from the dry
-# run (make matrix-dry, task 14: startup and stop + N x (one sweep + the XY move)). The m4
-# figure is generous: its one dry-run sweep included the first move from z -81 um up to zea/8,
-# which later sweeps do not repeat. The longest is camd's
-# LOG_MAX_MINUTES and inspectd's INSPECTD_LOG_MAX_MINUTES, so no config can outgrow their
-# in-memory logs; tools/test_run_matrix.py checks that they agree.
+# run_matrix [options] -o <out> <config>...: runs measurement configs one after another, unattended.
+
+# Per-config limits, minutes: 3 x the longest dry-run estimate (matrix_summary.py). The longest
+# must equal camd's and inspectd's in-memory log minutes (test_run_matrix.py checks).
 LIMIT_MIN_m2=8
 LIMIT_MIN_m3=32
 LIMIT_MIN_m4=31
@@ -72,10 +10,8 @@ LIMIT_MIN_m5=7
 M4_SWEEPS=10            # plan, measurement 4: 3 repeats x 10 sweeps
 STORE=/cs-matrix-frames
 PINGS=/cs-matrix-pings
-# For tools/test_run_matrix.py only, never set in the guest: RUN_MATRIX_TEST_DEV puts the
-# folder of the paths the programs make (/dev/shmem, /dev/cam0, /dev/focus, /dev/name/local)
-# somewhere the host test's stand-in programs can create them; RUN_MATRIX_TEST_LIMIT_S replaces
-# every config's time limit with that many seconds, so the test can see a limit reached.
+# Test hooks, never set in the guest: RUN_MATRIX_TEST_DEV moves the paths the programs make;
+# RUN_MATRIX_TEST_LIMIT_S replaces every time limit, so a test can reach one.
 DEV=${RUN_MATRIX_TEST_DEV:-/dev}
 
 usage() {
@@ -139,17 +75,15 @@ heartbeat() {
     fi
 }
 
-# is_run_matrix <pid>: true if that process is running and is a run_matrix: one of its
-# arguments is run_matrix or ends in /run_matrix. /proc/<pid>/cmdline holds a process's
-# arguments, separated by zero bytes (on QNX and on Linux alike).
+# is_run_matrix <pid>: true if it runs and one of its arguments (from /proc/<pid>/cmdline, zero-
+# separated) is run_matrix or ends in /run_matrix.
 is_run_matrix() {
     kill -0 "$1" 2>/dev/null && [ -r "/proc/$1/cmdline" ] &&
         tr '\000' '\n' < "/proc/$1/cmdline" | grep -q -e '^run_matrix$' -e '/run_matrix$'
 }
 
-# One run_matrix per batch at a time. After a guest restart the pid file of the run that was cut
-# off is still there, and its pid may now belong to some other process: only a live run_matrix
-# counts; any other pid file is stale and is replaced.
+# One run_matrix per batch. A pid file left by a run cut off by a guest restart may name another
+# process now: only a live run_matrix counts; any other pid file is replaced.
 if [ -f "$OUT/run_matrix.pid" ]; then
     old_pid=$(cat "$OUT/run_matrix.pid")
     if [ "$old_pid" != $$ ] && is_run_matrix "$old_pid"; then
@@ -231,9 +165,8 @@ leftovers() {
     return 1
 }
 
-# watch_scan <pid> <deadline, s since 1970> <output file>: wait for a scand, printing each new
-# "scand: position" line to the console, and a "still running" line after a minute without
-# one. Sets w_rc (scand's exit code) and timed_out.
+# watch_scan <pid> <deadline s> <out file>: waits for scand, copying each position line to the
+# console, a "still running" line after a silent minute. Sets w_rc and timed_out.
 watch_scan() {
     shown=0
     while kill -0 "$1" 2>/dev/null; do
@@ -275,7 +208,8 @@ wait_limit() {
     w_rc=$?
 }
 
-# run_one <config>: steps 2 to 6 above. Returns 0 if the config passed.
+# run_one <config>: check keys and '# mN:', restart every process, run, stop all (each must exit
+# 0); 0 only if all passed, the folder then moved whole to runs/, else to failed/.
 run_one() {
     conf=$1
     m=$(sed -n '1s/^#[ 	]*\(m[2-5]\)[ 	]*:.*/\1/p' "$conf")
@@ -351,6 +285,8 @@ run_one() {
     fi
     say "[$ci/$NCONF] $name: started ($m; method ${method:-?}, inspectd load ${load} x T); time limit $limit_min min"
 
+    # m4: 10 AUTOFOCUS requests by af_client over the whole one-tile zea/8 stack, which scand
+    # (one call per tile) cannot make; m2, m3, m5 run scand (m5 after csctl arms the fault).
     if [ "$fail" -eq 0 ] && [ "$m" = m4 ]; then
         want=$M4_SWEEPS
         [ "$nmax" -gt 0 ] && [ "$nmax" -lt "$want" ] && want=$nmax
@@ -370,7 +306,7 @@ run_one() {
     elif [ "$fail" -eq 0 ]; then
         if [ "$m" = m5 ]; then
             # In the background, under the config's time limit like scand and af_client, so a
-            # csctl that hangs fails this config, not the night (m14 review).
+            # csctl that hangs fails this config, not the night.
             "$BIN/csctl" fault -c "$conf" -f "$FRAMES" > "$work/csctl.out" 2>&1 &
             wait_limit $! "$deadline" "csctl fault"
             if [ "$w_rc" -ne 0 ]; then
@@ -423,9 +359,8 @@ n_done=0 n_skip=0 n_fail=0
 failed_now=
 say "start: $NCONF configs, output $OUT$( [ "$nmax" -gt 0 ] && echo ", DRY RUN: at most $nmax sweep(s) per config")"
 
-# A config whose "started" file is still in work/ was cut off by a guest restart (or by
-# run_matrix itself being killed): log it as failed and move it to failed/, so a config that
-# hangs or crashes the guest every time is tried once, not once per restart.
+# A "started" file left in work/ means a guest restart cut the config off: it goes to failed/,
+# so a config that hangs the guest every time is tried once, not once per restart.
 for st in "$OUT"/work/*/started; do
     [ -f "$st" ] || continue
     name=$(basename "$(dirname "$st")")

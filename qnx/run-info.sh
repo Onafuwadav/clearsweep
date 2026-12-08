@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
-# qnx/run-info.sh <output file>: write run-info.txt, the machine facts every stamped CSV copies
-# (docs/results-format.md, "run-info.txt"). The facts are read from the guest's running QEMU,
-# not from qnx/config.sh, so they describe the guest as it actually runs:
-#   git_commit    HEAD of this repo. Refused if the worktree has changes, or if build/qnx/ was
-#                 built from another commit (make qnx writes build/qnx/git-commit.txt).
-#   qemu_version  first line of "<running QEMU binary> --version"
-#   qemu_args     the running QEMU's full command line; the guest folder as "qnx-guest"
-#   host_cpu      "model name" from /proc/cpuinfo
-#   kvm           on if QEMU was started with -enable-kvm, otherwise off
-#   vcpus         the number after QEMU's -smp
-#   guest_ram_mb  the number after QEMU's -m, in MB
+# run-info.sh <file>: the running guest's machine facts and HEAD -> run-info.txt for every stamp.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 

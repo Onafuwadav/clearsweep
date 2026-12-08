@@ -1,104 +1,5 @@
 #!/usr/bin/env python3
-"""Measurement 6, offline half: the five-metric test (task 19). Host only, never QNX.
-
-    python3 tools/m6_offline.py --frames DIR [--picks FILE] [--out DIR] [--results]
-
-What it does, in order (agents/tasks/19-metric-test-offline.md):
-  1. Reads the frames' index.txt and picks the 20 test stacks: zea/8, USAF/11 and 18 blood tiles
-     drawn with the fixed seed STACK_SEED (the same list tools/m6_sheet.py shows the picker).
-  2. Reads the by-eye picks (docs/notes/by-eye-picks.csv). It refuses to run, and writes
-     nothing, if the file is missing, lacks any of the 20 stacks, or names a z that is not a
-     plane of that stack.
-  3. Scores every plane of the 20 stacks with the five metrics: the four C metrics of
-     lib/focus/focus.c, called through build/libfocus.so (tools/focuslib.py; not rewritten in
-     Python), and JPEG size (JPEG_LABEL below).
-  4. Works out Sun et al.'s five criteria for each stack, metric and condition: the real stack
-     ("original") and three SYNTHETIC changes of it ("dimmed", "noisy", "dark_frame").
-  5. Times each C metric on the host over every frame of index.txt (at least 1,000).
-  6. Applies the rule of docs/notes/decisions.md ("The loop's metric is chosen by the offline
-     test") and prints "Loop metric by the rule: <name>".
-  7. Runs the dark-frame guard on every plane of index.txt, and the peak fit on the 20 stacks.
-  8. Writes the reference focus table that tools/analyse.py reads.
-
-Outputs, all in --out (default build/m6/): m6-offline.csv, m6-offline.md, m6-rule.md,
-m6-guard.csv, m6-fit.csv, reference-focus.csv. Each starts with the same header: git commit,
-seeds, JPEG quality and its source, the JPEG-size label, the picks file's git hash, and the
-Python, numpy, Pillow and libjpeg versions.
-Nothing is written if any of the program's own checks fails (CLAUDE.md rule 8); it then prints
-how many failed and exits with code 1. --results (used by make m6-results) also refuses unless the
-worktree is clean and the picks file is committed, so the stamped commit really made the files.
-
-Lines of the .md files that hold a host timing number carry TIMING_MARK, so make m6-check can
-leave them out when it compares a rerun with the committed files (timing differs run to run).
-m6-rule.md also stores the four timings the rule used, at full precision, on one line starting
-RULE_TIMINGS_PREFIX. make m6-check passes the committed m6-rule.md with --rule-timings-from, so
-the rerun applies the rule's time test to those stored timings, not to its own; everything
-else is then compared exactly (docs/notes/decisions.md, "make m6-check and the rule's time
-test"). The program still times every frame on that rerun and reports it, marked as above.
-
----------------------------------------------------------------------------------------------
-Sun et al.'s criteria. The task names Y. Sun, S. Duthaler, B. J. Nelson, Microscopy Research and
-Technique 65(3), 139-149, 2004. The publisher's page could not be read (HTTP 403). The text used
-here is the authors' own copy on Yu Sun's lab page, https://amnl.mie.utoronto.ca/data/J7.pdf,
-read on 2026-12-05. Its printed title is "Autofocusing Algorithm Selection in Computer
-Microscopy" (the journal paper's is "Autofocusing in computer microscopy: selecting the optimal
-focus algorithm") and it prints no journal name, so it may be a different version of the paper.
-Section V, "Ranking Methodology", says (quoted):
-  - "these focus curves were normalized and the curves inverted with their peak as the global
-    minimum."
-  - "1) Accuracy: This criterion measures the distance between the best focus position, manually
-    determined by proficient microscope technicians, and the maximum of the focus curve."
-  - "2) Range: The range criterion describes the distance between two neighboring local minima
-    around the global maximum."
-  - "3) Number of false maxima: This criterion describes the number of maxima appearing in a
-    focus curve, excluding the global maximum."
-  - "4) Width: ... The width of a curve at 50% of its height is computed as the width of the
-    focus curve."
-  - "5) Noise level: ... the squares of the second derivatives are summed. The derivatives are
-    obtained by convolving the focus curve with the Laplacian operator [-1, 2, -1]. The value at
-    the peak is left out in order not to penalize algorithms with a small width."
-  - Section V.6 also defines an overall score (a Euclidean distance over normalised criterion
-    distances); it does not say how the distances are normalised, so it is not computed here.
-How each is computed here (the function criteria() below):
-  - z positions are in planes: z_steps / the stack's plane spacing in steps, so 1.0 = one plane.
-  - The sharpest frame ("the maximum of the focus curve") is the highest score; on a tie, the
-    lowest z (as tools/neighbour_check.py).
-  - Accuracy = |z of the sharpest frame - z of the by-eye pick|, in planes and in um.
-  - Range = z of the right-hand local minimum - z of the left-hand one. ASSUMPTION (the paper
-    gives no rule for flat stretches or curve ends): from the sharpest frame, step outwards while
-    the next frame's score is not higher than the current one; the frame where that stops is the
-    local minimum on that side (the stack's end frame if the score never rises again).
-  - False maxima: ASSUMPTION on what counts as one maximum. Runs of equal neighbouring scores are
-    merged into one point; a point higher than every neighbour it has (an end point has one) is a
-    maximum. The count excludes the one maximum holding the sharpest frame.
-  - Width: ASSUMPTION (the paper does not say what "normalized" or "its height" is measured
-    from): the curve is scaled to n = (s - min) / (max - min), so its height runs 0 to 1. From the
-    sharpest frame, on each side, the first frame with n < 0.5 is found and the 0.5 crossing is
-    placed by straight-line interpolation between it and the frame before it; if n never drops
-    below 0.5 on a side, that side's end frame is used. Width = right crossing - left crossing.
-    A flat curve (max = min) has n = 0 everywhere and width = the whole stack.
-  - Noise level: on the same scaled curve n, the sum over the inner frames i (1 .. N-2, frames in
-    z order, the sharpest frame left out) of (-n[i-1] + 2 n[i] - n[i+1])^2. ASSUMPTION: the
-    scaling is the one used for width; the paper's frames are evenly spaced, and so are these
-    except in the "dark_frame" condition, where the inserted frame halves one gap (the
-    convolution is still taken over the frames in order).
-  - Inverting the curve (the paper's normalised form has its peak as the minimum) does not change
-    any of these numbers, so it is not done.
-
----------------------------------------------------------------------------------------------
-The synthetic conditions (SYNTHETIC, labelled in every output; all seeded, so reruns are exact):
-  - dimmed: every pixel times DIM_FACTOR, rounded half up.                         ASSUMPTION
-  - noisy: every pixel plus Gaussian noise of sigma NOISE_SIGMA grey levels, rounded half up,
-    clipped to 0..255; seeded per stack and plane.                                 ASSUMPTION
-  - dark_frame: one near-black frame inserted into the stack: a copy of one of the stack's planes
-    (drawn with the seed) scaled to a mean of DARK_MEAN grey levels (half the guard's 20), plus
-    Gaussian noise of sigma DARK_SIGMA, rounded half up and clipped. It goes into a gap between
-    two neighbouring planes (drawn with the seed), at the midpoint of their z.      ASSUMPTION
-"Fooled" (used by the rule's second test): ASSUMPTION for dimmed and noisy, where the task does
-not define it: the metric's sharpest frame on the changed stack is not the one it picks on the
-original stack. For dark_frame: the metric picks the inserted near-black frame as sharpest (the
-task's own wording).
-"""
+# Frames and by-eye picks -> five-metric test of 20 stacks, loop-metric rule, reference focus.
 import argparse
 import ctypes
 import io
@@ -116,7 +17,8 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import focuslib  # noqa: E402
+# noqa: E402
+import focuslib
 
 DESCRIPTION = 'Measurement 6, offline half: the five-metric test. Host only, never QNX.'
 
@@ -130,15 +32,21 @@ FIXED_STACKS = ["zea/8", "USAF/11"]
 N_BLOOD = 18
 N_STACKS = len(FIXED_STACKS) + N_BLOOD
 
-# Seeds. Fixed numbers, chosen once for this task and written in every output.
-STACK_SEED = 19       # which 18 blood tiles
-NOISE_SEED = 1902     # the noisy condition
-DARK_SEED = 1903      # the dark_frame condition
+# Seeds: fixed once and written in every output, so reruns are exact. Which 18 blood tiles:
+STACK_SEED = 19
+# the noisy condition
+NOISE_SEED = 1902
+# the dark_frame condition
+DARK_SEED = 1903
 
-DIM_FACTOR = 0.5      # ASSUMPTION
-NOISE_SIGMA = 5.0     # grey levels; ASSUMPTION
-DARK_MEAN = 10.0      # grey levels, half the guard's dark_mean_min default (20); ASSUMPTION
-DARK_SIGMA = 2.0      # grey levels; ASSUMPTION
+# ASSUMPTION: dimmed = every pixel x 0.5, rounded half up.
+DIM_FACTOR = 0.5
+# ASSUMPTION: noisy adds Gaussian noise of sigma 5.0 grey levels, rounded half up, clipped.
+NOISE_SIGMA = 5.0
+# ASSUMPTION: the dark frame's mean is 10.0 grey levels, half the guard's 20.
+DARK_MEAN = 10.0
+# ASSUMPTION: the dark frame's noise sigma is 2.0 grey levels.
+DARK_SIGMA = 2.0
 
 JPEG_QUALITY = 75
 JPEG_QUALITY_SOURCE = (
@@ -152,9 +60,12 @@ JPEG_LABEL = ("jpeg_size: an approximation of OpenFlexure's colour hardware enco
 SYNTHETIC_LABEL = ("SYNTHETIC: the conditions dimmed, noisy and dark_frame are made-up changes of "
                    "the real stacks (seeded), not real frames")
 TIMING_MARK = "[host timing, not QNX]"
+# Host-timing lines carry TIMING_MARK so make m6-check can skip them; m6-rule.md stores the rule's
+# four timings on the RULE_TIMINGS_PREFIX line, so a rerun applies the rule to those exact values.
 RULE_TIMINGS_PREFIX = "Rule timings, ms per frame, full precision:"
 
-C_METRICS = list(focuslib.METRICS)                  # brenner, tenengrad, laplacian, normvar
+# brenner, tenengrad, laplacian, normvar
+C_METRICS = list(focuslib.METRICS)
 METRICS = C_METRICS + ["jpeg_size"]
 CONDITIONS = ["original", "dimmed", "noisy", "dark_frame"]
 MIN_TIMED_FRAMES = 1000
@@ -166,26 +77,27 @@ CRITERIA_SOURCE = ("Sun, Duthaler, Nelson; authors' copy https://amnl.mie.utoron
                    "and its ASSUMPTIONs")
 
 
+# A problem that stops the program before anything is written (exit code 1).
 class M6Error(Exception):
-    """A problem that stops the program before anything is written (exit code 1)."""
+    pass
 
 
+# The picks file is missing or incomplete: refuse, write nothing.
 class PicksError(M6Error):
-    """The picks file is missing or incomplete: refuse, write nothing."""
+    pass
 
 
 # ================================================================ index and stacks
 
+# The name used for a stack everywhere: zea/8, USAF/11 or tile_example/<x>_<y>.
 def stack_id(row):
-    """The name used for a stack everywhere in measurement 6: zea/8, USAF/11 or
-    tile_example/<x>_<y>."""
     if row["stack"] == BLOOD:
         return f"{BLOOD}/{row['tile_x']}_{row['tile_y']}"
     return row["stack"]
 
 
+# frames_dir/index.txt -> (um_per_step, {stack id: [rows sorted by z_steps]}).
 def read_index(frames_dir):
-    """frames_dir/index.txt -> (um_per_step, {stack id: [rows sorted by z_steps]})."""
     path = Path(frames_dir) / "index.txt"
     try:
         lines = path.read_text().splitlines()
@@ -224,19 +136,17 @@ def read_index(frames_dir):
     return um_per_step, stacks
 
 
+# The stack's plane spacing in steps; every gap must be the same.
 def spacing_steps(rows):
-    """The stack's plane spacing in steps; every gap must be the same."""
     gaps = {b["z_steps"] - a["z_steps"] for a, b in zip(rows, rows[1:])}
     if len(gaps) != 1:
         raise M6Error(f"stack {stack_id(rows[0])}: planes are not evenly spaced ({sorted(gaps)})")
     return gaps.pop()
 
 
+# stacks -> the 20 test stacks: zea/8, USAF/11, then 18 blood tiles drawn by random.Random(seed)
+# .sample from the name-sorted list, listed in name order.
 def choose_stacks(stacks, seed=STACK_SEED):
-    """The 20 test stacks: zea/8, USAF/11, then 18 blood tiles drawn with the seed.
-
-    The blood tiles are sorted by name, then random.Random(seed).sample draws 18 of them; the
-    drawn ones are listed in name order."""
     for s in FIXED_STACKS:
         if s not in stacks:
             raise M6Error(f"index.txt has no stack {s}")
@@ -246,8 +156,8 @@ def choose_stacks(stacks, seed=STACK_SEED):
     return FIXED_STACKS + sorted(random.Random(seed).sample(blood, N_BLOOD))
 
 
+# One plane as a 2-D uint8 array.
 def read_frame(frames_dir, row):
-    """One plane as a 2-D uint8 array."""
     path = Path(frames_dir) / row["file"]
     try:
         data = np.fromfile(path, dtype=np.uint8)
@@ -263,10 +173,9 @@ def read_frame(frames_dir, row):
 PICKS_COLUMNS = ["stack", "sharpest_plane_z_steps", "notes"]
 
 
+# picks file -> {stack id: z_steps}; PicksError (nothing written) if it is missing, lacks a chosen
+# stack, names a z not in that stack, or has unknown or repeated stacks or bad lines.
 def read_picks(path, chosen, stacks):
-    """{stack id: z_steps} from the by-eye picks file. Raises PicksError (nothing written) if the file
-    is missing, has fewer than the 20 chosen stacks, or names a z that is not a plane of that
-    stack; also for unknown or repeated stacks and bad lines."""
     path = Path(path)
     if not path.is_file():
         raise PicksError(f"picks file {path} is missing; it is committed as "
@@ -290,7 +199,8 @@ def read_picks(path, chosen, stacks):
         if sid in picks:
             raise PicksError(f"picks file {path}: {sid} has two rows")
         if ztext == "":
-            continue          # an empty row from the template counts as missing
+            # an empty row from the template counts as missing
+            continue
         try:
             z = int(ztext)
         except ValueError:
@@ -308,39 +218,40 @@ def read_picks(path, chosen, stacks):
 
 # ================================================================ metrics
 
+# Size in bytes of the grey frame encoded as a JPEG by Pillow, in memory (JPEG_LABEL).
 def jpeg_size(frame, quality=JPEG_QUALITY):
-    """Size in bytes of the grey frame encoded as a JPEG by Pillow, in memory (JPEG_LABEL)."""
     buf = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(frame, dtype=np.uint8), mode="L").save(
         buf, "JPEG", quality=quality)
     return float(buf.tell())
 
 
+# {metric: score} for the five metrics.
 def score_all(lib, frame):
-    """{metric: score} for the five metrics."""
     out = {m: lib.score(m, frame) for m in C_METRICS}
     out["jpeg_size"] = jpeg_size(frame)
     return out
 
 
+# Index of the highest score; on a tie the lowest index (lowest z).
 def sharpest_index(scores):
-    """Index of the highest score; on a tie the lowest index (lowest z)."""
     best = max(scores)
     return scores.index(best)
 
 
 # ================================================================ Sun et al.'s criteria
 
+# ASSUMPTION: curves are scaled n = (s - min) / (max - min), 0 to 1; a flat curve is all zeros.
 def scaled(scores):
-    """n = (s - min) / (max - min); all zeros for a flat curve (see the module docstring)."""
     lo, hi = min(scores), max(scores)
     if hi == lo:
         return [0.0] * len(scores)
     return [(s - lo) / (hi - lo) for s in scores]
 
 
+# (left, right) local minima either side of the sharpest frame (range = their z difference).
+# ASSUMPTION: step outwards while the next score is not higher; else that side's end frame.
 def local_minima_around(scores, best):
-    """(left index, right index) of the local minima either side of the sharpest frame."""
     i = best
     while i > 0 and scores[i - 1] <= scores[i]:
         i -= 1
@@ -350,9 +261,11 @@ def local_minima_around(scores, best):
     return i, j
 
 
+# Count of maxima other than the one holding the sharpest frame.
+# ASSUMPTION: equal neighbouring scores merge; a point above all its neighbours is a maximum.
 def count_false_maxima(scores, best):
-    """Maxima other than the one holding the sharpest frame (runs of equal scores merged)."""
-    runs = []                     # (value, first index, last index)
+    # (value, first index, last index)
+    runs = []
     for i, s in enumerate(scores):
         if runs and runs[-1][0] == s:
             runs[-1] = (s, runs[-1][1], i)
@@ -369,9 +282,11 @@ def count_false_maxima(scores, best):
     return n
 
 
+# Width of n at 0.5 around the sharpest frame (planes). ASSUMPTION: crossings interpolated
+# linearly from the first frame below 0.5; a side that never drops uses its end frame.
 def half_width(pos, n, best):
-    """Width of the scaled curve n at 0.5 around the sharpest frame (positions pos)."""
-    if n[best] == 0.0:            # a flat curve: n is 0 everywhere
+    # a flat curve: n is 0 everywhere
+    if n[best] == 0.0:
         return pos[-1] - pos[0]
     left = pos[0]
     for i in range(best - 1, -1, -1):
@@ -386,8 +301,9 @@ def half_width(pos, n, best):
     return right - left
 
 
+# Sum of squared [-1, 2, -1] second differences of n over inner frames, peak left out.
+# ASSUMPTION: frames taken in order, even where dark_frame halves one gap.
 def noise_level(n, best):
-    """Sum of squared [-1, 2, -1] second differences of n over inner frames, peak left out."""
     total = 0.0
     for i in range(1, len(n) - 1):
         if i == best:
@@ -397,11 +313,9 @@ def noise_level(n, best):
     return total
 
 
+# pos (planes, increasing), scores, pick_pos -> Sun et al.'s five criteria, in planes; the curve
+# is not inverted (no criterion changes) and no overall score is made (its scaling is unstated).
 def criteria(pos, scores, pick_pos):
-    """Sun et al.'s five criteria for one focus curve.
-
-    pos: each frame's z in planes (increasing); scores: the metric's scores, same order;
-    pick_pos: the by-eye pick in planes. Returns a dict (all distances in planes)."""
     if len(pos) != len(scores) or len(pos) < 3:
         raise M6Error("criteria: need at least 3 frames, one score each")
     best = sharpest_index(list(scores))
@@ -433,16 +347,16 @@ def noisy(frame, stack_no, plane_no):
     return np.clip(round_half_up(v), 0, 255).astype(np.uint8)
 
 
+# (source plane index, gap index g: inserted between planes g and g+1) for one stack.
 def dark_frame_plan(stack_no, n_planes):
-    """(source plane index, gap index g: inserted between planes g and g+1) for one stack."""
     rng = np.random.default_rng([DARK_SEED, stack_no])
     src = int(rng.integers(n_planes))
     gap = int(rng.integers(n_planes - 1))
     return src, gap
 
 
+# A near-black copy of frame: scaled to mean DARK_MEAN, plus noise of sigma DARK_SIGMA.
 def dark_frame(frame, stack_no):
-    """A near-black copy of frame: scaled to mean DARK_MEAN, plus noise of sigma DARK_SIGMA."""
     rng = np.random.default_rng([DARK_SEED, stack_no, 1])
     f = frame.astype(np.float64)
     m = f.mean()
@@ -455,9 +369,9 @@ def dark_frame(frame, stack_no):
 
 # ================================================================ the rule
 
+# m6-rule.md -> its stored {C metric: ms} timings; M6Error if the file or line is missing or
+# incomplete.
 def read_rule_timings(path):
-    """The four timings stored in an m6-rule.md (the RULE_TIMINGS_PREFIX line), as
-    {C metric: ms}. Raises M6Error if the file or the line is missing or incomplete."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as e:
@@ -475,18 +389,9 @@ def read_rule_timings(path):
     raise M6Error(f"{path} has no line starting \"{RULE_TIMINGS_PREFIX}\"")
 
 
+# errors, fooled, median ms -> (rows, winner, note). A challenger passes if closer on more
+# stacks than Brenner (ties to Brenner), fooled no more, within RULE_TIME_FACTOR x the time.
 def apply_rule(errors, fooled, time_ms, n_stacks):
-    """The rule of docs/notes/decisions.md ("The loop's metric is chosen by the offline test").
-
-    errors:  {C metric: [accuracy in planes per stack, same stack order for every metric]}
-    fooled:  {C metric: number of times fooled over all stacks and synthetic conditions}
-    time_ms: {C metric: median host ms per frame}
-    Returns (rows, winner, note): rows is a list of dicts, one per challenger, with each test's
-    numbers and pass/fail; winner the loop metric's name; note says how it was reached.
-    Test 1: closer to the pick on more stacks than Brenner is, ties counting for Brenner:
-            closer > n_stacks - closer.
-    Test 2: fooled no more often than Brenner.
-    Test 3: host time per frame at most RULE_TIME_FACTOR x Brenner's."""
     rows = []
     for m in C_METRICS:
         if m == "brenner":
@@ -517,13 +422,13 @@ def apply_rule(errors, fooled, time_ms, n_stacks):
 
 # ================================================================ reference focus
 
+# The plane z nearest target; on a tie the lower one.
 def nearest_plane(z_steps_list, target):
-    """The plane z nearest target; on a tie the lower one."""
     return min(sorted(z_steps_list), key=lambda z: (abs(z - target), z))
 
 
+# Median of the four C metrics' sharpest-plane z values (steps).
 def consensus_z(best_z):
-    """Median of the four C metrics' sharpest-plane z values (steps)."""
     return statistics.median(best_z)
 
 
@@ -547,8 +452,8 @@ def picks_hash(path):
     return h if rc == 0 else "unknown"
 
 
+# True if the picks file is tracked by git and unchanged from HEAD.
 def picks_committed(path):
-    """True if the picks file is tracked by git and unchanged from HEAD."""
     rc, _ = git("ls-files", "--error-unmatch", str(path))
     if rc != 0:
         return False
@@ -570,21 +475,22 @@ def fmt(x, nd=4):
     return f"{x:.{nd}f}"
 
 
+# Python, numpy, Pillow and Pillow's libjpeg versions: the JPEG sizes and the seeded noise
+# (numpy's Generator.normal) can change between versions, so every output records them.
 def library_versions():
-    """Python, numpy, Pillow and Pillow's libjpeg versions: the JPEG sizes and the seeded noise
-    (numpy's Generator.normal) can change between versions, so every output records them."""
     import PIL
     try:
         from PIL import features
         jpeg = features.version("jpg") or "unknown"
-    except Exception:              # older Pillow without features.version
+    # older Pillow without features.version
+    except Exception:
         jpeg = "unknown"
     return (f"versions: python {platform.python_version()}, numpy {np.__version__}, "
             f"Pillow {PIL.__version__}, Pillow libjpeg {jpeg}")
 
 
+# The shared header (without comment markers).
 def header_lines(info):
-    """The shared header (without comment markers)."""
     return [
         f"git_commit: {info['commit']}",
         f"seeds: stacks={STACK_SEED} noise={NOISE_SEED} dark_frame={DARK_SEED}",
@@ -611,19 +517,18 @@ def md_header(title, info):
     return [f"# {title}", ""] + [f"- {l}" for l in header_lines(info)] + [""]
 
 
-# ================================================================ the measurement
+# ---- the measurement
 
+# frames, picks -> ({file name: text}, [failed checks], rule line), all in memory; PicksError or
+# M6Error first if the input is unusable. rule_timings_from (m6-check) never with results_mode.
 def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timings_from=None):
-    """Does the whole measurement in memory. Returns ({file name: text}, [failed checks], rule
-    line). Raises PicksError or M6Error before any work if the input is unusable.
-    rule_timings_from: an m6-rule.md whose stored timings the rule's time test uses instead of
-    this run's (make m6-check); never with results_mode."""
     if rule_timings_from is not None and results_mode:
         raise M6Error("--rule-timings-from is for checking a rerun only, not with --results")
     stored_ms = read_rule_timings(rule_timings_from) if rule_timings_from is not None else None
     um_per_step, stacks = read_index(frames)
     chosen = choose_stacks(stacks)
-    picks = read_picks(picks_path, chosen, stacks)        # refuses before any scoring
+    # refuses before any scoring
+    picks = read_picks(picks_path, chosen, stacks)
     lib = lib or focuslib.FocusLib()
     params = lib.default_params()
     sha, clean = head_commit()
@@ -643,7 +548,8 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timing
     fooled = {m: 0 for m in METRICS}
     fooled_by_cond = {(m, c): 0 for m in METRICS for c in CONDITIONS[1:]}
     acc_err = {m: [] for m in METRICS}
-    original = {}                     # stack -> {metric: [scores]}
+    # stack -> {metric: [scores]}
+    original = {}
     fit_rows = []
     for k, sid in enumerate(chosen):
         rows = stacks[sid]
@@ -686,6 +592,8 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timing
                 if cond == "original":
                     fool = ""
                     acc_err[m].append(c["accuracy"])
+                # Fooled: dark_frame when the inserted frame is picked; ASSUMPTION for dimmed and
+                # noisy: when the sharpest frame differs from the original stack's.
                 elif cond == "dark_frame":
                     fool = 1 if c["best"] == gap + 1 else 0
                 else:
@@ -811,8 +719,7 @@ def render(info, chosen, offline_rows, fooled_by_cond, fooled, time_ms, n_timed,
                "fooled: dimmed/noisy: sharpest frame differs from the original stack's "
                "(ASSUMPTION); dark_frame: the inserted near-black frame is picked as sharpest"])
 
-    # ---- m6-offline.md: one table per criterion (mean over the stacks, as Sun et al. average
-    # over image sets), plus fooled counts and host timing
+    # ---- m6-offline.md: one table per criterion (mean over the stacks), fooled counts, host timing
     md = md_header(f"{title}: summary", info)
     md += [f"Stacks: {len(chosen)} ({', '.join(chosen)}). Criteria: {CRITERIA_SOURCE}.",
            "Each cell is the mean over the stacks. Conditions other than `original` are "
@@ -861,7 +768,8 @@ def render(info, chosen, offline_rows, fooled_by_cond, fooled, time_ms, n_timed,
            "Another C metric replaces Brenner only if it passes all three tests. JPEG size "
            "cannot win (no C version).", ""]
     for r in rule_rows:
-        pf = lambda b: "PASS" if b else "FAIL"  # noqa: E731
+        # noqa: E731
+        pf = lambda b: "PASS" if b else "FAIL"
         rd += [f"## {r['metric']}", "",
                f"- Test 1, closer to the by-eye pick: closer than Brenner on {r['closer']} "
                f"stacks; Brenner closer or tied on {r['brenner_or_tie']}: {pf(r['test1'])}",
@@ -904,6 +812,8 @@ OUTPUT_FILES = ["m6-offline.csv", "m6-offline.md", "m6-rule.md", "m6-guard.csv",
                 "reference-focus.csv"]
 
 
+# Writes nothing if any own check fails (prints how many, exit 1); --results also needs a clean
+# worktree and a committed picks file, so the stamped commit really made the files.
 def main(argv=None):
     ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("--frames", required=True, help="folder with index.txt (tools/convert.py)")

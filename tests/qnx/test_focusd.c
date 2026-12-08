@@ -1,49 +1,5 @@
-/*
- * tests/qnx/test_focusd.c: focusd, the focus controller, in the QNX guest, on the real frames.
- * Run by `make qnx-test`, from the guest folder qnx/qnx-test.sh copies into
- * ($GUEST_WORK_DIR/qnx). There it finds ./bin/staged, ./bin/superd, ./bin/camd, ./bin/focusd,
- * ./tests/fixtures/run-info.txt (made up) and ./results/reference-focus.csv (task 19's
- * reference focus table, copied by qnx-test.sh). The real frames must already be in the guest
- * at ../frames (`make deploy-frames`); the test says so and fails if they are not. It writes
- * its config files, a small stacks.conf and focusd's CSVs under ./focusd-test/, emptied first,
- * and builds its own small frame store (/cs-test-focusd-frames) from two real stacks:
- *   - USAF/11 (bring-up stack: docs/plan.md, "Data: which stack does which job");
- *   - one blood tile: the first in tile order whose reference focus lies at least one plane
- *     inside both ends of its stack, so that a sweep over the stack can find it.
- * Needs root and no other staged, camd or focusd running.
- *
- * The system runs with every default (staged: 10 um/s, 100 um/s^2, backlash 6.9 um, seeded
- * drift; camd: 30 fps, no offset or jitter; focusd: every default), as a scan would. Each
- * request is sent from a thread at priority 30, scand's priority.
- *
- * What it checks (agents/tasks/12-focusd.md, "Done when"):
- *   1. All four methods return OK on USAF/11 and on the blood tile, each peak within one plane
- *      (the stack's plane spacing) of the reference focus. Stop-and-go on USAF/11 runs in a
- *      second focusd with focusd.stopgo_step_um = 6, so its 9 stops span USAF's 47.5 um stack
- *      (docs/notes/decisions.md, "Stop-and-go step on USAF/11 for the m12 bring-up test only:
- *      6 um"; its 2.5 um planes are 5 times the blood tiles'); every other request uses
- *      focusd's defaults. That sweep's row must record the requested range in z_start_um and
- *      z_end_um, not its first and last stop (decisions.md, "z_start_um / z_end_um are always
- *      the requested range").
- *   2. A second request during a sweep gets BUSY, at once.
- *   3. Killing camd mid-sweep gives CAMERA_FAULT, promptly, not a hang or a crash; after camd
- *      is started again, the next request reconnects and returns OK.
- * Also: focusd refuses a misspelt key; it stays at priority 50 while serving a client at 30
- * (fixed-priority channel); a bad request gets ERROR EINVAL; its CSVs hold one row per sweep
- * and per capture, with the replies' values, and a clean stop exits 0.
- *
- * Exit code 0 if every check passed.
- *
- * QNX calls, besides those of staged, superd, camd and focusd (see their sources):
- *   name_open(CS_FOCUSD_NAME, 0), MsgSend()  n/name_open.html, m/msgsend.html: find focusd by
- *       its registered name and send it one AUTOFOCUS, blocked until the reply.
- *   devctl(fd, CS_DCMD_MOVE_XY / CS_DCMD_GET_POS, ...)  d/devctl.html: commands to staged.
- *   open("/proc/<pid>/ctl"), devctl(DCMD_PROC_TIDSTATUS)  read a thread's priority and policy.
- *   pthread_attr_setschedpolicy()/setschedparam() with PTHREAD_EXPLICIT_SCHED
- *       start a thread as SCHED_FIFO at a chosen priority.
- *   shm_open(), ftruncate(), mmap()  the stand-in ping counter.
- *   fork(), execv(), kill(), waitpid()  start and stop the programs.
- */
+// Guest test (root): focusd's four methods on USAF/11 and one blood tile of the real frames.
+
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -77,7 +33,8 @@
 #define PING_SHM "/cs-test-focusd-pings"
 #define RUNINFO "tests/fixtures/run-info.txt"
 #define FOCUSD_PATH "/dev/name/local/" CS_FOCUSD_NAME
-#define CLIENT_PRIO 30          /* scand's priority */
+// scand's priority
+#define CLIENT_PRIO 30
 
 static int passed, failed;
 
@@ -122,7 +79,7 @@ static long read_file(const char *path, char *buf, size_t size)
     return (long)n;
 }
 
-/* ---- starting and stopping programs (as tests/qnx/test_camd.c) ---------------------------- */
+// ---- starting and stopping programs (as tests/qnx/test_camd.c) ----------------------------
 
 static pid_t start_prog(char *const args[], const char *tag)
 {
@@ -143,7 +100,7 @@ static pid_t start_prog(char *const args[], const char *tag)
     return pid;
 }
 
-/* Wait up to 10 s for path to appear; -1 if not, or if child (when > 0) exited first. */
+// Wait up to 10 s for path to appear; -1 if not, or if child (when > 0) exited first.
 static int wait_path(const char *path, pid_t child)
 {
     for (int i = 0; i < 1000; i++) {
@@ -157,8 +114,8 @@ static int wait_path(const char *path, pid_t child)
     return -1;
 }
 
-/* Wait up to 10 s for our child to exit: its exit code, -1 if killed by a signal (*sig gets
- * it), -2 if it did not exit (then it is killed). */
+// Wait up to 10 s for our child to exit: its exit code, -1 if killed by a signal (*sig gets
+// it), -2 if it did not exit (then it is killed).
 static int wait_exit(pid_t pid, int *sig)
 {
     if (sig) *sig = 0;
@@ -176,7 +133,7 @@ static int wait_exit(pid_t pid, int *sig)
     return -2;
 }
 
-/* Wait up to 10 s until pid (not our child) no longer exists. 0 if gone. */
+// Wait up to 10 s until pid (not our child) no longer exists. 0 if gone.
 static int wait_gone(pid_t pid)
 {
     for (int i = 0; i < 1000; i++) {
@@ -198,7 +155,8 @@ static int run_refused(char *const args[], const char *tag, char *msg, size_t le
         char *nl = strchr(file_buf, '\n');
         if (nl) *nl = '\0';
         size_t m = strlen(file_buf);
-        if (m >= len) m = len - 1;   /* keep the start of a long line */
+        // keep the start of a long line
+        if (m >= len) m = len - 1;
         memcpy(msg, file_buf, m);
         msg[m] = '\0';
     }
@@ -220,7 +178,7 @@ static int start_fifo_thread(pthread_t *t, int prio, void *(*fn)(void *), void *
     return rc;
 }
 
-/* Thread 1's priority and policy in process pid. 0 on success. */
+// Thread 1's priority and policy in process pid. 0 on success.
 static int thread_prio(pid_t pid, int *prio, int *policy)
 {
     char path[64];
@@ -240,7 +198,7 @@ static int thread_prio(pid_t pid, int *prio, int *policy)
     return 0;
 }
 
-/* ---- the stacks and their reference focus ------------------------------------------------- */
+// ---- the stacks and their reference focus -------------------------------------------------
 
 static struct tiles tiles;
 
@@ -250,7 +208,7 @@ struct stack_info {
     const char *what;
 };
 
-/* The reference focus of (stack, x, y) from results/reference-focus.csv, or NAN. */
+// The reference focus of (stack, x, y) from results/reference-focus.csv, or NAN.
 static double reference_of(const char *stack, int64_t x, int64_t y)
 {
     if (read_file(REFERENCE, file_buf, sizeof file_buf) < 0)
@@ -275,13 +233,14 @@ static void fill_info(struct stack_info *s, int tile, const char *what)
     s->tile = tile;
     s->z_min = t->z_min_um;
     s->z_max = t->z_max_um;
-    s->spacing = (t->z_max_um - t->z_min_um) / (t->planes - 1);   /* evenly spaced stacks */
+    // evenly spaced stacks
+    s->spacing = (t->z_max_um - t->z_min_um) / (t->planes - 1);
     s->centre = (t->z_min_um + t->z_max_um) / 2;
     s->ref = reference_of(t->stack, t->x_steps, t->y_steps);
     s->what = what;
 }
 
-/* ---- talking to focusd and staged ---------------------------------------------------------- */
+// ---- talking to focusd and staged ----------------------------------------------------------
 
 static int fd_focus = -1;
 
@@ -293,7 +252,7 @@ static int stage_xy(int tile)
     return devctl(fd_focus, CS_DCMD_MOVE_XY, &m, sizeof m, NULL);
 }
 
-/* One AUTOFOCUS. Returns 0 and fills *r, or -1 (errno) if MsgSend failed. */
+// One AUTOFOCUS. Returns 0 and fills *r, or -1 (errno) if MsgSend failed.
 static int autofocus(int method, double centre, double range, struct cs_af_reply *r,
                      int64_t *t_back)
 {
@@ -315,7 +274,7 @@ static int autofocus(int method, double centre, double range, struct cs_af_reply
     return rc == -1 ? -1 : 0;
 }
 
-/* What every request sent so far should have left in focusd's CSVs. */
+// What every request sent so far should have left in focusd's CSVs.
 #define MAXREQ 64
 static struct { struct cs_af_reply r; int method; } sent[MAXREQ];
 static int nsent;
@@ -329,7 +288,7 @@ static void remember(const struct cs_af_reply *r, int method)
     }
 }
 
-/* One method on one stack: OK, and the peak within one plane of the reference. */
+// One method on one stack: OK, and the peak within one plane of the reference.
 static void check_method(const struct stack_info *s, int method)
 {
     double range = s->z_max - s->z_min;
@@ -350,11 +309,12 @@ static void check_method(const struct stack_info *s, int method)
           (double)r.t_taken_ns / 1e6);
 }
 
-/* ---- a second request during a sweep ------------------------------------------------------- */
+// ---- a second request during a sweep -------------------------------------------------------
 
 struct second {
     pid_t   focusd;
-    int64_t at;               /* when to send */
+    // when to send
+    int64_t at;
     int     rc, status, prio, policy, prio_ok;
     int64_t t_send, t_back;
 };
@@ -364,7 +324,7 @@ static void *second_fn(void *arg)
     struct second *x = arg;
     struct timespec ts = { (time_t)(x->at / S), (long)(x->at % S) };
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
-    /* focusd's priority while it serves the first request (from priority 30). */
+    // focusd's priority while it serves the first request (from priority 30).
     x->prio_ok = thread_prio(x->focusd, &x->prio, &x->policy) == 0;
     struct cs_af_reply r;
     x->t_send = now_ns();
@@ -373,12 +333,14 @@ static void *second_fn(void *arg)
     return NULL;
 }
 
-/* ---- killing camd mid-sweep ---------------------------------------------------------------- */
+// ---- killing camd mid-sweep ----------------------------------------------------------------
 
 struct killer {
     pid_t   camd;
-    double  z_below;          /* first the reported z must go below this (the take-up) ... */
-    double  z_trigger;        /* ... then rise past this (inside the sweep): kill */
+    // first the reported z must go below this (the take-up) ...
+    double  z_below;
+    // ... then rise past this (inside the sweep): kill
+    double  z_trigger;
     int64_t t_kill;
     double  z_at_kill;
 };
@@ -420,9 +382,9 @@ static pid_t camd_pid_from(const char *superd_out)
     return 0;
 }
 
-/* ---- focusd's CSVs ------------------------------------------------------------------------- */
+// ---- focusd's CSVs -------------------------------------------------------------------------
 
-/* Data rows of a stamped CSV (not '#' lines, not the column line), into rows[]. */
+// Data rows of a stamped CSV (not '#' lines, not the column line), into rows[].
 static int csv_rows(const char *path, char rows[][512], int max, const char *format)
 {
     if (read_file(path, file_buf, sizeof file_buf) < 0)
@@ -447,7 +409,7 @@ static int csv_rows(const char *path, char rows[][512], int max, const char *for
 
 static char rows[4096][512];
 
-/* Field i (from 0) of a CSV row, into out. */
+// Field i (from 0) of a CSV row, into out.
 static void field(const char *row, int i, char *out, size_t len)
 {
     const char *p = row;
@@ -517,7 +479,7 @@ static void check_csvs(const char *dir)
           "'gone' row (the kill)", path, scored);
 }
 
-/* ---- main ----------------------------------------------------------------------------------- */
+// ---- main -----------------------------------------------------------------------------------
 
 static pid_t staged_pid, superd_pid, camd_pid, focusd_pid;
 
@@ -567,7 +529,7 @@ int main(void)
         return 1;
     }
 
-    /* The two stacks. */
+    // The two stacks.
     struct stack_info blood = { .tile = -1 }, usaf = { .tile = -1 };
     for (int i = 0; i < tiles.n; i++) {
         struct stack_info s;
@@ -615,7 +577,7 @@ int main(void)
               "%d, message: %s", code, msg);
     }
 
-    /* The stand-in ping counter, as in test_camd. */
+    // The stand-in ping counter, as in test_camd.
     shm_unlink(STORE);
     shm_unlink(PING_SHM);
     int sfd = shm_open(PING_SHM, O_RDWR | O_CREAT, 0600);
@@ -660,7 +622,7 @@ int main(void)
           "focusd's thread 1 at rest: priority %d, policy %s (expected 50, FIFO)", prio,
           policy == SCHED_FIFO ? "FIFO" : "other");
 
-    /* From here on this thread runs at scand's priority, 30, as a client would. */
+    // From here on this thread runs at scand's priority, 30, as a client would.
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = CLIENT_PRIO;
@@ -691,8 +653,8 @@ int main(void)
            "request during the first\n", usaf.centre, usaf.z_max - usaf.z_min);
     CHECK(stage_xy(usaf.tile) == EOK, "MOVE_XY to tile %d", usaf.tile);
     {
-        /* The first request moves the stage about 137 um (from the blood tile's height to
-         * below USAF's stack) before it sweeps; 3 s in, it is busy whatever it is doing. */
+        // The first request moves the stage about 137 um (from the blood tile's height to
+        // below USAF's stack) before it sweeps; 3 s in, it is busy whatever it is doing.
         struct second x = { .focusd = focusd_pid, .at = now_ns() + 3 * S };
         pthread_t th;
         CHECK(start_fifo_thread(&th, CLIENT_PRIO, second_fn, &x) == 0, "second client started");
@@ -713,7 +675,7 @@ int main(void)
         struct killer k = { .camd = camd_pid, .z_below = usaf.z_min,
                             .z_trigger = usaf.z_min + 5.0 };
         pthread_t th;
-        /* The killer runs above focusd (60 > 50), so it kills as soon as it sees the z. */
+        // The killer runs above focusd (60 > 50), so it kills as soon as it sees the z.
         CHECK(start_fifo_thread(&th, 60, killer_fn, &k) == 0, "killer started: it kills camd "
               "once staged's reported z has gone below %.2f um (the take-up) and then above "
               "%.2f um (5 um into the sweep)", k.z_below, k.z_trigger);

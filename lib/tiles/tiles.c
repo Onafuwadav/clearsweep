@@ -1,7 +1,4 @@
-/*
- * tiles.c: read the frames' index.txt and number its tiles. See tiles.h for the rules.
- * No QNX calls; builds and is tested on the Ubuntu host.
- */
+// Reads the frames' index.txt and numbers its tiles; the rules are in tiles.h
 #include "tiles.h"
 
 #include <errno.h>
@@ -14,7 +11,7 @@
 #define LINE_MAX_LEN 1024
 #define NCOLS 9
 
-/* Working state while reading: which plane numbers each tile has already had. */
+// Which plane numbers each tile has had while reading, to refuse a repeat.
 static unsigned char seen_plane[TILES_MAX][TILES_MAX_PLANES];
 
 static int fail(struct tiles *t, int code, const char *fmt, ...)
@@ -26,7 +23,7 @@ static int fail(struct tiles *t, int code, const char *fmt, ...)
     return code;
 }
 
-/* Whole decimal number, the whole text, fits in int64_t. */
+// Takes text that must be one whole decimal number fitting int64_t; returns 0 with *out set, or -1.
 static int parse_i64(const char *s, int64_t *out)
 {
     if (*s == '\0')
@@ -40,7 +37,7 @@ static int parse_i64(const char *s, int64_t *out)
     return 0;
 }
 
-/* Finite decimal number, the whole text. */
+// Takes text that must be one finite decimal number; returns 0 with *out set, or -1.
 static int parse_double(const char *s, double *out)
 {
     if (*s == '\0')
@@ -54,7 +51,7 @@ static int parse_double(const char *s, double *out)
     return 0;
 }
 
-/* 0 = blood tiles, 1 = zea/8, 2 = USAF/11, -1 = unknown stack. */
+// Returns 0 for blood tiles, 1 for zea/8, 2 for USAF/11, -1 for an unknown stack.
 static int stack_rank(const char *stack)
 {
     if (strcmp(stack, TILES_STACK_BLOOD) == 0) return 0;
@@ -63,7 +60,7 @@ static int stack_rank(const char *stack)
     return -1;
 }
 
-/* Tile-number order: blood tiles by y, then x; then zea/8; then USAF/11. */
+// Tile-number order: blood tiles by y, then x; then zea/8; then USAF/11.
 static int tile_order(const void *pa, const void *pb)
 {
     const struct tiles_tile *a = pa, *b = pb;
@@ -111,13 +108,14 @@ int tiles_load(struct tiles *t, const char *path)
         if (len == 0 || line[0] == '#')
             continue;
 
-        /* Split on single spaces into exactly nine columns. */
+        // Exactly nine columns, split on single spaces.
         char *col[NCOLS];
         int ncol = 0;
         char *p = line;
         for (;;) {
             if (ncol == NCOLS) {
-                ncol++;   /* too many columns */
+                // Too many columns
+                ncol++;
                 break;
             }
             col[ncol++] = p;

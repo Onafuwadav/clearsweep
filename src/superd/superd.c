@@ -1,129 +1,5 @@
-/*
- * src/superd/superd.c: the supervisor. Task 11 built its loader (the frame store); task 13 adds
- * supervision: restarts, pings, WAIT_CAMERA_OK, priority 60.
- *
- *     superd -c <config file> -f <frames folder> -l <stacks.conf> [-s <store name>]
- *            [-x <camd program>] [-o <log folder> -r <run-info.txt>] [-p <counters name>]
- *            [-F] [-n]
- *
- * What it does (docs/plan.md, "Frames sit in shared memory, built once by superd", "superd is
- * camd's parent", "superd has one loop and two helper threads", "superd's ping deadline is
- * longer than any AI burst", "When things fail"):
- *   1. Reads the config (it knows no superd.* key, so any superd.* or unknown run.* key is
- *      refused, as in every process), then plans the store with lib/store from
- *      <frames folder>/index.txt and stacks.conf.
- *   2. Reuses an existing store of that name if it is ready, passes store_check() and was built
- *      from the same files: the same index.txt and stacks.conf text and every loaded frame
- *      file's size and modification time (its source_hash; m11 review). Otherwise, or with -F,
- *      it removes the name (anyone still mapping the old object keeps it until they unmap it)
- *      and builds a new store: create, size, map read-write, copy every frame in with
- *      store_fill(), which sets the ready flag last, unmap. superd is the only process that
- *      ever maps the store writable, and only here.
- *   3. Creates its counters (include/clearsweep.h, "superd's counters"): a small shared-memory
- *      object, mode 0444, that superd alone writes and everyone else maps read-only. If the
- *      object already exists (made before staged started, so that staged could map it), superd
- *      takes it over: it gives it the counters' size and sets every counter to 0.
- *   4. Runs at priority 60, SCHED_FIFO, the highest of all, so a busy system never starves the
- *      watchdog; it is idle almost all the time.
- *   5. Waits up to 30 s for staged's /dev/focus_sim (camd needs it), then starts camd with
- *      posix_spawn(), passing -c, -s and, with -o, -o, -r and -p. superd is camd's parent, so
- *      it learns of camd's death through ordinary child-exit notification.
- *   6. Supervises, with one receive loop and two helper threads:
- *        - the exit thread waits in waitid() for any child to end and turns each exit into a
- *          pulse on superd's own channel;
- *        - the ping thread sends camd PING every 500 ms, each with a 2 s TimerTimeout()
- *          deadline, and reports each result (answered, missed, or camd gone) as a pulse;
- *        - the main loop receives those pulses and scand's WAIT_CAMERA_OK requests:
- *            camd exited       log camd_exit; start a new camd (camd_started);
- *            a ping missed     log ping_missed (with the wait); kill camd with SIGKILL
- *                              (camd_killed); its exit then starts a new one. The ping
- *                              thread's open() still blocked after 2 s counts the same;
- *            a ping answered   the first after a start: log camd_ok; answer every
- *                              WAIT_CAMERA_OK that arrived before that ping was sent
- *                              (wait_ok_reply);
- *            WAIT_CAMERA_OK    remember it and ask the ping thread to ping at once. It is
- *                              answered only by a ping sent after it arrived, never from an
- *                              older result (plan, "Camera crash" step 4). If that ping misses,
- *                              camd is killed and restarted, and the new camd's first answer
- *                              replies.
- *      Nothing is handled in a signal handler. If camd exits five times in a row without ever
- *      answering a ping (it cannot start), superd gives up restarting it and answers
- *      WAIT_CAMERA_OK with ENODEV.
- *   7. Counts pings sent, restarts and the longest ping wait, in the counters (3); every CSV
- *      writer reads the ping count from there for its closing line.
- *   8. On SIGTERM or SIGINT: stops pinging, sends camd SIGTERM so it writes its log, waits up to
- *      10 s (then SIGKILL), answers any waiting WAIT_CAMERA_OK with ENODEV, and with -o writes
- *      <log folder>/fault-log-superd.csv (format fault-log: every event above, then
- *      pings_total, ping_wait_max and restarts_total) as its last act. The rows stay in memory
- *      until then, so superd never writes to disk while a sweep runs. The store and the
- *      counters are left in place.
- *
- * Options:
- *   -c  the run's config file.         -f  the frames folder (index.txt and the frames).
- *   -l  stacks.conf.                    -s  the store's name; default CS_STORE_NAME.
- *   -x  the camd program; default "camd" in superd's own folder.
- *   -o  the log folder, for superd's fault-log file and camd's logs; needs -r.
- *       fault-log-superd.csv must not exist there yet.
- *   -r  run-info.txt, for the stamp.
- *   -p  the counters' name; default CS_PINGS_NAME ("/clearsweep-pings"). Passed on to camd.
- *   -F  build a new store even if the existing one matches (m11 review).
- *   -n  no supervision: start camd once and never ping or restart it; do not create the
- *       counters (with -o, -p must then name counters that already exist). This is task 11's
- *       loader behaviour, for the tests that start and stop camd by hand
- *       (tests/qnx/test_camd.c, tests/qnx/test_focusd.c).
- *
- * Exit code: 0 after a clean stop (camd exited 0 on SIGTERM, or was not running) with the
- * fault-log file written; 1 on any error.
- *
- * QNX and POSIX calls (SDP docs: com.qnx.doc.neutrino.lib_ref/topic/<letter>/<name>.html):
- *   shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0444)
- *       create a new named shared-memory object; fails if the name exists. Mode 0444: once
- *       superd closes its own descriptor, no other process can open the object for writing.
- *   ftruncate(fd, size)  give the object its size (all zero bytes at first).
- *   mmap(PROT_READ | PROT_WRITE, MAP_SHARED), munmap()
- *       map it into superd; MAP_SHARED means the bytes are the object's, not a private copy.
- *   shm_open(name, O_RDONLY), fstat()  open an existing store to check it.
- *   shm_unlink(name)  remove the name; the memory is freed once nobody maps it.
- *   stat()  a frame file's size and modification time, for the store's hash.
- *   sched_setscheduler(0, SCHED_FIFO, 60)  make superd real-time at priority 60; threads it
- *       creates afterwards inherit that.
- *   ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT)
- *       c/channelcreate.html: superd's channel. _NTO_CHF_FIXED_PRIORITY: receiving scand's
- *       message (priority 30) does not lower superd's main thread to 30, so the watchdog keeps
- *       60. _NTO_CHF_DISCONNECT: a pulse says when a client has gone.
- *   dispatch_create_channel(), name_attach(dpp, CS_SUPERD_NAME, 0)
- *       register the name scand finds with name_open(), on our own channel (as focusd).
- *   MsgReceive(), MsgReply(), MsgError()  wait for the next pulse or message; answer one.
- *   ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0), MsgSendPulse()
- *       a connection to our own channel, through which the helper threads send their pulses.
- *       A pulse is a tiny one-way message: the sender never waits.
- *   posix_spawn(), posix_spawnattr_setsigmask()
- *       start camd as superd's child, with an empty signal mask (superd's own mask blocks the
- *       stop signals, and a child would otherwise inherit that).
- *   waitid(P_ALL, 0, &info, WEXITED)
- *       w/waitid.html: wait until any child ends and collect it; info says which child and how
- *       (exit code or signal). Fails with ECHILD at once when there is no child; the exit
- *       thread then waits on a semaphore (sem_wait) until the main loop starts one.
- *   open("/dev/cam0"), devctl(fd, CS_DCMD_PING, NULL, 0, NULL)  the ping.
- *   TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL)
- *       t/timertimeout.html: a 2 s deadline on the ping's devctl(): if camd has not answered
- *       by then, devctl() returns ETIMEDOUT (CLAUDE.md hard rule 5). Its return value is
- *       checked (decisions.md): on -1 no ping is sent and the attempt counts as missed.
- *       open() itself has no deadline (decisions.md: TimerTimeout() does not reach it; it is
- *       bounded by superd). The ping thread keeps one connection open and opens a new one at
- *       once after camd has died. That open() is watched by a timer (below): if it has not
- *       returned within the 2 s ping deadline (a new camd that hung at once), the main loop
- *       counts a missed ping and kills camd, which also frees the ping thread.
- *   pthread_cond_timedwait() with a CLOCK_MONOTONIC condition variable
- *       the ping thread's wait for the next ping time, or for the main loop asking for a ping
- *       at once.
- *   kill(pid, SIGKILL), kill(pid, SIGTERM)  end camd at once / ask it to stop and write its log.
- *   timer_create(CLOCK_MONOTONIC, SIGEV_PULSE), timer_settime()  the 10 s stop deadline, and
- *       the 2 s watch on the ping thread's open(), each as a pulse on superd's own channel;
- *       timer_settime() with all zeros disarms a timer.
- *   pthread_sigmask(), sigwait()  the stop thread waits for SIGTERM/SIGINT as plain events and
- *       turns the first into a pulse, as in every ClearSweep process.
- */
+// Supervisor: index.txt -> frame store; starts, pings and restarts camd -> fault-log-superd.csv.
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -152,25 +28,42 @@
 
 extern char **environ;
 
-#define SUPERD_PRIO       60                         /* plan: the highest of all */
-#define PING_INTERVAL_NS  (500 * INT64_C(1000000))   /* plan: a ping every 500 ms ... */
-#define PING_DEADLINE_NS  (2000 * INT64_C(1000000))  /* ... each with a 2 s deadline */
-#define STOP_WAIT_NS      (10 * INT64_C(1000000000)) /* camd's time to write its log on stop */
-#define FOCUS_SIM_WAIT_S  30                         /* first start: wait for staged */
-#define FAILED_STARTS_MAX 5     /* camd exits this often in a row with no ping answered: give up */
-#define WAITERS_MAX       16    /* WAIT_CAMERA_OK requests waiting at once */
-#define ROWS_MAX          4096  /* fault-log rows kept in memory */
+// The highest of all, so a busy system never starves the watchdog; idle almost always
+#define SUPERD_PRIO       60
+// A ping every 500 ms ...
+#define PING_INTERVAL_NS  (500 * INT64_C(1000000))
+// ... each with a 2 s deadline, longer than any AI burst
+#define PING_DEADLINE_NS  (2000 * INT64_C(1000000))
+// camd's time to write its log on stop, 10 s
+#define STOP_WAIT_NS      (10 * INT64_C(1000000000))
+// First start: seconds to wait for staged's /dev/focus_sim
+#define FOCUS_SIM_WAIT_S  30
+// camd exits this often in a row with no ping answered: give up (ENODEV)
+#define FAILED_STARTS_MAX 5
+// WAIT_CAMERA_OK requests waiting at once
+#define WAITERS_MAX       16
+// fault-log rows kept in memory until stop, so superd never writes mid-sweep
+#define ROWS_MAX          4096
 
-#define PULSE_EXIT        (_PULSE_CODE_MINAVAIL + 0)  /* value: the child's pid */
-#define PULSE_PING_OK     (_PULSE_CODE_MINAVAIL + 1)  /* value: the ping's sequence number */
-#define PULSE_PING_MISSED (_PULSE_CODE_MINAVAIL + 2)  /* value: as above */
-#define PULSE_PING_GONE   (_PULSE_CODE_MINAVAIL + 3)  /* value: as above */
-#define PULSE_STOP        (_PULSE_CODE_MINAVAIL + 4)  /* SIGTERM or SIGINT arrived */
-#define PULSE_STOP_LATE   (_PULSE_CODE_MINAVAIL + 5)  /* camd did not stop within 10 s */
-#define PULSE_OPEN_LATE   (_PULSE_CODE_MINAVAIL + 6)  /* the ping thread's open() timer ran out */
+// Value: the child's pid
+#define PULSE_EXIT        (_PULSE_CODE_MINAVAIL + 0)
+// Value: the ping's sequence number
+#define PULSE_PING_OK     (_PULSE_CODE_MINAVAIL + 1)
+// Value: as above
+#define PULSE_PING_MISSED (_PULSE_CODE_MINAVAIL + 2)
+// Value: as above
+#define PULSE_PING_GONE   (_PULSE_CODE_MINAVAIL + 3)
+// SIGTERM or SIGINT arrived
+#define PULSE_STOP        (_PULSE_CODE_MINAVAIL + 4)
+// camd did not stop within 10 s
+#define PULSE_STOP_LATE   (_PULSE_CODE_MINAVAIL + 5)
+// The ping thread's open() timer ran out
+#define PULSE_OPEN_LATE   (_PULSE_CODE_MINAVAIL + 6)
 
-static struct config cfg;               /* about 90 KB: kept off the stack */
-static struct store_plan plan;          /* about 300 KB */
+// About 90 KB: kept off the stack
+static struct config cfg;
+// About 300 KB
+static struct store_plan plan;
 static struct stamp_run_info run_info;
 
 static int fail_msg(const char *fmt, ...)
@@ -191,10 +84,10 @@ static int64_t now_ns(void)
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
-/* ---- the frame store (task 11; the hash and -F from the m11 review) ----------------------- */
+// ---- the frame store
 
-/* Fold every loaded frame file's size and modification time into the plan's source_hash, so a
- * store built from other frame files (re-converted with an unchanged index.txt) is not reused. */
+// Folds every loaded frame file's size and modification time (stat()) into source_hash, so a store
+// built from re-converted frames with an unchanged index.txt is not reused. Returns -1 on error.
 static int hash_frame_files(void)
 {
     uint64_t h = plan.h.source_hash;
@@ -213,8 +106,8 @@ static int hash_frame_files(void)
     return 0;
 }
 
-/* 1 if the store called name exists, is ready, is sane and was built from the same files as
- * the plan; 0 if not (it may not exist). */
+// Returns 1 if the store called name exists, is ready, passes store_check() and was built from the
+// same files as the plan; else 0.
 static int existing_store_matches(const char *name)
 {
     int fd = shm_open(name, O_RDONLY, 0);
@@ -244,11 +137,15 @@ static int existing_store_matches(const char *name)
     return ok;
 }
 
-/* Build a new store called name from the plan. */
+// Takes a name, builds a new store from the plan: create, size, map read-write, fill (ready flag
+// last), unmap. superd alone ever maps it writable. Returns -1 after printing the error.
 static int build_store(const char *name)
 {
-    shm_unlink(name);   /* a stale or different store goes (it may not exist: fine) */
+    // shm_unlink() removes the name; anyone still mapping the old store keeps it until they unmap.
+    shm_unlink(name);
     size_t len = (size_t)plan.h.total_bytes;
+    // O_EXCL creates a fresh object; mode 0444 means no one can open it for writing once superd
+    // closes its own descriptor.
     int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0444);
     if (fd == -1)
         return fail_msg("frame store %s: shm_open: %s", name, strerror(errno));
@@ -258,6 +155,7 @@ static int build_store(const char *name)
         shm_unlink(name);
         return fail_msg("frame store %s: ftruncate to %zu bytes: %s", name, len, strerror(e));
     }
+    // MAP_SHARED: the bytes written are the object's, not a private copy.
     void *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     if (p == MAP_FAILED) {
@@ -268,22 +166,26 @@ static int build_store(const char *name)
     int rc = store_fill(&plan, p, len);
     munmap(p, len);
     if (rc != STORE_OK) {
-        shm_unlink(name);   /* not ready; nobody may use it */
+        // Not ready; nobody may use it
+        shm_unlink(name);
         return fail_msg("frame store %s: %s", name, plan.err);
     }
     return 0;
 }
 
-/* ---- the counters --------------------------------------------------------------------------- */
+// ---- the counters
 
-static struct cs_superd_counters *counters;   /* superd's read-write mapping */
+// superd's read-write mapping
+static struct cs_superd_counters *counters;
 
-/* Create the counters object, or take over one that exists, and set every counter to 0. */
+// Takes a name, creates the counters (mode 0444, so only superd writes) or takes over one made
+// before staged started, and zeroes them. Returns -1 after printing the error.
 static int make_counters(const char *name)
 {
     int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0444);
     if (fd == -1 && errno == EEXIST)
-        fd = shm_open(name, O_RDWR, 0);   /* made before staged started: take it over */
+        // Made before staged started: take it over
+        fd = shm_open(name, O_RDWR, 0);
     if (fd == -1)
         return fail_msg("counters %s: shm_open: %s", name, strerror(errno));
     struct stat st;
@@ -299,7 +201,7 @@ static int make_counters(const char *name)
     if (p == MAP_FAILED)
         return fail_msg("counters %s: mmap: %s", name, strerror(errno));
     counters = p;
-    /* One aligned 64-bit store each, so a reader never sees half a value. */
+    // One aligned 64-bit store each, so a reader never sees half a value.
     __atomic_store_n(&counters->pings, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&counters->restarts, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&counters->ping_wait_max_ns, 0, __ATOMIC_RELEASE);
@@ -307,7 +209,7 @@ static int make_counters(const char *name)
     return 0;
 }
 
-/* ---- the fault-log rows, kept in memory until superd stops --------------------------------- */
+// ---- the fault-log rows, kept in memory until superd stops
 
 static char rows[ROWS_MAX][96];
 static int  row_n, rows_dropped;
@@ -331,32 +233,37 @@ static void event(const char *name, int64_t value, int has_value)
         snprintf(rows[row_n++], sizeof rows[0], "%lld,superd,%s,,,", (long long)t, name);
 }
 
-/* ---- shared between the threads ----------------------------------------------------------- */
+// ---- shared between the threads
 
 static int chid, self_coid;
-static atomic_int  camd_gen;            /* +1 at each camd start: which camd a ping reached */
-static atomic_long ping_started_seq;    /* the last ping's sequence number (from 1) */
-/* The ping thread's open() of /dev/cam0, watched by the main loop (open() can take no
- * TimerTimeout() deadline): when it started (0: no open() in progress), and for which camd. */
+// +1 at each camd start: which camd a ping reached
+static atomic_int  camd_gen;
+// The last ping's sequence number, from 1
+static atomic_long ping_started_seq;
+// The ping thread's open() of /dev/cam0, which no TimerTimeout() reaches: when it started (ns, 0 if
+// none) and for which camd, so the main loop can time it.
 static atomic_llong open_started_ns;
 static atomic_int  open_gen;
-static timer_t     open_timer;          /* sends PULSE_OPEN_LATE 2 s after an open() starts */
+// Sends PULSE_OPEN_LATE 2 s after an open() starts
+static timer_t     open_timer;
 static atomic_int  stopping;
 
-/* The exit thread's findings, read by the main loop on PULSE_EXIT. */
+// The exit thread's findings, read by the main loop on PULSE_EXIT.
 #define EXITS_MAX 16
 static pthread_mutex_t exits_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { pid_t pid; int code, status; } exits[EXITS_MAX];
 static sem_t child_started;
 
-/* The ping thread's results, by sequence number; read by the main loop on its pulses. */
+// The ping thread's results by sequence number, read by the main loop on its pulses.
 #define RESULTS_MAX 64
 static pthread_mutex_t ping_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  ping_cond;
-static int ping_now;                    /* the main loop asks for a ping at once */
+// The main loop asks for a ping at once
+static int ping_now;
 static struct { long seq; int gen; int64_t wait_ns, t_ns; } results[RESULTS_MAX];
 
-/* ---- the exit thread ------------------------------------------------------------------------ */
+// ---- the exit thread
+// waitid() collects each ended child and says how it ended; each exit becomes a pulse to the loop.
 
 static void *exit_thread(void *arg)
 {
@@ -366,24 +273,28 @@ static void *exit_thread(void *arg)
         memset(&info, 0, sizeof info);
         if (waitid(P_ALL, 0, &info, WEXITED) == -1) {
             if (errno == ECHILD) {
-                /* No child at all: wait until the main loop starts one. */
+                // waitid() fails at once with ECHILD when there is no child, so wait until the main
+                // loop starts one.
                 while (sem_wait(&child_started) == -1 && errno == EINTR)
                     ;
             }
-            continue;   /* EINTR, or a child has started */
+            // EINTR, or a child has started
+            continue;
         }
         pthread_mutex_lock(&exits_lock);
         int slot = (int)(info.si_pid % EXITS_MAX);
         exits[slot].pid = info.si_pid;
-        exits[slot].code = info.si_code;      /* CLD_EXITED, CLD_KILLED or CLD_DUMPED */
-        exits[slot].status = info.si_status;  /* the exit code, or the signal */
+        // CLD_EXITED, CLD_KILLED or CLD_DUMPED
+        exits[slot].code = info.si_code;
+        // The exit code, or the signal
+        exits[slot].status = info.si_status;
         pthread_mutex_unlock(&exits_lock);
         MsgSendPulse(self_coid, SUPERD_PRIO, PULSE_EXIT, (int)info.si_pid);
     }
     return NULL;
 }
 
-/* ---- the ping thread ------------------------------------------------------------------------ */
+// ---- the ping thread: PING every 500 ms with a 2 s deadline, each result a pulse to the loop
 
 static void *ping_thread(void *arg)
 {
@@ -391,7 +302,8 @@ static void *ping_thread(void *arg)
     int fd = -1, fd_gen = 0;
     int64_t next = now_ns();
     for (;;) {
-        /* Wait for the next ping time, or for the main loop asking for a ping now. */
+        // Wait for the next ping time, or for the main loop asking for one now (a CLOCK_MONOTONIC
+        // condvar).
         pthread_mutex_lock(&ping_lock);
         struct timespec until = { .tv_sec = next / 1000000000, .tv_nsec = next % 1000000000 };
         while (!ping_now && !atomic_load(&stopping) && now_ns() < next)
@@ -404,11 +316,8 @@ static void *ping_thread(void *arg)
         next = t0 + PING_INTERVAL_NS;
 
         if (fd == -1) {
-            /* open() is a message to camd too, and takes no deadline (see the top). A camd
-             * that hangs right after its start (an armed fault) would hold this thread in
-             * open() for good, with no ping ever missed. So a timer watches it: if open() has
-             * not returned after the ping deadline, the main loop counts a missed ping and
-             * kills that camd, which also ends this open() with an error. */
+            // open() takes no deadline and a camd hung at start would hold it; the open timer lets
+            // the main loop count a missed ping and kill that camd, which ends this open().
             fd_gen = atomic_load(&camd_gen);
             atomic_store(&open_gen, fd_gen);
             atomic_store(&open_started_ns, (long long)now_ns());
@@ -419,10 +328,11 @@ static void *ping_thread(void *arg)
             timer_settime(open_timer, 0, &its, NULL);
             fd = open(CS_PATH_CAM, O_RDWR);
             memset(&its, 0, sizeof its);
-            timer_settime(open_timer, 0, &its, NULL);   /* all zero: disarm */
+            // All zero disarms the timer
+            timer_settime(open_timer, 0, &its, NULL);
             atomic_store(&open_started_ns, 0);
             if (fd == -1) {
-                /* camd is not registered (yet): no ping sent; try again in 50 ms. */
+                // camd is not registered yet: no ping sent; try again in 50 ms.
                 next = t0 + 50 * INT64_C(1000000);
                 continue;
             }
@@ -432,9 +342,11 @@ static void *ping_thread(void *arg)
         int rc;
         uint64_t ns = (uint64_t)PING_DEADLINE_NS;
         t0 = now_ns();
+        // The 2 s deadline covers only the devctl() below: ETIMEDOUT if camd has not answered.
         if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns,
                          NULL) == -1)
-            rc = ETIMEDOUT;   /* no deadline could be set: never send without one */
+            // No deadline could be set: never send without one
+            rc = ETIMEDOUT;
         else
             rc = devctl(fd, CS_DCMD_PING, NULL, 0, NULL);
         int64_t t1 = now_ns(), wait = t1 - t0;
@@ -454,10 +366,12 @@ static void *ping_thread(void *arg)
         } else if (rc == ETIMEDOUT) {
             code = PULSE_PING_MISSED;
         } else {
-            code = PULSE_PING_GONE;   /* ESRCH or EBADF: that camd has died; reopen next time */
+            // ESRCH or EBADF: that camd has died; reopen next time
+            code = PULSE_PING_GONE;
             close(fd);
             fd = -1;
-            next = now_ns();          /* reopen at once: the new camd is pinged within 50 ms */
+            // Reopen at once: the new camd is pinged within 50 ms
+            next = now_ns();
         }
         MsgSendPulse(self_coid, SUPERD_PRIO, code, (int)seq);
     }
@@ -474,7 +388,7 @@ static void ask_ping(void)
     pthread_mutex_unlock(&ping_lock);
 }
 
-/* ---- the stop thread ------------------------------------------------------------------------ */
+// ---- the stop thread: SIGTERM or SIGINT as plain events, the first sent as a pulse
 
 static void *stop_thread(void *arg)
 {
@@ -485,7 +399,7 @@ static void *stop_thread(void *arg)
     return NULL;
 }
 
-/* ---- starting camd -------------------------------------------------------------------------- */
+// ---- starting camd
 
 static const char *camd_prog, *conf_path, *store_name, *outdir, *runinfo, *pings_name;
 
@@ -508,6 +422,7 @@ static pid_t start_camd(void)
     sigemptyset(&none);
     pid_t pid = -1;
     int rc = posix_spawnattr_init(&attr);
+    // camd is our child, so its death reaches waitid(); it gets an empty signal mask, not ours.
     if (rc == 0) rc = posix_spawnattr_setsigmask(&attr, &none);
     if (rc == 0) rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
     if (rc == 0) rc = posix_spawn(&pid, camd_prog, NULL, &attr, args, environ);
@@ -516,7 +431,8 @@ static pid_t start_camd(void)
         fail_msg("posix_spawn %s: %s", camd_prog, strerror(rc));
         return -1;
     }
-    sem_post(&child_started);   /* wake the exit thread if it found no child */
+    // Wake the exit thread if it found no child
+    sem_post(&child_started);
     return pid;
 }
 
@@ -529,7 +445,7 @@ static void describe_exit(pid_t pid, int code, int status)
     fflush(stdout);
 }
 
-/* ---- writing the fault-log file ------------------------------------------------------------- */
+// ---- writing the fault-log file
 
 static void write_rows(FILE *f)
 {
@@ -566,7 +482,7 @@ static int write_fault_log(void)
     return 0;
 }
 
-/* ---- the main loop -------------------------------------------------------------------------- */
+// ---- the main loop
 
 union rx {
     uint16_t                  type;
@@ -627,7 +543,7 @@ int main(int argc, char **argv)
     }
     if (!pings_name)
         pings_name = CS_PINGS_NAME;
-    /* Default camd program: "camd" in the same folder as superd. */
+    // Default camd program: "camd" in the same folder as superd.
     static char camd_default[1024];
     if (!camd_prog) {
         const char *slash = strrchr(argv[0], '/');
@@ -650,7 +566,7 @@ int main(int argc, char **argv)
                             path), 1;
     }
 
-    /* The counters first, so that processes started meanwhile can map them. */
+    // The counters first, so processes started meanwhile can map them.
     if (supervise && make_counters(pings_name) != 0)
         return 1;
 
@@ -673,8 +589,8 @@ int main(int argc, char **argv)
            (now_ns() - t_start) / 1e9);
     fflush(stdout);
 
-    /* The stop signals become plain events for the stop thread. Blocked here, before any
-     * thread starts, so every thread inherits the block. */
+    // Blocked here, before any thread starts, so every thread inherits the block and only the stop
+    // thread takes them.
     sigset_t stop_sigs;
     sigemptyset(&stop_sigs);
     sigaddset(&stop_sigs, SIGTERM);
@@ -685,10 +601,13 @@ int main(int argc, char **argv)
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = SUPERD_PRIO;
+    // SCHED_FIFO at 60, before any thread starts, so every thread inherits it.
     if (sched_setscheduler(0, SCHED_FIFO, &sp) == -1)
         return fail_msg("sched_setscheduler(SCHED_FIFO, %d): %s", SUPERD_PRIO,
                         strerror(errno)), 1;
 
+    // _NTO_CHF_FIXED_PRIORITY: scand's message (30) never lowers the watchdog from 60;
+    // _NTO_CHF_DISCONNECT: a pulse says when a client has gone.
     chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT);
     if (chid == -1)
         return fail_msg("ChannelCreate: %s", strerror(errno)), 1;
@@ -697,6 +616,7 @@ int main(int argc, char **argv)
         return fail_msg("dispatch_create_channel: %s", strerror(errno)), 1;
     name_attach_t *na = NULL;
     if (supervise) {
+        // Registered on our own channel, as focusd does, so scand finds it with name_open().
         na = name_attach(dpp, CS_SUPERD_NAME, 0);
         if (!na)
             return fail_msg("name_attach %s: %s (is another superd running?)", CS_SUPERD_NAME,
@@ -704,11 +624,13 @@ int main(int argc, char **argv)
         if (na->chid != chid)
             return fail_msg("name_attach used channel %d, not ours (%d)", na->chid, chid), 1;
     }
+    // A connection to our own channel, for the helper threads' and timers' pulses.
     self_coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
     if (self_coid == -1)
         return fail_msg("ConnectAttach: %s", strerror(errno)), 1;
     timer_t stop_timer;
     struct sigevent ev;
+    // Timers that pulse our own channel: the 10 s stop deadline and the 2 s watch on open().
     SIGEV_PULSE_INIT(&ev, self_coid, SUPERD_PRIO, PULSE_STOP_LATE, 0);
     if (timer_create(CLOCK_MONOTONIC, &ev, &stop_timer) == -1)
         return fail_msg("timer_create: %s", strerror(errno)), 1;
@@ -720,6 +642,7 @@ int main(int argc, char **argv)
         return fail_msg("sem_init: %s", strerror(errno)), 1;
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
+    // The ping thread's timed wait runs on CLOCK_MONOTONIC, never moved by a clock change.
     pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
     pthread_cond_init(&ping_cond, &ca);
 
@@ -728,7 +651,7 @@ int main(int argc, char **argv)
         pthread_create(&th_exit, NULL, exit_thread, NULL) != 0)
         return fail_msg("pthread_create failed"), 1;
 
-    /* camd opens staged's /dev/focus_sim at start: wait for staged, up to FOCUS_SIM_WAIT_S. */
+    // camd opens staged's /dev/focus_sim at start: wait for staged, up to FOCUS_SIM_WAIT_S.
     for (int i = 0; i < FOCUS_SIM_WAIT_S * 10; i++) {
         struct stat st;
         if (stat(CS_PATH_FOCUS_SIM, &st) == 0)
@@ -756,19 +679,23 @@ int main(int argc, char **argv)
             return fail_msg("pthread_create failed"), 1;
     }
 
-    int camd_ok = 0;        /* the running camd has answered a ping */
-    int failed_starts = 0;  /* camd exits in a row with no ping answered */
+    // The running camd has answered a ping
+    int camd_ok = 0;
+    // camd exits in a row with no ping answered
+    int failed_starts = 0;
     int gave_up = 0, rc = 0, camd_stop_code = -1, camd_stop_status = 0;
     int64_t restarts = 0;
     for (;;) {
         union rx m;
         rcvid_t rcvid = MsgReceive(chid, &m, sizeof m, NULL);
         if (rcvid == -1)
-            continue;   /* EINTR */
+            // EINTR
+            continue;
 
         if (rcvid > 0) {
             if (m.type == _IO_CONNECT) {
-                MsgReply(rcvid, EOK, NULL, 0);            /* name_open() connecting */
+                // name_open() connecting
+                MsgReply(rcvid, EOK, NULL, 0);
             } else if (m.type == CS_SUPERD_MSG_WAIT_CAMERA_OK && supervise) {
                 struct _msg_info info;
                 if (MsgInfo(rcvid, &info) == -1 || info.srcmsglen < (ssize_t)sizeof m.wait ||
@@ -779,7 +706,7 @@ int main(int argc, char **argv)
                 } else if (waiter_n == WAITERS_MAX) {
                     MsgError(rcvid, EAGAIN);
                 } else {
-                    /* Only a ping sent after now may answer it. */
+                    // Only a ping sent after now may answer it, never an older result.
                     waiters[waiter_n].rcvid = rcvid;
                     waiters[waiter_n].mark = atomic_load(&ping_started_seq);
                     waiter_n++;
@@ -791,7 +718,7 @@ int main(int argc, char **argv)
             continue;
         }
 
-        /* A pulse. */
+        // A pulse.
         int code = m.pulse.code, value = m.pulse.value.sival_int;
         if (code == _PULSE_CODE_DISCONNECT) {
             ConnectDetach(m.pulse.scoid);
@@ -801,7 +728,8 @@ int main(int argc, char **argv)
             int ecode = exits[slot].code, estatus = exits[slot].status;
             pthread_mutex_unlock(&exits_lock);
             if (value != pid)
-                continue;   /* not camd (cannot happen: camd is our only child) */
+                // Not camd (cannot happen: camd is our only child)
+                continue;
             describe_exit(pid, ecode, estatus);
             pid = -1;
             if (counters)
@@ -812,7 +740,8 @@ int main(int argc, char **argv)
                 break;
             }
             if (!supervise)
-                continue;   /* -n: not restarted */
+                // -n: not restarted
+                continue;
             event("camd_exit", 0, 0);
             failed_starts = camd_ok ? 0 : failed_starts + 1;
             camd_ok = 0;
@@ -850,7 +779,8 @@ int main(int argc, char **argv)
             if (code == PULSE_PING_MISSED) {
                 event("ping_missed", wait, 1);
                 if (current && !atomic_load(&stopping)) {
-                    kill(pid, SIGKILL);     /* hung: from here it is the crash case */
+                    // Hung: from here it is the crash case
+                    kill(pid, SIGKILL);
                     event("camd_killed", 0, 0);
                 }
             } else if (code == PULSE_PING_OK && current) {
@@ -859,7 +789,7 @@ int main(int argc, char **argv)
                     failed_starts = 0;
                     event("camd_ok", 0, 0);
                 }
-                /* Answer every waiter whose request came before this ping was sent. */
+                // Answer every waiter whose request came before this ping was sent.
                 int k = 0;
                 for (int i = 0; i < waiter_n; i++) {
                     if ((long)value > waiters[i].mark) {
@@ -871,12 +801,12 @@ int main(int argc, char **argv)
                 }
                 waiter_n = k;
             } else if (waiter_n > 0) {
-                ask_ping();   /* gone, or a ping to an old camd: a waiter needs a fresh one */
+                // Gone, or a ping to an old camd: a waiter needs a fresh one
+                ask_ping();
             }
         } else if (code == PULSE_OPEN_LATE) {
-            /* The ping thread's open() has not returned within the ping deadline: camd is
-             * hung. This counts as a ping sent and missed. A late pulse from an open() that
-             * has since returned (or a newer one not yet due) is ignored. */
+            // The ping thread's open() is past the ping deadline: camd is hung; a ping missed.
+            // A late pulse from an open() that has since returned, or one not yet due, is ignored.
             int64_t t = (int64_t)atomic_load(&open_started_ns);
             int64_t wait = now_ns() - t;
             if (t == 0 || wait < PING_DEADLINE_NS)
@@ -902,7 +832,8 @@ int main(int argc, char **argv)
             waiter_n = 0;
             if (pid <= 0)
                 break;
-            kill(pid, SIGTERM);     /* camd writes its log, then exits */
+            // camd writes its log, then exits
+            kill(pid, SIGTERM);
             struct itimerspec its;
             memset(&its, 0, sizeof its);
             its.it_value.tv_sec = STOP_WAIT_NS / 1000000000;
@@ -911,13 +842,14 @@ int main(int argc, char **argv)
             if (pid > 0) {
                 printf("superd: camd did not stop within 10 s; sending SIGKILL\n");
                 fflush(stdout);
-                kill(pid, SIGKILL);   /* its exit pulse ends the loop */
+                // Its exit pulse ends the loop
+                kill(pid, SIGKILL);
                 rc = 1;
             }
         }
     }
 
-    /* Stopped. camd has exited (or was never running). */
+    // Stopped; camd has exited or was never running.
     if (camd_stop_code != -1 && !(camd_stop_code == CLD_EXITED && camd_stop_status == 0))
         rc = 1;
     if (supervise) {

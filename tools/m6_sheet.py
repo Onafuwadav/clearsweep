@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""Sheets for the by-eye picks, measurement 6 (task 19). Host only.
-
-    python3 tools/m6_sheet.py --frames DIR [--out DIR]     (make m6-sheets FRAMES=DIR)
-
-For each of the 20 test stacks (the same list as tools/m6_offline.py: zea/8, USAF/11 and 18 blood
-tiles drawn with its fixed seed) it writes <out>/sheets/<stack>.html, with '/' in the stack name
-written as '_'. The sheet shows every plane as a PNG thumbnail that links to the full-size PNG,
-labelled only with its plane number and its z. No sharpness number of any kind is computed or
-written, so the picks stay blind.
-
-It also writes <out>/stacks.txt (the 20 stacks and the seed) and <out>/picks-template.csv
-(stack,sharpest_plane_z_steps,notes), which the picker fills in and commits as
-docs/notes/by-eye-picks.csv.
-"""
+# Frames -> blind HTML sheets of every plane of the 20 test stacks, for the by-eye picks.
 import argparse
 import html
 import shutil
@@ -22,19 +9,21 @@ from pathlib import Path
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import m6_offline as m6  # noqa: E402
+# noqa: E402
+import m6_offline as m6
 
 DESCRIPTION = 'Sheets for the by-eye picks, measurement 6. Host only.'
 
-THUMB_DIV = 4          # thumbnails are a quarter of the frame's width and height
+# thumbnails are a quarter of the frame's width and height
+THUMB_DIV = 4
 
 
 def safe(sid):
     return sid.replace("/", "_")
 
 
+# One sheet's HTML: each plane's thumbnail, labelled only with plane number and z (blind).
 def sheet_html(sid, rows, um_per_step):
-    """The HTML of one sheet. rows are the stack's planes in z order."""
     name = safe(sid)
     out = ["<!DOCTYPE html>", "<html><head><meta charset=\"utf-8\">",
            f"<title>{html.escape(sid)}: by-eye pick</title>",
@@ -54,6 +43,8 @@ def sheet_html(sid, rows, um_per_step):
     return "\n".join(out) + "\n"
 
 
+# frames, out -> <out>/sheets/<stack>.html for m6_offline's 20 stacks, stacks.txt and an empty
+# picks-template.csv. No sharpness number is computed, so the picks stay blind.
 def write_sheets(frames, out):
     um_per_step, stacks = m6.read_index(frames)
     chosen = m6.choose_stacks(stacks)

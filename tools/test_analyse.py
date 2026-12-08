@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for tools/analyse.py, on small made-up stamped CSVs and frames.
-
-Every CSV here is TEST DATA, not a measurement: its first config line says so, and its git
-commit is a made-up one. The numbers are chosen so each statistic and claim can be worked out by
-hand; each test's comment shows the working.
-
-Percentiles are numpy.percentile's linear method: sort x, h = (n - 1) * q / 100, i = floor(h),
-value = x[i] + (h - i) * (x[i+1] - x[i]).
-
-Also used by `make analysis-test`:
-    python3 tools/test_analyse.py --write DIR    writes DIR/results and DIR/frames
-"""
+# Tests for analyse.py on made-up TEST DATA CSVs, worked by hand; --write DIR feeds analysis-test.
 import io
 import os
 import shutil
@@ -22,23 +11,18 @@ from pathlib import Path
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import analyse  # noqa: E402
-import check_results  # noqa: E402
+# noqa: E402
+import analyse
+# noqa: E402
+import check_results
 
-FAKE_COMMIT = "0123456789abcdef0123456789abcdef01234567"   # not a real commit
+# not a real commit
+FAKE_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 TEST_LINE = "TEST DATA, not a measurement"
 FORMATS = check_results.load_formats()
 
-# ---------------------------------------------------------------- test frames and reference
-# The analysis reads only the frames' index.txt (tile numbering and plane z values) and a
-# reference file. Tile numbers (blood tiles sorted by y then x, then zea/8, then USAF/11), with
-# the made-up reference z of each:
-#   0: tile_example 0_0  planes 50.0, 50.5, 51.0     -> ref 50.5
-#   1: tile_example 1_0  planes 60.0, 60.5, 61.0     -> ref 60.0
-#   2: tile_example 0_1  planes 70.0, 70.5, 71.0     -> ref 71.0
-#   3: zea/8             planes 300, 301, 302, 303   -> ref 302.0
-#   4: USAF/11           planes 400.0, 402.5         -> ref 400.0
-# (Sorted by x then y, tile 1 would be 0_1 with ref 71.0; the m2 test would then fail.)
+# ---- test frames and reference: tiles 0 (0_0) ref 50.5, 1 (1_0) ref 60.0, 2 (0_1) ref 71.0, zea/8
+# ref 302.0, USAF/11 ref 400.0; numbered x then y, tile 1 would be 0_1 and the m2 test would fail.
 STACKS = [
     ("tile_example", 0, 0, [1000, 1010, 1020], 1010),
     ("tile_example", 1, 0, [1200, 1210, 1220], 1200),
@@ -49,8 +33,8 @@ STACKS = [
 REF = {0: 50.5, 1: 60.0, 2: 71.0, 3: 302.0, 4: 400.0}
 
 
+# Write a frames folder's index.txt as tools/convert.py lays it out (no image files).
 def write_frames(folder):
-    """Write a frames folder's index.txt as tools/convert.py lays it out (no image files)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     lines = ["# Test index for tools/test_analyse.py. TEST DATA, not a measurement.",
@@ -62,11 +46,9 @@ def write_frames(folder):
     (folder / "index.txt").write_text("\n".join(lines) + "\n")
 
 
+# path, rows [(stack, tile_x, tile_y, z_um)] -> a made-up reference table, the layout analyse.py
+# reads; default rows are every stack's reference z above.
 def write_reference(path, rows=None):
-    """Write a made-up reference focus table (the layout analyse.py reads; see its docstring).
-
-    rows: list of (stack, tile_x, tile_y, z_um); default the reference z of every stack above.
-    """
     if rows is None:
         rows = [(st, x, y, f"{ref * 0.05:.4f}") for st, x, y, _, ref in STACKS]
     lines = ["# Made-up reference focus for tools/test_analyse.py. TEST DATA, not a measurement.",
@@ -85,13 +67,13 @@ WRITER = {"focusd-frame": "focusd", "focusd-sweep": "focusd", "scand-tile": "sca
           "camd-frame": "camd", "staged-move": "staged", "inspectd-burst": "inspectd"}
 
 
+# The process that writes a file: by format, or for fault-log by the stem fault-log-<p>-...
 def writer_of(stem, fmt):
-    """The process that writes a file: by format, or for fault-log by the stem fault-log-<p>-..."""
     return stem.split("-")[2] if fmt == "fault-log" else WRITER[fmt]
 
 
+# A stamped CSV's text with the format's columns; absent fields empty.
 def stamped(fmt, config_file, config, seed, rows, pings=0, writer="test_analyse"):
-    """A stamped CSV's text, with the columns of docs/results-format.md; absent fields empty."""
     cols = FORMATS[fmt]
     out = ["# stamp: 1", f"# format: {fmt}", f"# writer: {writer}", f"# git_commit: {FAKE_COMMIT}",
            f"# config_file: {config_file}", f"# seed: {seed}", "# qemu_version: test",
@@ -105,11 +87,9 @@ def stamped(fmt, config_file, config, seed, rows, pings=0, writer="test_analyse"
     return "\n".join(out) + "\n"
 
 
+# tables {file stem: (format, rows)} -> one run's files in root/<name>-r<repeat>/<stem>.csv,
+# or straight in root with flat=True.
 def write_run(root, measurement, name, settings, base, repeat, tables, flat=False):
-    """Write one run's files. tables: {file stem: (format, rows)}.
-
-    Folders: root/<name>-r<repeat>/<stem>.csv; flat=True puts every file straight in root.
-    """
     config_file = f"{name}-r{repeat}.conf"
     config = [f"# {measurement}: {TEST_LINE}", f"run.base_seed = {base}", f"run.repeat = {repeat}"]
     config += [f"{k} = {v}" for k, v in settings.items()]
@@ -121,18 +101,19 @@ def write_run(root, measurement, name, settings, base, repeat, tables, flat=Fals
                                             writer=writer_of(stem, fmt)))
 
 
-T0 = 5          # camd's clock_t0_ns in every test run
+# camd's clock_t0_ns in every test run
+T0 = 5
 
 
+# One capture attempt for sweep(). z, naive and true are z_est, z_naive and true z (um).
 def fr(wait, status="scored", missed=0, z=None, naive=None, true=None, fit=0, oos=0, plane=None):
-    """One capture attempt for sweep(). z, naive and true are z_est, z_naive and true z (um)."""
     return dict(wait=wait, status=status, missed=missed, z=z, naive=naive, true=true, fit=fit,
                 oos=oos, plane=plane)
 
 
+# Rows for one sweep: (focusd-sweep row, focusd-frame rows, camd-frame rows).
 def sweep(sid, frames, tile, method="clearsweep", status="ok", peak=None, late=0, timeouts=0,
           pings=0, final_t0=None):
-    """Rows for one sweep: (focusd-sweep row, focusd-frame rows, camd-frame rows)."""
     frows, crows = [], []
     t_req = sid * 10**9
     for seq, f in enumerate(frames, 1):
@@ -162,8 +143,8 @@ def sweep(sid, frames, tile, method="clearsweep", status="ok", peak=None, late=0
     return srow, frows, crows
 
 
+# {stem: (format, rows)} for a list of sweep() results, plus any extra tables.
 def tables_of(sweeps, extra=None):
-    """{stem: (format, rows)} for a list of sweep() results, plus any extra tables."""
     t = {"focusd-sweep": ("focusd-sweep", [s[0] for s in sweeps]),
          "focusd-frame": ("focusd-frame", [r for s in sweeps for r in s[1]]),
          f"camd-frame-{T0}": ("camd-frame", [r for s in sweeps for r in s[2]])}
@@ -171,10 +152,10 @@ def tables_of(sweeps, extra=None):
     return t
 
 
-# ---------------------------------------------------------------- measurement 2 runs
+# ---- measurement 2 runs
 
+# specs: list of (time_ms, frames_captured, tile, final error um[, status[, oos]]).
 def m2_run(root, name, method, backlash, base, repeat, specs, flat=False):
-    """specs: list of (time_ms, frames_captured, tile, final error um[, status[, oos]])."""
     sweeps, moves, tiles = [], [], []
     for i, sp in enumerate(specs, 1):
         ms, nframes, tile, err = sp[:4]
@@ -202,7 +183,7 @@ def m2_run(root, name, method, backlash, base, repeat, specs, flat=False):
                                  "scand-tile": ("scand-tile", tiles)}), flat=flat)
 
 
-# ---------------------------------------------------------------- measurement 3 runs
+# ---- measurement 3 runs
 
 def m3_run(root, name, load, inh, base, repeat, sweeps, bursts=(), pings_total=None):
     extra = {"inspectd-burst": ("inspectd-burst",
@@ -215,20 +196,18 @@ def m3_run(root, name, load, inh, base, repeat, sweeps, bursts=(), pings_total=N
               tables_of(sweeps, extra))
 
 
+# One run per wait (repeats 1, 2, ...), each one sweep of two captures, so its p95 wait is that
+# value; the first frame's backlog of 50 missed is not counted, the second reports `missed`.
 def m3_simple(root, name, load, inh, base, waits, missed=0):
-    """One run per wait in waits (repeat 1, 2, ...), each one sweep of two captures whose wait is
-    that value; so each run's p95 wait is exactly that value. The second frame reports `missed`
-    missed frames (used only to give the plot something to show); the first, the backlog from
-    before the sweep, reports 50, which is not counted."""
     for r, w in enumerate(waits, 1):
         s = sweep(1, [fr(w, missed=50, z=50.5, naive=50.5, true=50.5, fit=1),
                       fr(w, missed=missed, z=50.5, naive=50.5, true=50.5)], 0, peak=50.5)
         m3_run(root, name, load, inh, base, r, [s])
 
 
-# ---------------------------------------------------------------- measurement 4 runs
+# ---- measurement 4 runs
 
-# docs/notes/decisions.md, "Timing knobs": (cmd_delay_ms, ts_offset_ms, ts_jitter_ms).
+# ASSUMPTION: timing knobs (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) in ms; "odd" is undecided.
 TIMING = {"none": (0, 0, 0), "moderate": (10, 10, 2), "large": (30, 30, 5), "odd": (5, 2, 1)}
 
 
@@ -239,24 +218,21 @@ def m4_run(root, name, method, accel, timing, base, repeat, sweeps):
     write_run(root, "m4", name, settings, base, repeat, tables_of(sweeps))
 
 
+# per_repeat [(abs z error µm, usable frames)] -> one sweep per repeat of that many in-stack
+# frames, so its p95 z error and median usable frames are exactly those values.
 def m4_simple(root, name, method, timing, base, per_repeat, accel=100):
-    """per_repeat: one (abs z error um, usable frames) per repeat. Each repeat is one sweep of
-    that many scored, in-stack frames, all with that z error; so the repeat's p95 z error and its
-    median usable frames are exactly those values."""
     for r, (err, n) in enumerate(per_repeat, 1):
         frames = [fr(1, z=301.0 + k * 0.1, naive=301.0, true=round(301.0 + k * 0.1 - err, 6),
                      fit=1, plane=302.0) for k in range(n)]
         m4_run(root, name, method, accel, timing, base, r, [sweep(1, frames, 3, peak=301.0)])
 
 
-# ---------------------------------------------------------------- measurement 5 runs
+# ---- measurement 5 runs
 
+# `faults` faults at position 10 of 20, each resumed after resume_ms; `lost` positions have no rows;
+# with repeat_at, position 10 ends with 'resume' and the fault_repeat rows sit at repeat_at.
 def m5_run(root, name, fault, base, repeat, resume_ms, lost=(), edge_at=None, faults=1,
            repeats=None, repeat_at=10, resumed=True):
-    """A 20-tile scan with `faults` faults at position 10 (csctl.fault_scan_pos), each resumed
-    after resume_ms; scan positions in `lost` have no rows; `repeats` fault_repeat rows (default:
-    one per fault). With repeat_at other than 10, position 10 is finished by a 'resume' row and
-    the fault_repeat rows sit at position repeat_at instead."""
     repeats = faults if repeats is None else repeats
     tiles, scand_log, camd_logs = [], [], {}
     for pos in range(1, 21):
@@ -299,29 +275,21 @@ def m5_run(root, name, fault, base, repeat, resume_ms, lost=(), edge_at=None, fa
 
 # ---------------------------------------------------------------- complete data sets
 
+# Data for all four claims. Each argument is 'met', 'not_met' or 'refused' (2 repeats).
 def write_claim_data(root, m2="met", m3="met", m4="met", m5="met"):
-    """Data for all four claims. Each argument is 'met', 'not_met' or 'refused' (2 repeats)."""
-    # m2. Each repeat is one ok sweep, so each repeat's p95 time is that sweep's time.
-    #   met:     ClearSweep 100, 110, 120 ms; stop-and-go 200, 210, 220 -> 120 < 200: MET.
-    #   not_met: stop-and-go 115, 210, 220 -> 115 < 120: they overlap: NOT MET.
-    #   refused: ClearSweep has 2 repeats.
+    # m2, one ok sweep per repeat. met: ClearSweep 100-120 ms vs stop-and-go 200-220; not_met:
+    # stop-and-go 115 overlaps; refused: ClearSweep has 2 repeats.
     cs = [100, 110] if m2 == "refused" else [100, 110, 120]
     sg = [115, 210, 220] if m2 == "not_met" else [200, 210, 220]
     for r, ms in enumerate(cs, 1):
         m2_run(root, "m2-cs-on", "clearsweep", 6.9, 1000, r, [(ms, 5, 0, 0.1)])
     for r, ms in enumerate(sg, 1):
         m2_run(root, "m2-sg-on", "stopgo", 6.9, 2000, r, [(ms, 9, 1, -0.2)])
-    for r in (1, 2, 3):   # backlash off: never part of the claim, even though it is fastest
+    # backlash off: never part of the claim, even though it is fastest
+    for r in (1, 2, 3):
         m2_run(root, "m2-cs-off", "clearsweep", 0, 3000, r, [(50, 5, 2, 0.0)])
-    # m3. Each repeat's p95 wait is its one capture's wait. All four load levels have on and off.
-    #   met:     off all above on at every level (0.5: 6-8 vs 1.5-2.5; 1: 10-12 vs 2-4; 2: 20-22
-    #            vs 3-5; 4: 40-42 vs 6-8): 4 of 4 levels: MET.
-    #   not_met: 0.5, 2 and 4 x T off start at 2, 4 and 7, below or among on: only load 1 is
-    #            above: 1 of 4: NOT MET.
-    #   refused: load 2 on has 2 repeats.
-    #   missing: no 4 x T conditions at all: REFUSED before any level is judged.
-    # Cost with inheritance on (median over repeats of on p95 - no-inspectd p95, paired by
-    # run.repeat), no-inspectd 1, 1.5, 0.5: at 1 x T, on 2, 3, 4 -> 1, 1.5, 3.5 -> median 1.5.
+    # m3 p95s off vs on: met at 4 of 4 loads; not_met 1 of 4; refused: load 2 on has 2 repeats;
+    # missing: no 4 x T. Cost at 1 x T: on 2, 3, 4 minus none 1, 1.5, 0.5 = 1, 1.5, 3.5, median 1.5.
     nm = m3 == "not_met"
     m3_simple(root, "m3-none", 0, "on", 4000, [1, 1.5, 0.5])
     m3_simple(root, "m3-l05-off", 0.5, "off", 4500, [2, 7, 8] if nm else [6, 7, 8], missed=1)
@@ -334,12 +302,8 @@ def write_claim_data(root, m2="met", m3="met", m4="met", m5="met"):
         m3_simple(root, "m3-l4-off", 4, "off", 4700, [7, 41, 42] if nm else [40, 41, 42],
                   missed=9)
         m3_simple(root, "m3-l4-on", 4, "on", 4800, [6, 7, 8], missed=2)
-    # m4, at the moderate timing setting and 100 um/s2 unless named.
-    #   met:     z error p95: ClearSweep 0.1, 0.1, 0.2 vs Flow B 0.5, 0.6, 0.7 (0.2 < 0.5);
-    #            usable frames: ClearSweep 6, 6, 7 vs ramps-dropped 3, 4, 4 (6 > 4): both MET.
-    #   not_met: Flow B 0.15, 0.6, 0.7 (0.15 < 0.2: overlap) and ramps-dropped 3, 4, 6
-    #            (6 is not below 6): both NOT MET.
-    #   refused: Flow B has 2 repeats; ramps-dropped too.
+    # m4 at moderate, 100 µm/s^2. met: z p95 0.1-0.2 vs Flow B 0.5-0.7, usable 6-7 vs 3-4; not_met:
+    # Flow B 0.15 and ramps-dropped 6 overlap; refused: 2 repeats each.
     m4_simple(root, "m4-cs-mod", "clearsweep", "moderate", 5000, [(0.1, 6), (0.1, 6), (0.2, 7)])
     fb = [(0.15, 3), (0.6, 3), (0.7, 3)] if m4 == "not_met" else [(0.5, 3), (0.6, 3), (0.7, 3)]
     fr_ = [(0.1, 3), (0.1, 4), (0.1, 6)] if m4 == "not_met" else [(0.1, 3), (0.1, 4), (0.1, 4)]
@@ -351,11 +315,11 @@ def write_claim_data(root, m2="met", m3="met", m4="met", m5="met"):
     # No "large" runs: the claim must not need them.
     m4_simple(root, "m4-fb-mod-25", "flowb", "moderate", 5300, [(0.01, 9)] * 3, accel=25)
     m4_simple(root, "m4-cs-none", "clearsweep", "none", 5400, [(0.1, 6)] * 3)
-    if m4 == "odd_timing":   # a ClearSweep condition at a timing setting decisions.md never set
+    # a ClearSweep condition at a timing setting never decided
+    if m4 == "odd_timing":
         m4_simple(root, "m4-cs-odd", "clearsweep", "odd", 5600, [(0.1, 6)] * 3)
-    # m5. met: every run has 0 lost tiles and 1 fault repeat for its 1 fault.
-    #   not_met: hang_holding's 3rd run loses scan position 15.
-    #   refused: hang_before has 2 runs.
+    # m5. met: every run 0 lost and 1 fault repeat; not_met: hang_holding's 3rd run loses position
+    # 15; refused: hang_before has 2 runs.
     for k, kind in enumerate(analyse.FAULT_KINDS):
         n = 2 if (m5 == "refused" and kind == "hang_before") else 5
         for r in range(1, n + 1):
@@ -363,8 +327,8 @@ def write_claim_data(root, m2="met", m3="met", m4="met", m5="met"):
             m5_run(root, f"m5-{kind}", kind, 6000 + 100 * k, r, 200 + 50 * r, lost=lost)
 
 
+# The data set `make analysis-test` analyses: every claim MET, plus large-timing m4 runs.
 def write_test_data(folder):
-    """The data set `make analysis-test` analyses: every claim MET, plus large-timing m4 runs."""
     folder = Path(folder)
     write_frames(folder / "frames")
     write_reference(folder / "reference-focus.csv")
@@ -441,7 +405,8 @@ class TestReference(Base):
 
     def test_reference_not_a_plane_stops(self):
         rows = [(st, x, y, f"{ref * 0.05:.4f}") for st, x, y, _, ref in STACKS]
-        rows[3] = ("zea/8", 0, 0, "302.4")        # between planes 302 and 303
+        # between planes 302 and 303
+        rows[3] = ("zea/8", 0, 0, "302.4")
         write_reference(self.reference, rows)
         with self.assertRaisesRegex(analyse.AnalysisError, "302.4 is not a plane of zea/8"):
             analyse.References(self.frames, self.reference)
@@ -455,18 +420,8 @@ class TestReference(Base):
 
 class TestM2(Base):
     def test_statistics(self):
-        # Sweeps (time ms, frames, tile, final error um):
-        #   (100, 10, 0, +0.25) (120, 12, 1, -0.5) (110, 11, 2, +0.1) (140, 14, 0, -0.05)
-        #   (130, 13, 1, +0.3); plus one EDGE sweep (150 ms, 15 frames, not ok) and one ok sweep
-        #   with an out-of-stack scored frame (160 ms, 16 frames, dropped from final error only).
-        # Time and frames count every sweep (decisions.md, "Analysis rules"):
-        # Times sorted 100 110 120 130 140 150 160: median 130; p95 h = 6 * 0.95 = 5.7 ->
-        #   150 + 0.7 * 10 = 157.
-        # Frames 10..16: median 13.
-        # |error| (5 sweeps) sorted 0.05 0.1 0.25 0.3 0.5: median 0.25; p95 h = 3.8 ->
-        #   0.3 + 0.8 * 0.2 = 0.46.
-        # The error is true_z_end - ref, with ref 50.5, 60.0, 71.0 for tiles 0, 1, 2: if tiles
-        # were numbered x then y, tile 1 and 2's errors would be off by 11 um.
+        # 7 sweeps (EDGE, out-of-stack included) 100..160 ms: median 130, p95 157; frames median 13.
+        # 5 ok |errors|: median 0.25, p95 0.46; numbered x then y, tiles 1, 2 would be 11 µm off.
         m2_run(self.results, "m2", "clearsweep", 6.9, 10, 1,
                [(100, 10, 0, 0.25), (120, 12, 1, -0.5), (110, 11, 2, 0.1), (140, 14, 0, -0.05),
                 (130, 13, 1, 0.3), (150, 15, 0, 0.0, "edge"), (160, 16, 0, 9.0, "ok", 1)])
@@ -482,11 +437,8 @@ class TestM2(Base):
         self.assertAlmostEqual(s["abs_final_focus_error_p95_um"], 0.46)
 
     def test_pooled_statistics(self):
-        # Repeat 1: times 100, 200 ms, errors +0.1, -0.3 (tile 0). Repeat 2: time 300, error 0.2.
-        # Per repeat: medians 150 and 300.
-        # Pooled (all repeats' values together): times 100 200 300: median 200; p95 h = 2 * 0.95
-        #   = 1.9 -> 200 + 0.9 * 100 = 290. |error| 0.1 0.2 0.3: median 0.2; p95 0.2 + 0.9 * 0.1
-        #   = 0.29. Sweeps 3. (Not the median of the repeat medians, which would be 225.)
+        # Repeats: times 100, 200 and 300 ms (medians 150, 300). Pooled: median 200, p95 290 (not
+        # the median of medians, 225); |error| 0.1 0.2 0.3: median 0.2, p95 0.29; 3 sweeps.
         m2_run(self.results, "m2", "clearsweep", 6.9, 10, 1, [(100, 5, 0, 0.1), (200, 5, 0, -0.3)])
         m2_run(self.results, "m2", "clearsweep", 6.9, 10, 2, [(300, 5, 0, 0.2)])
         conditions, _ = self.analyse()
@@ -516,30 +468,8 @@ class TestM2(Base):
 
 class TestM3(Base):
     def test_statistics(self):
-        # Sweep 1: frames (wait ms, missed, status, z_est, true z, naive z, in_fit)
-        #   f1 1 0 scored 49.5 49.8 50.0 fit   f2 2 1 scored 50.5 51.0 50.5 fit
-        #   (f1's true z 49.8 is below the first plane 50.0, so camd flags it, but by less than
-        #   half a plane spacing (0.25): it does not count as out of stack.)
-        #   f3 3 0 late                         f4 4 2 scored 50.0 50.1 50.6
-        #   late 1, timeouts 0, pings 2, peak 50.0
-        # Sweep 2: g1 5 1 scored 50.0 50.0 50.2 fit   g2 6 0 scored 50.4 50.6 50.4 fit
-        #   g3 7 0 dark   g4 8 0 scored 51.0 51.0 51.3   g5 30 timeout (no frame)
-        #   late 0, timeouts 1, pings 3, peak 50.2
-        # Waits sorted 1 2 3 4 5 6 7 8 30 (9 captures): median 5; max 30;
-        #   p95 h = 8 * 0.95 = 7.6 -> 8 + 0.6 * 22 = 21.2; p99 h = 7.92 -> 8 + 0.92 * 22 = 28.24.
-        # Missed per sweep, leaving out each sweep's first frame (its backlog from before the
-        #   sweep: 40 and 1): 1+0+2 = 3 and 0+0+0 = 0 (g5 has no frame): mean 1.5. Counting the
-        #   first frames too would give 43 and 1. Late mean 0.5, timeouts 0.5.
-        # Pings in sweeps 2 + 3 = 5; superd's pings_total row 42.
-        # Peak error, sweep 1: in_fit shifts 0.3 at 49.5 and 0.5 at 50.5; at 50.0 -> 0.4;
-        #   50.0 + 0.4 - ref 50.5 = -0.1. Sweep 2: shifts 0 at 50.0, 0.2 at 50.4; at 50.2 -> 0.1;
-        #   50.2 + 0.1 - 50.5 = -0.2. |error| 0.1 0.2: median 0.15; p95 h = 0.95 -> 0.195.
-        # z error from the camera timestamp (z_est - true) on scored frames:
-        #   -0.3 -0.5 -0.1 0 -0.2 0 -> sorted abs 0 0 0.1 0.2 0.3 0.5: median 0.15;
-        #   p95 h = 5 * 0.95 = 4.75 -> 0.3 + 0.75 * 0.2 = 0.45.
-        # Naive (z_naive - true): 0.2 -0.5 0.5 0.2 -0.2 0.3 -> sorted abs 0.2 0.2 0.2 0.3 0.5 0.5:
-        #   median 0.25; p95 h = 4.75 -> 0.5.
-        # inspectd bursts 10 ms and 20 ms: mean 15.
+        # 9 waits 1..8, 30 ms: median 5, max 30, p95 21.2, p99 28.24; missed mean 1.5 (first frames
+        # left out); pings 5; peak errors -0.1, -0.2 (median 0.15); f1 at 49.8 is not out of stack.
         s1 = sweep(1, [fr(1, missed=40, z=49.5, true=49.8, naive=50.0, fit=1, oos=1),
                        fr(2, missed=1, z=50.5, true=51.0, naive=50.5, fit=1),
                        fr(3, status="late", missed=0, z=52.0, naive=52.0, true=52.0),
@@ -572,14 +502,8 @@ class TestM3(Base):
 
 
     def test_out_of_stack_sweep_kept_for_timing(self):
-        # Sweep 1: one scored frame, wait 1 ms, missed 0, pings 1, peak 50.5 with z_est = true
-        #   = 50.5 -> peak error 50.5 - ref 50.5 = 0.
-        # Sweep 2: a first frame (wait 1 ms, missed 30, its backlog: not counted), then one
-        #   scored frame out of stack, wait 9 ms, missed 2, pings 4, peak 51.0 (true 51.4 ->
-        #   error 0.9 if it were used). It stays in wait, missed and pings and is left out of
-        #   peak error only (decisions.md, "m3 out-of-stack frames").
-        # -> sweeps 2, captures 3, max wait 9, mean missed (0 + 2) / 2 = 1, pings 1 + 4 = 5,
-        #   dropped from peak error 1, peak error median 0.
+        # Sweep 2's out-of-stack frame stays in wait, missed and pings and leaves peak error only:
+        # sweeps 2, captures 3, max wait 9, missed mean 1, pings 5, dropped 1, peak error median 0.
         s1 = sweep(1, [fr(1, z=50.5, true=50.5, naive=50.5, fit=1)], 0, peak=50.5, pings=1)
         s2 = sweep(2, [fr(1, missed=30, z=51.0, true=51.0, naive=51.0),
                        fr(9, missed=2, z=51.0, true=51.4, naive=51.0, fit=1, oos=1)], 0,
@@ -598,10 +522,8 @@ class TestM3(Base):
 
 
     def test_missed_leaves_out_the_first_frame_only(self):
-        # One sweep, captures in seq order: 1 timeout (no frame, no count), 2 frame with missed
-        #   25 (the first frame: the backlog since the previous sweep, not counted), 3 late with
-        #   missed 1, 4 scored with missed 0, 5 scored with missed 3. Missed = 1 + 0 + 3 = 4.
-        #   The rows are written out of seq order; the first frame is found by seq.
+        # Captures by seq: timeout, first frame (25 backlog, not counted), late 1, scored 0, scored
+        # 3: missed 4; the rows are written out of seq order, so the first frame is found by seq.
         s = sweep(1, [fr(30, status="timeout"),
                       fr(1, missed=25, z=50.5, true=50.5, naive=50.5, fit=1),
                       fr(2, status="late", missed=1, z=50.6, true=50.6, naive=50.6),
@@ -614,12 +536,9 @@ class TestM3(Base):
         self.assertAlmostEqual(self.only(conditions, "m3")["missed_per_sweep_mean"], 4)
 
 
+# Out of stack = true z more than half a plane spacing past the stack's ends: tile 0 bounds 49.75
+# and 51.25, zea/8 bounds 299.5 and 303.5 (all exact in binary).
 class TestOutOfStackTolerance(Base):
-    """docs/notes/decisions.md, "Out-of-stack tolerance (m24)": a frame counts as out of stack
-    only if its true z lies more than half the stack's plane spacing beyond the first or last
-    plane. Hand-worked on tile 0 (planes 50.0, 50.5, 51.0: spacing 0.5, half 0.25, so the
-    bounds are 49.75 and 51.25; every value used is exact in binary) and zea/8 (tile 3, planes
-    300 to 303: spacing 1, half 0.5, bounds 299.5 and 303.5)."""
 
     def test_bounds_by_hand(self):
         refs = analyse.References(self.frames, self.reference)
@@ -639,14 +558,8 @@ class TestOutOfStackTolerance(Base):
         self.assertTrue(refs.out_of_stack(3, 299.4999))
 
     def test_sweeps_dropped_only_past_the_tolerance(self):
-        # Measurement 3, tile 0, ref 50.5. All frames are in_fit with z_est = true z, so each
-        # sweep's shift is 0 and its peak error is peak - 50.5.
-        # Sweep 1: true z 49.75 and 51.25, both exactly half a plane out; camd flags both
-        #   (beyond the planes), but neither counts: kept, peak 50.6 -> error +0.1.
-        # Sweep 2: true z 50.5 and 51.3; 51.3 is 0.3 above the last plane, beyond 0.25: the
-        #   sweep has one counted frame and is dropped from peak error.
-        # Sweep 3: true z 50.0 and 50.25, inside: kept, peak 50.3 -> error -0.2.
-        # -> dropped 1; |peak error| 0.1 and 0.2: median 0.15.
+        # Tile 0, z_est = true, shift 0: sweep 1 at exactly half out is kept (+0.1); sweep 2's 51.3
+        # is out, so it is dropped; sweep 3 kept (-0.2): dropped 1, |peak error| median 0.15.
         s1 = sweep(1, [fr(1, z=49.75, true=49.75, naive=49.75, fit=1, oos=1),
                        fr(1, z=51.25, true=51.25, naive=51.25, fit=1, oos=1)], 0, peak=50.6)
         s2 = sweep(2, [fr(1, z=50.5, true=50.5, naive=50.5, fit=1),
@@ -672,9 +585,8 @@ class TestOutOfStackTolerance(Base):
         self.assertAlmostEqual(s["abs_final_focus_error_median_um"], 0.25)
 
     def test_m4_usable_frames_use_the_tolerance(self):
-        # zea/8 (tile 3): frames at true z 303.5 (exactly half out: usable, camd flags it),
-        # 303.6 (beyond: not usable) and 302.0 (inside): usable 2; the sweep has one counted
-        # frame, so it is dropped from peak error.
+        # zea/8: true z 303.5 (exactly half out: usable), 303.6 (out) and 302.0: usable 2, and the
+        # sweep is dropped from peak error.
         s1 = sweep(1, [fr(1, z=303.5, true=303.5, naive=303.5, fit=1, oos=1, plane=303.0),
                        fr(1, z=303.6, true=303.6, naive=303.6, fit=1, oos=1, plane=303.0),
                        fr(1, z=302.0, true=302.0, naive=302.0, fit=1, plane=302.0)], 3, peak=302.5)
@@ -696,8 +608,8 @@ class TestOutOfStackTolerance(Base):
 
 class TestOlderScandTile(Base):
     def test_older_scand_tile_file_is_read(self):
-        # A scand-tile file written before task 24 (no centre_offset_um column) gives the same
-        # measurement 2 numbers as the new layout.
+        # A scand-tile file without centre_offset_um gives the same measurement 2 numbers as the new
+        # one.
         specs = [(100, 10, 0, 0.25), (120, 12, 1, -0.5), (110, 11, 2, 0.1)]
         m2_run(self.results, "m2", "clearsweep", 6.9, 10, 1, specs)
         new, _ = self.analyse()
@@ -709,7 +621,8 @@ class TestOlderScandTile(Base):
         lines[i] = older
         for k in range(i + 1, len(lines)):
             if lines[k] and not lines[k].startswith("#"):
-                self.assertTrue(lines[k].endswith(","))   # centre_offset_um left empty
+                # centre_offset_um left empty
+                self.assertTrue(lines[k].endswith(","))
                 lines[k] = lines[k][:-1]
         path.write_text("\n".join(lines))
         self.assertNotIn("centre_offset_um", path.read_text())
@@ -719,19 +632,8 @@ class TestOlderScandTile(Base):
 
 class TestM4(Base):
     def test_statistics(self):
-        # zea (tile 3, ref 302.0). Sweep 1: scored frames (z_est, true): (300.0, 300.2)
-        #   (301.0, 301.4) (302.0, 302.3), errors -0.2 -0.4 -0.3; plus one 'ramp' frame (not
-        #   scored). Shift = mean = -0.3; remainders 0.1 -0.1 0. Usable 3. Peak 301.5, in_fit
-        #   frames 2 and 3 with shifts 0.4 and 0.3 -> 0.35 at 301.5: 301.85 - 302 = -0.15.
-        # Sweep 2: (303.0, 303.0) and (304.0, 303.6, out of stack: 0.6 above the last plane 303,
-        #   more than half the 1 um spacing), errors 0 and 0.4; shift 0.2; remainders -0.2 0.2;
-        #   usable 1. Its frames stay in z error (decisions.md); it is ok
-        #   with a peak, but holds an out-of-stack frame, so it is dropped from peak error:
-        #   dropped count 1.
-        # |error| sorted 0 0.2 0.3 0.4 0.4: median 0.3; p95 h = 3.8 -> 0.4.
-        # |shift| 0.3 0.2: median 0.25; p95 h = 0.95 -> 0.2 + 0.95 * 0.1 = 0.295.
-        # |remainder| sorted 0 0.1 0.1 0.2 0.2: median 0.1; p95 0.2.
-        # |peak error| 0.15 only: median and p95 0.15. Usable 3 and 1: median 2.
+        # zea, ref 302.0: sweep 1 errors -0.2 -0.4 -0.3, shift -0.3, peak error -0.15; sweep 2 out.
+        # |error| median 0.3, p95 0.4; |shift| 0.25, 0.295; |remainder| 0.1, 0.2; usable median 2.
         s1 = sweep(1, [fr(1, z=300.0, true=300.2, naive=300.0, plane=300.0),
                        fr(1, z=301.0, true=301.4, naive=301.0, fit=1, plane=301.0),
                        fr(1, z=302.0, true=302.3, naive=302.0, fit=1, plane=302.0),
@@ -764,15 +666,16 @@ class TestM4(Base):
         s = sweep(1, [fr(1, z=301.0, true=301.0, naive=301.0, fit=1, plane=301.0),
                       fr(1, status="late", z=302.0, naive=302.0, fit=1, plane=302.0)],
                   3, peak=301.5)
-        s[2].pop()                      # drop the late frame's camd-frame row
+        # drop the late frame's camd-frame row
+        s[2].pop()
         m4_run(self.results, "m4", "clearsweep", 100, "moderate", 10, 1, [s])
         with self.assertRaisesRegex(analyse.AnalysisError,
                                     "sweep 1 capture 2 .* in_fit = 1 but no camd-frame row"):
             self.analyse()
 
     def test_timing_name(self):
-        # Names come from decisions.md's values, (cmd_delay_ms, ts_offset_ms, ts_jitter_ms):
-        # none (0, 0, 0), moderate (10, 10, 2), large (30, 30, 5); anything else is not decided.
+        # Names: none (0, 0, 0), moderate (10, 10, 2), large (30, 30, 5); anything else is not
+        # decided.
         class C:
             def __init__(self, t):
                 self.t = dict(zip(analyse.TIMING_KEYS, t))
@@ -787,12 +690,8 @@ class TestM4(Base):
 
 class TestM5(Base):
     def test_statistics(self):
-        # Run 1: one crash at t = 10 s, scan_resumed 250 ms later (in another file than the
-        #   fault_start: merged on t_ns). Scan positions 1..20 all done; position 10 has one
-        #   fault_repeat, position 5 one edge_retry. -> faults 1, resume 250 ms, lost 0,
-        #   fault repeats 1, EDGE retries 1.
-        # Run 2: as run 1 but resumed after 400 ms and position 15 has no rows: lost 1.
-        # Over both runs: time to resume median (250 + 400) / 2 = 325, max 400.
+        # Run 1: crash at 10 s, resumed 250 ms later (merged on t_ns): 0 lost, 1 repeat, 1 retry.
+        # Run 2: resumed after 400 ms, position 15 lost. Resume median 325, max 400.
         m5_run(self.results, "m5", "crash", 10, 1, 250, edge_at=5)
         m5_run(self.results, "m5", "crash", 10, 2, 400, lost=(15,))
         conditions, _ = self.analyse()
@@ -861,9 +760,8 @@ class TestClaims(Base):
                       "[0, 0, 0]", c.numbers)
 
     def test_m2_not_ok_counted_and_timed(self):
-        # A 4th sweep, EDGE, of 500 ms in ClearSweep's repeat 3: it counts in time to focus, so
-        # repeat 3's times are 120 and 500: p95 h = 0.95 -> 120 + 0.95 * 380 = 481 > 200:
-        # overlap, NOT MET; and its not-ok count shows: ClearSweep [0, 0, 1].
+        # A 500 ms EDGE sweep in ClearSweep's repeat 3 counts in time to focus: p95 481 > 200, NOT
+        # MET; not-ok counts [0, 0, 1].
         write_claim_data(self.results)
         shutil.rmtree(self.results / "m2-cs-on-r3")
         m2_run(self.results, "m2-cs-on", "clearsweep", 6.9, 1000, 3,
@@ -896,9 +794,8 @@ class TestClaims(Base):
         self.assertIn("Found 0 conditions for load 4.000 x T, inheritance off", c.note)
 
     def test_m3_cost_and_capture_flag(self):
-        # Cost at 1 x T: see write_claim_data: median(1, 1.5, 3.5) = 1.5 ms. At 0.5 x T:
-        # on 1.5, 2, 2.5 - none 1, 1.5, 0.5 = 0.5, 0.5, 2 -> median 0.5.
-        # Every test repeat has 1 capture, under 1,000: 9 conditions x 3 = 27 flagged.
+        # Cost at 1 x T 1.5 ms (see write_claim_data); at 0.5 x T on minus none 0.5, 0.5, 2: median
+        # 0.5. Every test repeat has 1 capture, so 9 conditions x 3 = 27 are flagged under 1,000.
         write_claim_data(self.results)
         conditions, _ = self.analyse()
         costs = {load: cost for load, cost, _ in analyse.m3_costs(conditions["m3"])}
@@ -934,7 +831,7 @@ class TestClaims(Base):
         self.assertIn("p95 of the total absolute per-frame z error", z.line())
 
     def test_m4_undecided_timing_refused(self):
-        # A condition at (5, 2, 1), none of decisions.md's settings: both m4 claims REFUSED.
+        # A condition at (5, 2, 1), no decided setting: both m4 claims REFUSED.
         z, u = self.check({"m4": "odd_timing"}, "m4", "REFUSED")
         self.assertIn("(5, 2, 1)", z.note)
 
@@ -978,7 +875,8 @@ class TestOutput(Base):
 
     def test_plots(self):
         try:
-            import matplotlib  # noqa: F401
+            # noqa: F401
+            import matplotlib
         except ImportError:
             self.skipTest("matplotlib not installed")
         write_claim_data(self.results)
@@ -996,8 +894,8 @@ class TestOutput(Base):
 
 
 class TestRefusals(Base):
+    # Run main(); return (exit code, stderr text).
     def stop_message(self):
-        """Run main(); return (exit code, stderr text)."""
         err = io.StringIO()
         with redirect_stderr(err), redirect_stdout(io.StringIO()):
             code = analyse.main(["--results", str(self.results), "--frames", str(self.frames),
@@ -1005,8 +903,7 @@ class TestRefusals(Base):
         return code, err.getvalue()
 
     def test_identical_copy_refused_naming_both(self):
-        # An m2 run folder and an m5 run folder each copied whole into rerun/: every copied file
-        # has the same config, seed and contents as its original. Refused, both paths named.
+        # An m2 and an m5 run folder copied whole into rerun/: refused, both paths named.
         write_claim_data(self.results)
         for name in ("m2-cs-on-r1", "m5-crash-r1"):
             shutil.copytree(self.results / name, self.results / "rerun" / name)
@@ -1019,8 +916,8 @@ class TestRefusals(Base):
         self.assertFalse(self.out.exists())
 
     def test_rerun_with_different_contents_refused_naming_both(self):
-        # m2-cs-on repeat 1 run again into rerun/: same config and seed, same file names, but
-        # focusd-sweep.csv differs (another time). Both focusd-sweep paths are named as a rerun.
+        # m2-cs-on repeat 1 rerun into rerun/ with a different focusd-sweep.csv: both paths named as
+        # a rerun.
         write_claim_data(self.results)
         src = self.results / "m2-cs-on-r1"
         dst = self.results / "rerun" / "m2-cs-on-r1"
@@ -1059,8 +956,8 @@ class TestRefusals(Base):
         self.assertIn("output files of an earlier run", err)
         self.assertEqual([x.name for x in self.out.iterdir()], [])
 
+    # Copy run folder `name` to renamed/, with its config file renamed in every stamp.
     def renamed_copy(self, name):
-        """Copy run folder `name` to renamed/, with its config file renamed in every stamp."""
         src = self.results / name
         dst = self.results / "renamed" / name
         dst.mkdir(parents=True)
@@ -1069,8 +966,8 @@ class TestRefusals(Base):
                 f"# config_file: {name}.conf", f"# config_file: {name}-copy.conf"))
 
     def test_renamed_copy_refused_m2(self):
-        # m2-cs-on repeat 3 replaced by a renamed copy of repeat 1: still 3 runs, but two share
-        # seed 1001 and run.repeat 1. Refused, both config files named.
+        # Repeat 3 replaced by a renamed copy of repeat 1 (seed 1001, run.repeat 1 twice): refused,
+        # both named.
         write_claim_data(self.results)
         shutil.rmtree(self.results / "m2-cs-on-r3")
         self.renamed_copy("m2-cs-on-r1")

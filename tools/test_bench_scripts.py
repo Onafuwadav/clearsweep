@@ -1,6 +1,5 @@
-"""Host tests for bench/run.sh and bench/checks/run.sh that need no QNX guest: argument checks,
-and that a refused run writes nothing to its output folder. GUEST_DIR points at a fresh
-temporary folder, so the real guest and its lock are never touched."""
+# Host tests for bench/run.sh and bench/checks/run.sh: argument checks; a refused run writes
+# nothing. GUEST_DIR is a fresh temporary folder, so the real guest and its lock are untouched.
 
 import os
 import subprocess
@@ -32,9 +31,8 @@ class BenchScriptTests(unittest.TestCase):
                 self.assertIn("usage", r.stderr)
 
     def test_refused_run_writes_nothing(self):
-        # With no guest running (GUEST_DIR is empty), each script stops at one of its checks
-        # (not built, worktree changes, build or run-info not from HEAD, guest not running)
-        # before it runs anything, and the output folder is not created.
+        # With no guest (GUEST_DIR empty) each script stops at one of its checks before running
+        # anything, and the output folder is not created.
         for script in SCRIPTS:
             out = os.path.join(self.tmp.name, "out")
             r = self.run_script(script, out)

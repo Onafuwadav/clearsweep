@@ -1,48 +1,5 @@
-/*
- * tests/qnx/test_superd.c: superd's supervision, camd's FAULT, csctl, and scand's progress-file
- * refusals, in the QNX guest (task 13). Run by `make qnx-test`, from the guest folder
- * qnx/qnx-test.sh copies into ($GUEST_WORK_DIR/qnx). There it finds ./bin/staged,
- * ./bin/superd, ./bin/camd, ./bin/csctl, ./bin/scand and ./tests/fixtures/run-info.txt (made
- * up). It needs the real frames at ../frames (`make deploy-frames`), from which it copies ONE
- * blood tile (lib/tiles' tile 0: 9 frames) into its own frames folder, ./superd-test/frames/,
- * so it can change a frame file's time without touching the deployed frames. Everything it
- * writes is under ./superd-test/, emptied first; its store and counters have their own names.
- * Needs root and no other staged, camd, superd or focusd running.
- *
- * What it checks (agents/tasks/13-scand-superd.md, "Build"):
- *   - superd refuses -o without -r, and a log folder that already holds fault-log-superd.csv;
- *   - superd runs at priority 60, SCHED_FIFO; it creates the counters, starts camd, and pings
- *     it every 500 ms (the count grows by about 2 a second);
- *   - WAIT_CAMERA_OK is answered EOK, only after a ping sent after it arrived; a bad request
- *     gets EINVAL;
- *   - camd killed by hand (SIGKILL): superd starts a new one at once (restarts 1), and the
- *     next WAIT_CAMERA_OK is answered by the new camd;
- *   - csctl fault hang N before / crash / hang N holding, armed for any tile and fired on this
- *     test's own capture as client focusd: hang before: the next capture times out (send
- *     blocked) and superd kills and restarts camd after a missed ping; crash: the capture held
- *     fails at once (server gone) and superd restarts camd; hang holding: the capture stays
- *     blocked past its own 100 ms deadline until superd kills camd (about the ping interval
- *     plus the 2 s ping deadline), then fails. Each camd writes its fault_start row first;
- *   - a FAULT with an unknown kind gets EINVAL; csctl refuses a hang of 0 s;
- *   - csctl status shows superd's counters;
- *   - superd stops on SIGTERM (exit 0) and writes fault-log-superd.csv with every event, the
- *     totals, and a closing ping count equal to the counter;
- *   - the store: a second superd reuses it; -F rebuilds it; a frame file with a new
- *     modification time rebuilds it (m11 review);
- *   - scand refuses a progress file of another scan, and writes no progress file when it
- *     cannot reach focusd (its "already complete" message is checked by make scan-test).
- * The 20-tile scans with each fault (the task's "Done when") are `make scan-test`
- * (tests/qnx/scan_faults.c), which takes about ten minutes.
- *
- * Exit code 0 if every check passed.
- *
- * QNX calls, besides those of the programs it starts (see their sources):
- *   name_open(CS_SUPERD_NAME, 0), MsgSend()  send WAIT_CAMERA_OK as scand does.
- *   open("/dev/cam0"), TimerTimeout(), devctl()  captures with a deadline, as focusd sends.
- *   shm_open(O_RDONLY), mmap(PROT_READ)  read superd's counters.
- *   open("/proc/<pid>/ctl"), devctl(DCMD_PROC_TIDSTATUS)  read a thread's priority and policy.
- *   fork(), execv(), kill(), waitpid(), utime()  start and stop programs; change a file's time.
- */
+// Guest test (root): superd's supervision, camd's FAULT, csctl and scand's progress refusals.
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -122,7 +79,7 @@ static int count_of(const char *text, const char *needle)
     return n;
 }
 
-/* ---- starting and stopping programs (as tests/qnx/test_focusd.c) --------------------------- */
+// ---- starting and stopping programs (as tests/qnx/test_focusd.c) ---------------------------
 
 static pid_t start_prog(char *const args[], const char *tag)
 {
@@ -143,7 +100,7 @@ static pid_t start_prog(char *const args[], const char *tag)
     return pid;
 }
 
-/* Wait up to 10 s for path to appear; -1 if not, or if child (when > 0) exited first. */
+// Wait up to 10 s for path to appear; -1 if not, or if child (when > 0) exited first.
 static int wait_path(const char *path, pid_t child)
 {
     for (int i = 0; i < 1000; i++) {
@@ -157,8 +114,8 @@ static int wait_path(const char *path, pid_t child)
     return -1;
 }
 
-/* Wait up to 15 s for our child to exit: its exit code, -1 if killed by a signal, -2 if it
- * did not exit (then it is killed). */
+// Wait up to 15 s for our child to exit: its exit code, -1 if killed by a signal, -2 if it
+// did not exit (then it is killed).
 static int wait_exit(pid_t pid)
 {
     for (int i = 0; i < 1500; i++) {
@@ -172,8 +129,8 @@ static int wait_exit(pid_t pid)
     return -2;
 }
 
-/* Run a program to the end; its exit code, with its first output line (stdout, else stderr)
- * in msg. */
+// Run a program to the end; its exit code, with its first output line (stdout, else stderr)
+// in msg.
 static int run_prog(char *const args[], const char *tag, char *msg, size_t len)
 {
     pid_t pid = start_prog(args, tag);
@@ -192,7 +149,7 @@ static int run_prog(char *const args[], const char *tag, char *msg, size_t len)
     return code;
 }
 
-/* Thread 1's priority and policy in process pid. 0 on success. */
+// Thread 1's priority and policy in process pid. 0 on success.
 static int thread_prio(pid_t pid, int *prio, int *policy)
 {
     char path[64];
@@ -212,10 +169,11 @@ static int thread_prio(pid_t pid, int *prio, int *policy)
     return 0;
 }
 
-/* ---- one blood tile's frames, copied into our own frames folder ---------------------------- */
+// ---- one blood tile's frames, copied into our own frames folder ----------------------------
 
 static struct tiles tiles;
-static char first_frame[1024];   /* one copied frame file, to change its time later */
+// one copied frame file, to change its time later
+static char first_frame[1024];
 
 static int copy_file(const char *from, const char *to)
 {
@@ -276,7 +234,7 @@ static int make_frames(void)
     return copied;
 }
 
-/* ---- talking to superd and camd ---------------------------------------------------------- */
+// ---- talking to superd and camd ----------------------------------------------------------
 
 static const volatile struct cs_superd_counters *ctr;
 
@@ -293,7 +251,7 @@ static int map_counters(void)
     return 0;
 }
 
-/* Wait up to ms for the restart count to reach want. */
+// Wait up to ms for the restart count to reach want.
 static int wait_restarts(uint64_t want, int ms)
 {
     for (int i = 0; i < ms / 10; i++) {
@@ -321,9 +279,8 @@ static int wait_ok(int64_t *t_send, struct cs_wait_ok_reply *r, int bad)
     return rc;
 }
 
-/* One CAPTURE_LATEST as client focusd on fd, with a deadline. The connection is opened
- * beforehand: open() is itself a message to camd, with no deadline, so a hung camd would hold
- * it for good. */
+// fd, deadline (ns) -> one CAPTURE_LATEST as client focusd; *took gets the wait; EOK or errno.
+// fd is opened beforehand: open() is itself a message to camd with no deadline.
 static int capture(int fd, int64_t deadline_ns, int64_t *took)
 {
     union cs_capture_msg m;
@@ -351,7 +308,7 @@ static const char *ename(int e)
     }
 }
 
-/* 1 if one of camd's fault-log files holds a fault_start row with this detail. */
+// 1 if one of camd's fault-log files holds a fault_start row with this detail.
 static int fault_row_written(const char *detail)
 {
     char cmd[256];
@@ -388,7 +345,7 @@ static pid_t start_superd(const char *tag, const char *log, int force)
     return start_prog(a, tag);
 }
 
-/* Start a superd without -o, wait for camd, stop it; its output in file_buf. */
+// Start a superd without -o, wait for camd, stop it; its output in file_buf.
 static int superd_once(const char *tag, int force)
 {
     pid_t p = start_superd(tag, NULL, force);
@@ -665,7 +622,7 @@ int main(void)
         read_file(WORK "/other.txt", file_buf, sizeof file_buf);
         CHECK(strstr(file_buf, "config_file other.conf") != NULL, "the other scan's file is "
               "unchanged");
-        /* "already complete" is checked by make scan-test, on a finished scan. */
+        // "already complete" is checked by make scan-test, on a finished scan.
         char *b[] = { "./bin/scand", "-c", WORK "/scan.conf", "-f", WORK "/frames", "-P",
                       WORK "/mine.txt", NULL };
         code = run_prog(b, "scand-nofocusd", msg, sizeof msg);

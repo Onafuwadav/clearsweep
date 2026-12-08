@@ -1,11 +1,5 @@
-/*
- * test_stamp.c: tests for lib/stamp.
- *
- * Run by `make test` from the repo root. Besides its own checks, it writes one stamped CSV per
- * format into build/stamp-out/ (the Makefile creates the folder); `make test` then runs
- * tools/check_results.py on that folder, which compares the column lists in stamp.h with the
- * tables in docs/results-format.md.
- */
+// Host tests for lib/stamp; also writes one stamped CSV per format to build/stamp-out/.
+
 #include "test.h"
 #include "../lib/config/config.h"
 #include "../lib/stamp/stamp.h"
@@ -17,7 +11,7 @@
 static struct config cfg;
 static struct stamp_run_info ri;
 
-/* Read a whole file into buf (size len). Returns its length, or -1. */
+// Read a whole file into buf (size len). Returns its length, or -1.
 static long slurp(const char *path, char *buf, size_t len)
 {
     FILE *f = fopen(path, "rb");
@@ -46,7 +40,7 @@ static void test_run_info(void)
         "guest_ram_mb = 512\n";
     CHECK(stamp_parse_run_info(&bad, good) == STAMP_OK);
 
-    /* Each required key, removed in turn, is reported by name. */
+    // Each required key, removed in turn, is reported by name.
     const char *keys[] = { "git_commit", "qemu_version", "qemu_args", "host_cpu", "kvm",
                            "vcpus", "guest_ram_mb" };
     for (int k = 0; k < 7; k++) {
@@ -71,16 +65,18 @@ static void test_run_info(void)
     CHECK(stamp_parse_run_info(&bad, text) == STAMP_ERUNINFO);
     CHECK(strstr(bad.err, "'kvm' given twice") != NULL);
 
-    /* Bad values. */
+    // Bad values.
     const char *bad_values[] = {
-        "git_commit = 0123456789ABCDEF0123456789abcdef01234567\n",   /* upper case */
-        "git_commit = 0123456789abcdef0123456789abcdef0123456\n",    /* 39 characters */
+        // upper case
+        "git_commit = 0123456789ABCDEF0123456789abcdef01234567\n",
+        // 39 characters
+        "git_commit = 0123456789abcdef0123456789abcdef0123456\n",
         "git_commit = 0123456789abcdef0123456789abcdef01234567-dirty\n",
         "kvm = yes\n", "vcpus = 0\n", "vcpus = -2\n", "vcpus = two\n", "guest_ram_mb = 00\n",
         "host_cpu =\n",
     };
     for (int k = 0; k < (int)(sizeof bad_values / sizeof bad_values[0]); k++) {
-        /* Replace the line for that key in good with the bad one. */
+        // Replace the line for that key in good with the bad one.
         char key[32];
         sscanf(bad_values[k], "%31s", key);
         char t[512] = "";
@@ -112,7 +108,7 @@ static void test_columns(void)
     CHECK(n == 8);
 }
 
-/* The exact stamp for good.conf, worked out from docs/results-format.md by hand. */
+// The exact stamp for good.conf, worked out by hand from the stamp format.
 static void test_exact_stamp(void)
 {
     CHECK(config_load(&cfg, "tests/fixtures/config/good.conf") == CONFIG_OK);
@@ -160,7 +156,7 @@ static void test_exact_stamp(void)
         fprintf(stderr, "--- got:\n%s--- want:\n%s", got, want);
 }
 
-/* A config whose last line has no '\n' still gives one "# config:" line per line. */
+// A config whose last line has no '\n' still gives one "# config:" line per line.
 static void test_no_final_newline(void)
 {
     CHECK(config_parse(&cfg, "x.conf", "run.base_seed = 1\n\nrun.repeat = 0") == CONFIG_OK);
@@ -177,7 +173,7 @@ static void test_no_final_newline(void)
                       "# config: run.repeat = 0\nt_ns,") != NULL);
 }
 
-/* Errors write nothing. */
+// Errors write nothing.
 static void test_errors(void)
 {
     char err[STAMP_ERR_LEN];
@@ -204,7 +200,7 @@ static void test_errors(void)
     fclose(f);
     CHECK(pos == 0);
 
-    /* A write that fails (Linux's /dev/full refuses every write) is reported. */
+    // A write that fails (Linux's /dev/full refuses every write) is reported.
     FILE *full = fopen("/dev/full", "wb");
     if (full != NULL) {
         CHECK(config_load(&cfg, "tests/fixtures/config/good.conf") == CONFIG_OK);
@@ -213,7 +209,7 @@ static void test_errors(void)
     }
 }
 
-/* The closing line: a count, "none" only for bench-request, and nothing on a bad argument. */
+// The closing line: a count, "none" only for bench-request, and nothing on a bad argument.
 static void test_close(void)
 {
     char err[STAMP_ERR_LEN];
@@ -243,11 +239,8 @@ static void test_close(void)
     }
 }
 
-/*
- * One CSV per format in build/stamp-out/csv/, with the stamp, two rows of the right width
- * and the closing line.
- * `make test` runs tools/check_results.py on that folder.
- */
+// One CSV per format in build/stamp-out/csv/: stamp, two rows of the right width, closing line.
+// make test then runs tools/check_results.py on that folder.
 static void test_write_every_format(void)
 {
     for (int i = 0; stamp_formats[i] != NULL; i++) {
@@ -261,7 +254,7 @@ static void test_write_every_format(void)
         char err[STAMP_ERR_LEN];
         CHECK(stamp_write(f, stamp_formats[i], "test_stamp", &cfg, &ri, err, sizeof err)
               == STAMP_OK);
-        /* Rows: "1,2,...,n" and then the same width with every field empty. */
+        // Rows: "1,2,...,n" and then the same width with every field empty.
         const char *cols = stamp_columns(stamp_formats[i]);
         int ncols = 1;
         for (const char *p = cols; *p != '\0'; p++)
@@ -271,7 +264,7 @@ static void test_write_every_format(void)
         for (int c = 1; c < ncols; c++)
             fputc(',', f);
         fputc('\n', f);
-        /* The benchmark runs without superd, so its file closes with "none". */
+        // The benchmark runs without superd, so its file closes with "none".
         int64_t pings = (strcmp(stamp_formats[i], STAMP_BENCH_REQUEST) == 0)
                         ? STAMP_PINGS_NONE : 3;
         CHECK(stamp_close(f, stamp_formats[i], pings, err, sizeof err) == STAMP_OK);

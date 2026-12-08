@@ -1,4 +1,4 @@
-"""Proves the Python test plumbing works. Replace with real tests later."""
+# Proves the Python test plumbing works. Replace with real tests later.
 import unittest
 
 

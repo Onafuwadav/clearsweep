@@ -1,6 +1,4 @@
-# qnx/config.sh: every setting the QNX guest scripts share, in one place.
-# Sourced (not run) by every script in qnx/. Each value can be overridden from the
-# environment, for example: GUEST_RAM_MB=4096 make guest-start.
+# Every setting the guest scripts share, sourced by each; any value can be overridden from the env.
 
 # The QNX SDP 8.0 install folder and its environment script. Sourcing the script sets
 # QNX_HOST, QNX_TARGET and PATH so that qcc and mkqnximage can be found.
@@ -27,7 +25,7 @@ GUEST_PIDFILE=$GUEST_DIR/qemu.pid         # QEMU writes its process ID here, and
 GUEST_SERIAL_LOG=$GUEST_DIR/serial.log    # the guest's serial console, written by QEMU
 GUEST_LOCK=$GUEST_DIR/guest.lock          # only one script at a time may use the guest
 
-# The guest's hardware ("Guest setup for every run" in docs/plan.md).
+# The guest's hardware, the same for every run.
 GUEST_RAM_MB=${GUEST_RAM_MB:-2048}
 GUEST_VCPUS=${GUEST_VCPUS:-2}
 # KVM: auto = use it if /dev/kvm exists and this user can open it; on = require it; off = never.

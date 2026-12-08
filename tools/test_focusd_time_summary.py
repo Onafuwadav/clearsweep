@@ -1,7 +1,5 @@
-"""Host tests for tools/focusd_time_summary.py, on hand-made focusd-sweep CSVs (not
-measurements), and for tools/focusd_time.sh's checks that need no QNX guest (as
-tools/test_bench_scripts.py: GUEST_DIR points at a fresh temporary folder, so the real guest and
-its lock are never touched)."""
+# Host tests for focusd_time_summary.py on hand-made CSVs, and focusd_time.sh's guest-free checks.
+# GUEST_DIR points at a fresh temporary folder, so the real guest and its lock are never touched.
 
 import io
 import os
@@ -13,7 +11,7 @@ from pathlib import Path
 
 import focusd_time_summary
 
-STAMP = """# stamp: 1
+STAMP = '''# stamp: 1
 # format: focusd-sweep
 # writer: focusd
 # git_commit: 0123456789abcdef0123456789abcdef01234567
@@ -30,11 +28,11 @@ STAMP = """# stamp: 1
 # config: run.base_seed = 1
 # config: run.repeat = 0
 sweep_id,method,t_request_ns,t_reply_ns,z_start_um,z_end_um,clock_t0_ns,frames_captured,frames_used,frames_late,frames_timeout,peak_z_um,status,final_move_t0_ns,pings
-"""
+'''
 
 
+# sweeps: (method, seconds taken, frames captured, status) per row.
 def make_csv(sweeps):
-    """sweeps: (method, seconds taken, frames captured, status) per row."""
     rows, t = [], 10**9
     for i, (m, secs, frames, status) in enumerate(sweeps, 1):
         peak = "-81.0" if status == "ok" else ""
@@ -50,17 +48,21 @@ class SummaryTests(unittest.TestCase):
         sweeps = [("clearsweep", s, 12, "ok") for s in (5.0, 5.2, 5.4, 5.1)]
         sweeps += [("stopgo", 6.5, 9, "ok"), ("stopgo", 6.7, 9, "edge")]
         s = focusd_time_summary.summarise(focusd_time_summary.rows_of(make_csv(sweeps)))
-        self.assertEqual(list(s), ["clearsweep", "stopgo"])   # flowb and flowb_ramps absent
+        # flowb and flowb_ramps absent
+        self.assertEqual(list(s), ["clearsweep", "stopgo"])
         cs = s["clearsweep"]
         self.assertEqual(cs["sweeps"], 4)
         self.assertEqual(cs["ok"], 4)
-        self.assertAlmostEqual(cs["median_s"], 5.1)   # sorted 5.0 5.1 5.2 5.4: rank ceil(2) = 2
-        self.assertAlmostEqual(cs["p95_s"], 5.4)      # rank ceil(3.8) = 4
+        # sorted 5.0 5.1 5.2 5.4: rank ceil(2) = 2
+        self.assertAlmostEqual(cs["median_s"], 5.1)
+        # rank ceil(3.8) = 4
+        self.assertAlmostEqual(cs["p95_s"], 5.4)
         self.assertAlmostEqual(cs["max_s"], 5.4)
         self.assertEqual(cs["median_frames"], 12)
         sg = s["stopgo"]
         self.assertEqual((sg["sweeps"], sg["ok"], sg["edge"]), (2, 1, 1))
-        self.assertAlmostEqual(sg["median_s"], 6.5)   # every status counts in the time
+        # every status counts in the time
+        self.assertAlmostEqual(sg["median_s"], 6.5)
 
     def test_main_prints_and_refuses(self):
         with tempfile.TemporaryDirectory() as d:
@@ -80,7 +82,8 @@ class SummaryTests(unittest.TestCase):
             self.assertIn("no figures printed", buf.getvalue())
         with tempfile.TemporaryDirectory() as d:
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(focusd_time_summary.main([d]), 1)   # no focusd-sweep CSV
+                # no focusd-sweep CSV
+                self.assertEqual(focusd_time_summary.main([d]), 1)
         self.assertEqual(focusd_time_summary.main(["/nonexistent/folder"]), 2)
 
 
@@ -107,9 +110,8 @@ class ScriptTests(unittest.TestCase):
             self.assertIn("usage", r.stderr)
 
     def test_refused_run_writes_nothing(self):
-        # With no guest running (GUEST_DIR is empty) the script stops at one of its checks
-        # (not built, no frames, worktree changes, build or run-info not from HEAD, guest not
-        # running) before it runs anything, and the output folder is not created.
+        # With no guest (GUEST_DIR empty) the script stops at one of its checks before running
+        # anything, and the output folder is not created.
         frames = os.path.join(self.tmp.name, "frames")
         os.mkdir(frames)
         with open(os.path.join(frames, "index.txt"), "w", encoding="utf-8") as f:

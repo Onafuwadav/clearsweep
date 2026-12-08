@@ -1,92 +1,4 @@
-# Host side (gcc on Ubuntu) and QNX side (the SDP's qcc, run in the QEMU guest).
-#
-# Host:
-#   make                build lib/ objects and the C tests into build/
-#   make test           run every C test, check the CSVs test_stamp wrote, then the Python
-#                       tests in tools/
-#   make check-results  check every CSV under RESULTS (default: results) against
-#                       docs/results-format.md, e.g. make check-results RESULTS=some/folder
-#   make clean          remove build/
-#   make neighbour-check   host check of neighbouring blood tiles' focus; writes
-#                          results/neighbour_check.csv and .md (FRAMES= to change the input)
-#   make m1             measurement 1 (synthetic sweeps, tests/test_focus.c); writes
-#                       results/m1-metrics.csv, stamped with the git commit
-#   make m1-check       rerun measurement 1 into build/m1/ and compare it with the committed
-#                       results/m1-metrics.csv (all but the git_commit line); writes nothing
-#                       outside build/, so the Reviewer can run it
-#   make analysis       tables, plots and claim lines for measurements 2 to 5 from the stamped
-#                       CSVs under RESULTS (default: results), into build/analysis/; reads
-#                       FRAMES/index.txt and the reference focus table REFERENCE (default:
-#                       results/reference-focus.csv, from task 19; if missing, peak and final
-#                       focus errors are skipped); writes nothing under results/
-#   make analysis-test  the same on made-up TEST DATA that tools/test_analyse.py writes into
-#                       build/analysis-test/ (CSVs, index.txt, reference table), into its own
-#                       folder build/analysis-test/out/, never build/analysis/
-#
-# QNX (settings for the guest are all in qnx/config.sh):
-#   make qnx            cross-compile every program under src/ and bench/, the QNX test
-#                       programs in tests/qnx/ and the QNX tools in tools/qnx/, with qcc into
-#                       build/qnx/
-#   make qnx-test       build, copy the test programs into the guest and run them there
-#   make image          build the guest disk image in qnx-guest/; refuses if it exists
-#                       (rebuilding wipes /data) unless FORCE=1: make image FORCE=1
-#   make guest-start    start the guest in the background; make guest-stop stops it
-#   make guest CMD='<command>'   run one command in the guest; prints output and exit code
-#   make run-info       write build/qnx/run-info.txt from the running guest (clean worktree,
-#                       after make qnx), then check it with the same parser the guest uses
-#   make deploy-frames  copy FRAMES and src/superd/stacks.conf into the guest's
-#                       /data/clearsweep/ for superd; the frames only once (a marker file in
-#                       the guest says which folder is there)
-#
-# Priority micro-benchmark (task 09; guest running, after make qnx and make run-info from a
-# clean commit):
-#   make bench          run bench/run.sh: inheritance on and off in the guest, stamped CSVs
-#                       into results/bench/ (nothing written there if a run or check fails)
-#   make bench-checks   run bench/checks/run.sh: the QNX behaviour checks, stamped output into
-#                       results/bench/checks.txt (nothing written there if a check fails)
-#   make bench-summary  print median, p95, p99, max wait and timeouts for each bench CSV in
-#                       BENCH_RESULTS (default results/bench)
-#   make bench-rerun    both runs again into build/bench/ (never results/), then
-#                       make check-results and the summary on that copy, for the Reviewer
-#
-# focusd's time per tile (task 12; guest running, after make qnx and make run-info from a clean
-# commit):
-#   make focusd-time    run tools/focusd_time.sh: the four methods on blood tiles 0 to 9 in the
-#                       guest, focusd's stamped CSVs into results/focusd-time/ (nothing written
-#                       there if the run or the check fails); copies FRAMES into the guest first
-#                       if it is not already there
-#   make focusd-time-summary  print each method's time per tile (median, p95, max) and
-#                       statuses from FOCUSD_TIME_RESULTS (default results/focusd-time)
-#   make focusd-time-rerun    the run again into build/focusd-time/ (never results/), then
-#                       make check-results and the summary on that copy, for the Reviewer
-#
-# Scan, supervisor and faults (task 13; guest running, after make qnx and make run-info):
-#   make scan-test      run tools/scan_test.sh: eight 20-tile blood scans in the guest (a crash,
-#                       a hang before receive and a hang holding a request, each at scan
-#                       position 10; scand killed mid-scan and started again; and drift tracking
-#                       on and off at the measurement drift and at a stress drift), run folders
-#                       into build/scan-test/ (never results/), then tools/check_results.py and
-#                       tools/scan_test_check.py on them: 0 lost tiles, 1 fault repeat per
-#                       fault, the fault/camera-back/resume times, the resume position, the
-#                       drift offsets. About 20 minutes; copies FRAMES into the guest first if
-#                       not already there
-#
-# AI load and the unattended run matrix (task 14):
-#   make configs        write configs/: one config file per run of measurements 2 to 5
-#                       (tools/make_configs.py), every key checked against the keys the
-#                       programs know (tools/config_keys.py, read from their own code)
-#   make matrix BATCH=<name> [SWEEPS=<n>] [CONFIGS='<config name> ...'] [MINUTES=<m>]
-#                       guest running, after make qnx, make run-info (clean commit) and
-#                       make configs: tools/matrix.sh run: copy the programs, configs and
-#                       tools/run_matrix into the guest, run every config (or CONFIGS) there
-#                       under qnx/watchdog.sh (restarts the guest and the batch if the serial
-#                       console is silent for MINUTES, default 10, or QEMU dies), then copy
-#                       the finished configs into build/matrix/<name>/ (never results/), check
-#                       every CSV and print the time each config took. SWEEPS=1 is the dry
-#                       run. Hours for the full set; start it under nohup
-#   make matrix-dry     the dry run: make matrix BATCH=dry SWEEPS=1
-#   make matrix-collect BATCH=<name>   copy a batch from the guest into build/matrix/<name>/
-#                       again, check it and print its times (after a watchdog gave up, say)
+# ClearSweep builds and runs: host libraries and tests (gcc), QNX programs (qcc) and guest runs.
 
 CC      := gcc
 # -MMD -MP: while compiling, gcc also writes a .d file next to each output listing every
@@ -113,9 +25,8 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
 all: $(LIB_OBJ) $(TEST_BIN) $(BUILD)/libfocus.so
 
-# The focus library as a shared library, so the host Python tools (measurement 6,
-# tools/focuslib.py) call the real C metrics through ctypes instead of rewriting them.
-# -fPIC: position-independent code, which a shared library needs; -shared: make a .so.
+# The focus library as a shared library, so host Python tools call the real C metrics through
+# ctypes. -fPIC: position-independent code, which a .so needs; -shared: make a .so.
 $(BUILD)/libfocus.so: lib/focus/focus.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -fPIC -shared $< -o $@ $(LDLIBS)
@@ -128,25 +39,24 @@ $(BUILD)/tests/%: tests/%.c tests/test.h $(LIB_OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $< $(LIB_OBJ) -o $@ $(LDLIBS)
 
-# Each C test runs in turn; the first failure stops make with an error.
-# test_stamp writes one stamped CSV per format into build/stamp-out/csv/ (emptied first);
-# check_results.py then checks them against docs/results-format.md.
+# make test: each C test in turn (the first failure stops make), check_results.py on the CSVs
+# test_stamp wrote to build/stamp-out/csv/ (emptied first), then the Python tests in tools/.
 test: all
 	@rm -rf $(BUILD)/stamp-out && mkdir -p $(BUILD)/stamp-out/csv
 	@set -e; for t in $(TEST_BIN); do echo "== $$t"; ./$$t; done
 	python3 tools/check_results.py --every-format $(BUILD)/stamp-out/csv
 	python3 -m unittest discover -s tools -p "test_*.py"
 
+# Every CSV under RESULTS (default results) against the published formats.
 check-results:
 	python3 tools/check_results.py $(RESULTS)
 
+# Removes build/.
 clean:
 	rm -rf $(BUILD)
 
-# The main checkout: the parent of git's common folder, the same from every worktree (outside
-# git, this folder). The dataset is its link `data`, the guest's folder its link `qnx-guest`.
-# Both can be overridden from the environment; they are passed on relative to this folder, so
-# no output carries the machine's folder names.
+# The main checkout's `data` and `qnx-guest` links (from any worktree), overridable from the env
+# and passed on relative to this folder, so no output carries the machine's folder names.
 MAIN_DIR := $(patsubst %/,%,$(dir $(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)))
 ifeq ($(MAIN_DIR),)
 MAIN_DIR := $(CURDIR)
@@ -158,19 +68,18 @@ export DATA_DIR GUEST_DIR
 # Frames written by tools/convert.py; read only.
 FRAMES ?= $(DATA_DIR)/frames
 
+# Neighbouring blood tiles' focus -> results/neighbour_check.csv and .md (FRAMES= for input).
 neighbour-check:
 	python3 tools/neighbour_check.py --frames $(FRAMES) --out results
 
-# Measurement 1: the same test program as in `make test`, told to also write its rows. The
-# commit is HEAD, with -dirty after it if the worktree has changes (then check_results.py will
-# not accept the file, so it is rerun from a clean commit before it is committed).
+# m1: test_focus also writes its rows to results/m1-metrics.csv, stamped with HEAD (-dirty if
+# changed, which check_results.py refuses, so it is rerun from a clean commit).
 m1: $(BUILD)/tests/test_focus
 	./$(BUILD)/tests/test_focus --csv results/m1-metrics.csv \
 	    --commit "$$(git rev-parse HEAD)$$(test -z "$$(git --no-optional-locks status --porcelain)" || echo -dirty)"
 
-# Measurement 1 check. The sweeps use fixed seeds, so a rerun must give exactly the committed
-# rows. Proves results/m1-metrics.csv is real program output and that later code changes have
-# not changed it. Only the git_commit line may differ (the rerun is stamped with HEAD).
+# m1-check: fixed seeds, so a rerun into build/m1/ must equal results/m1-metrics.csv except the
+# git_commit line: the file is real program output, unchanged by later code.
 m1-check: $(BUILD)/tests/test_focus
 	@mkdir -p $(BUILD)/m1
 	./$(BUILD)/tests/test_focus --csv $(BUILD)/m1/m1-metrics.csv --commit "$$(git rev-parse HEAD)"
@@ -183,15 +92,15 @@ m1-check: $(BUILD)/tests/test_focus
 	    head -n 20 $(BUILD)/m1/diff.txt; exit 1; \
 	fi
 
-# Measurements 2 to 5: tools/analyse.py checks every CSV with tools/check_results.py first and
-# writes nothing if any fails.
+# analysis: tables, plots and claims for measurements 2 to 5 from RESULTS into build/analysis/;
+# every CSV is checked first, and nothing is written under results/.
 REFERENCE ?= results/reference-focus.csv
 
 analysis:
 	python3 tools/analyse.py --results $(RESULTS) --frames $(FRAMES) --reference $(REFERENCE) \
 	    --out $(BUILD)/analysis
 
-# The same on made-up test CSVs and frames (labelled TEST DATA, not a measurement), written fresh.
+# analysis-test: the same on made-up TEST DATA, written fresh into build/analysis-test/.
 analysis-test:
 	@rm -rf $(BUILD)/analysis-test
 	python3 tools/test_analyse.py --write $(BUILD)/analysis-test
@@ -199,29 +108,24 @@ analysis-test:
 	    --frames $(BUILD)/analysis-test/frames \
 	    --reference $(BUILD)/analysis-test/reference-focus.csv --out $(BUILD)/analysis-test/out
 
-# ---- Measurement 6, offline half (task 19; host only) -------------------------------------
-# m6-sheets   blind sheets for the by-eye picks and the picks template, into build/m6/
-# m6-offline  the five-metric test into build/m6/ (needs docs/notes/by-eye-picks.csv)
-# m6-results  the same into results/ (clean worktree, picks file committed; nothing written
-#             there if any check fails)
-# m6-check    rerun into build/m6/ and compare with the committed results, leaving out the
-#             git_commit line and the host-timing lines (marked "[host timing, not QNX]").
-#             The rerun's rule takes its time test from the timings stored in the committed
-#             results/m6-rule.md (--rule-timings-from), so a slower machine cannot flip it;
-#             every other line, the rule's result included, must match exactly.
+# ---- Measurement 6, offline half (host only): m6-sheets (blind sheets), m6-offline (build/m6/)
 M6_FILES := m6-offline.csv m6-offline.md m6-rule.md m6-guard.csv m6-fit.csv reference-focus.csv
 .PHONY: m6-sheets m6-offline m6-results m6-check
 
 m6-sheets:
 	python3 tools/m6_sheet.py --frames $(FRAMES) --out $(BUILD)/m6
 
+# The five-metric test into build/m6/ (needs docs/notes/by-eye-picks.csv).
 m6-offline: $(BUILD)/libfocus.so
 	@mkdir -p $(BUILD)/m6 && cd $(BUILD)/m6 && rm -f $(M6_FILES)
 	python3 tools/m6_offline.py --frames $(FRAMES) --out $(BUILD)/m6
 
+# Into results/: needs a clean worktree and a committed picks file; nothing written on a failure.
 m6-results: $(BUILD)/libfocus.so
 	python3 tools/m6_offline.py --frames $(FRAMES) --out results --results
 
+# Rerun compared exactly, except git_commit and host-timing lines; the rule's time test uses the
+# committed m6-rule.md's stored timings, so a slower machine cannot flip it.
 m6-check: $(BUILD)/libfocus.so
 	@if [ ! -f results/m6-rule.md ]; then echo "m6-check: results/m6-rule.md is missing"; exit 1; fi
 	@mkdir -p $(BUILD)/m6 && cd $(BUILD)/m6 && rm -f $(M6_FILES)
@@ -237,17 +141,11 @@ m6-check: $(BUILD)/libfocus.so
 	    else echo "m6-check: $$f DIFFERS; first differences:"; head -n 20 $(BUILD)/m6/diff-$$f.txt; bad=1; fi; \
 	done; exit $$bad
 
-# ---- QNX side ----------------------------------------------------------------------------
-# qnx/qcc.sh runs the SDP's qcc with the SDP environment loaded. qcc is documented in the SDP
-# at com.qnx.doc.neutrino.utilities/topic/q/qcc.html ("q++, qcc"); the options used here:
-#   -Vgcc_ntox86_64   compiler and target: gcc for QNX on 64-bit x86 (the default, made explicit)
-#   -std=c11 -D_QNX_SOURCE   C11; -std alone hides POSIX and QNX functions, and the page says
-#                     to define _QNX_SOURCE to get them back
-#   -Wp,-MMD,<file>,-MT,<target>,-MP   header lists for make, passed to the preprocessor
-#                     with -Wp as the page describes (qcc needs the file name given)
-#   -A <archive>      build a new library archive
+# ---- QNX side: qnx/qcc.sh runs the SDP's qcc with its environment loaded.
 QCC     := qnx/qcc.sh
 QBUILD  := $(BUILD)/qnx
+# -Vgcc_ntox86_64: gcc for 64-bit x86 QNX; -D_QNX_SOURCE: -std=c11 alone hides the POSIX and
+# QNX functions.
 QCFLAGS := -Vgcc_ntox86_64 -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror -O2 -g -Iinclude
 QLDLIBS := -lm
 
@@ -261,20 +159,23 @@ Q_PROCS     := $(notdir $(patsubst %/,%,$(sort $(dir $(wildcard src/*/*.c)))))
 Q_PROC_BIN  := $(addprefix $(QBUILD)/bin/,$(Q_PROCS))
 # Every tests/qnx/test_*.c is one QNX test program: build/qnx/tests/qnx/test_<name>.
 Q_TEST_BIN  := $(patsubst %.c,$(QBUILD)/%,$(wildcard tests/qnx/test_*.c))
-# Every tools/qnx/*.c is one QNX tool program: build/qnx/tools/qnx/<name> (task 12: af_client).
+# Every tools/qnx/*.c is one QNX tool program: build/qnx/tools/qnx/<name>.
 Q_TOOL_BIN  := $(patsubst %.c,$(QBUILD)/%,$(wildcard tools/qnx/*.c))
 
 # The programs make qnx-test runs in the guest, as paths under build/qnx/. Each must exit 0.
 QNX_TEST_PROGS := bench/hello $(patsubst $(QBUILD)/%,%,$(Q_TEST_BIN))
 
+# Cross-compiles src/, bench/, tests/qnx/ and tools/qnx/ with qcc into build/qnx/.
 qnx: $(Q_LIB) $(Q_BENCH_BIN) $(Q_PROC_BIN) $(Q_TEST_BIN) $(Q_TOOL_BIN)
 	@c=$$(git rev-parse HEAD); [ -z "$$(git status --porcelain)" ] || c=$$c-dirty; \
 	 echo $$c > $(QBUILD)/git-commit.txt; echo "build/qnx/ built from $$c"
 
+# Header lists for make go through -Wp to the preprocessor, as qcc needs the file name given.
 $(QBUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(QCC) $(QCFLAGS) -Wp,-MMD,$(@:.o=.d),-MT,$@,-MP -c $< -o $@
 
+# qcc -A builds a new library archive.
 $(Q_LIB): $(Q_LIB_OBJ)
 	@rm -f $@
 	$(QCC) -Vgcc_ntox86_64 -A $@ $^
@@ -299,6 +200,7 @@ $(QBUILD)/bin/%: $$(foreach f,$$(wildcard src/$$*/*.c),$(QBUILD)/$$(basename $$f
 	@mkdir -p $(dir $@)
 	$(QCC) $(QCFLAGS) $(filter %.o,$^) $(Q_LIB) -o $@ $(QLDLIBS)
 
+# Copies the QNX test programs into the guest and runs them there.
 qnx-test: qnx
 	qnx/qnx-test.sh $(QNX_TEST_PROGS)
 
@@ -306,6 +208,7 @@ qnx-test: qnx
 image:
 	FORCE='$(FORCE)' qnx/build-image.sh
 
+# Starts the guest in the background; guest-stop syncs and stops it.
 guest-start:
 	qnx/start-guest.sh
 
@@ -323,23 +226,27 @@ $(BUILD)/tests/check_run_info: tests/check_run_info.c $(LIB_OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $< $(LIB_OBJ) -o $@ $(LDLIBS)
 
+# build/qnx/run-info.txt from the running guest (clean worktree, after make qnx), then checked.
 run-info: $(BUILD)/tests/check_run_info
 	qnx/run-info.sh $(QBUILD)/run-info.txt
 	$(BUILD)/tests/check_run_info $(QBUILD)/run-info.txt
 
-# The frames folder and the stack list superd loads (task 11).
+# deploy-frames: FRAMES and stacks.conf into the guest for superd; the frames only once (a marker).
 deploy-frames:
 	qnx/deploy-frames.sh $(FRAMES) src/superd/stacks.conf
 
-# ---- Priority micro-benchmark (task 09) ---------------------------------------------------
+# ---- Priority benchmark (guest running, after make qnx and make run-info from a clean commit)
 BENCH_RESULTS ?= results/bench
 
+# Inheritance on and off -> results/bench/ (nothing written there if a run or check fails).
 bench:
 	bench/run.sh results/bench
 
+# QNX behaviour checks -> results/bench/checks.txt (nothing written if a check fails).
 bench-checks:
 	bench/checks/run.sh results/bench
 
+# Median, p95, p99, max wait and timeouts for each CSV in BENCH_RESULTS.
 bench-summary:
 	python3 tools/bench_summary.py $(BENCH_RESULTS)
 
@@ -350,12 +257,14 @@ bench-rerun:
 	python3 tools/check_results.py $(BUILD)/bench
 	python3 tools/bench_summary.py $(BUILD)/bench
 
-# ---- focusd's time per tile (task 12) -------------------------------------------------------
+# ---- focusd's time per tile (guest running, after make qnx and make run-info from a clean commit)
 FOCUSD_TIME_RESULTS ?= results/focusd-time
 
+# Four methods on blood tiles 0 to 9 -> results/focusd-time/ (nothing written on a failure).
 focusd-time:
 	tools/focusd_time.sh results/focusd-time $(FRAMES)
 
+# Each method's time per tile (median, p95, max) and statuses from FOCUSD_TIME_RESULTS.
 focusd-time-summary:
 	python3 tools/focusd_time_summary.py $(FOCUSD_TIME_RESULTS)
 
@@ -365,12 +274,15 @@ focusd-time-rerun:
 	python3 tools/check_results.py $(BUILD)/focusd-time
 	python3 tools/focusd_time_summary.py $(BUILD)/focusd-time
 
-# ---- scan, supervisor and faults (task 13) ----------------------------------------------------
-# A check of the scan, not a measurement: build/ only. tools/scan_test.sh runs both checkers.
+# ---- Scan, supervisor and faults (guest running, after make qnx and make run-info)
+
+# 8 scans of 20 tiles (3 faults, a resume, 4 drift) into build/scan-test/ only, then both
+# checkers; about 20 minutes. A check of the scan, not a measurement.
 scan-test:
 	tools/scan_test.sh $(BUILD)/scan-test $(FRAMES)
 
-# ---- AI load and the unattended run matrix (task 14) -----------------------------------------
+# ---- AI load and the unattended run matrix
+# configs/: one config per run of measurements 2 to 5, every key checked against the programs'.
 configs:
 	python3 tools/make_configs.py --out configs
 
@@ -379,15 +291,18 @@ SWEEPS  ?=
 CONFIGS ?=
 MINUTES ?= 10
 
-# Timing, so a batch is checked (tools/check_results.py), not compared with any committed file.
+# Every config (or CONFIGS) under the watchdog, then finished ones into build/matrix/<name>/;
+# timing, so a batch is checked, not compared with committed files. Hours: run under nohup.
 matrix:
 	@[ -n "$(BATCH)" ] || { echo "make matrix: give BATCH=<name>"; exit 1; }
 	FRAMES=$(FRAMES) tools/matrix.sh run $(BATCH) -m $(MINUTES) $(if $(SWEEPS),-n $(SWEEPS)) $(CONFIGS)
 	tools/matrix.sh collect $(BATCH) $(BUILD)/matrix/$(BATCH)
 
+# The dry run: one sweep per config.
 matrix-dry:
 	$(MAKE) matrix BATCH=dry SWEEPS=1
 
+# Copy a batch from the guest into build/matrix/<name>/ again, check it and print its times.
 matrix-collect:
 	@[ -n "$(BATCH)" ] || { echo "make matrix-collect: give BATCH=<name>"; exit 1; }
 	tools/matrix.sh collect $(BATCH) $(BUILD)/matrix/$(BATCH)

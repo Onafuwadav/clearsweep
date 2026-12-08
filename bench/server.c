@@ -1,45 +1,5 @@
-/*
- * bench/server.c: the benchmark's server, a stand-in for camd.
- *
- *     server -c <config file> -a <address file>
- *
- * One thread, base priority 10 (SCHED_FIFO), pinned to core 0. It creates a channel, writes
- * "<pid> <chid>" to the address file so the client can find it, then loops: receive a request,
- * do a fixed amount of work, reply. The reply says which priority the server ran at while doing
- * the work, so the client can see priority inheritance happen (or not).
- *
- * The config key bench.inheritance chooses how the channel is made:
- *   on  (default)  ChannelCreate(0): priority inheritance on. While serving a request the
- *                  server thread runs at the client's priority (50), so the hog (20) cannot
- *                  keep it off the CPU.
- *   off            ChannelCreate(_NTO_CHF_FIXED_PRIORITY): inheritance off. The server stays at
- *                  10 while serving, so it runs only when the hog sleeps.
- * bench.work_us sets the work per request. The work is a fixed number of loop turns, measured
- * once at start-up (before the hog runs), not a time: if the server is kept off the CPU half
- * way, the rest of the work still has to be done afterwards, as it would for camd.
- *
- * Stops on SIGTERM or SIGINT and prints how many requests it served and at which priorities.
- *
- * QNX calls (com.qnx.doc.neutrino.lib_ref/topic/...), besides those in bench.h:
- *   ChannelCreate(flags)  c/channelcreate.html: make a channel, the kernel object clients send
- *                         messages to. Returns its ID (chid). "By default, when a message is
- *                         received from a channel, the thread priority of the receiver is set to
- *                         match that of the thread that sent the message";
- *                         _NTO_CHF_FIXED_PRIORITY suppresses that.
- *   MsgReceive(chid, buf, size, info)
- *                         m/msgreceive.html: wait for a message or pulse on the channel. Returns
- *                         a receive ID (rcvid) for a message, 0 for a pulse, -1 on error (EINTR
- *                         when a signal arrives).
- *   MsgReply(rcvid, status, buf, size)
- *                         m/msgreply.html: send the reply, which unblocks the client. Fails with
- *                         ESRCH if the client is no longer waiting (for example, its
- *                         TimerTimeout() deadline has passed).
- *   MsgError(rcvid, err)  m/msgerror.html: unblock the client with an error instead of a
- *                         reply; its MsgSend() returns -1 with errno set to err.
- *   getpid()              g/getpid.html: this process's ID, which the client needs to connect.
- *   sigaction()           s/sigaction.html: install the SIGTERM/SIGINT handler; without
- *                         SA_RESTART, a signal makes MsgReceive() return -1 with EINTR.
- */
+// Benchmark server (camd stand-in): at 10 on core 0, receives, works, replies its priority.
+
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -50,7 +10,8 @@
 
 #include "bench.h"
 
-static struct config cfg;           /* about 90 KB, so not on the stack */
+// about 90 KB, so not on the stack
+static struct config cfg;
 static volatile sig_atomic_t stop;
 
 static void on_signal(int sig)
@@ -59,7 +20,7 @@ static void on_signal(int sig)
     stop = 1;
 }
 
-/* The work: n turns of a small arithmetic loop. volatile stops the compiler removing it. */
+// The work: n turns of a small arithmetic loop. volatile stops the compiler removing it.
 static void work(uint64_t n)
 {
     volatile uint32_t x = 1;
@@ -67,8 +28,8 @@ static void work(uint64_t n)
         x = x * 1664525u + 1013904223u;
 }
 
-/* Loop turns that take work_us microseconds on this CPU: the fastest of 5 timed trials of
- * 1,000,000 turns (the fastest is the one least disturbed by anything else running). */
+// Loop turns that take work_us microseconds on this CPU: the fastest of 5 timed trials of
+// 1,000,000 turns (the fastest is the one least disturbed by anything else running).
 static uint64_t calibrate(int64_t work_us)
 {
     const uint64_t trial = 1000000;
@@ -85,8 +46,8 @@ static uint64_t calibrate(int64_t work_us)
     return (uint64_t)((double)trial * (double)work_us * 1000.0 / (double)best + 0.5);
 }
 
-/* Write "<pid> <chid>\n" to path, through a temporary file and a rename, so the client never
- * reads a half-written file. */
+// Write "<pid> <chid>\n" to path, through a temporary file and a rename, so the client never
+// reads a half-written file.
 static int write_address(const char *path, int chid)
 {
     char tmp[512];
@@ -126,6 +87,7 @@ int main(int argc, char **argv)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_signal;
     sigemptyset(&sa.sa_mask);
+    // Without SA_RESTART, a stop signal makes MsgReceive() return EINTR, so the loop can end.
     if (sigaction(SIGTERM, &sa, NULL) != 0 || sigaction(SIGINT, &sa, NULL) != 0) {
         perror("server: sigaction");
         return 1;
@@ -140,8 +102,12 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    // Work is a fixed number of turns, measured before the hog runs, not a time: work delayed
+    // by preemption must still be done afterwards, as it would be for camd.
     uint64_t turns = calibrate(s.work_us);
 
+    // bench.inheritance on: a plain channel, so the server works at the client's 50 and the hog
+    // cannot preempt it; off: _NTO_CHF_FIXED_PRIORITY keeps it at 10, running only in hog sleeps.
     int chid = ChannelCreate(s.inheritance ? 0 : _NTO_CHF_FIXED_PRIORITY);
     if (chid == -1) {
         perror("server: ChannelCreate");
@@ -157,26 +123,31 @@ int main(int argc, char **argv)
            bench_runmask(), (long long)s.work_us, (unsigned long long)turns);
     fflush(stdout);
 
-    /* Requests served, by the priority the server ran at while working (0..255). */
+    // Requests served, by the priority the server ran at while working (0..255).
     static long by_prio[256];
     long served = 0, reply_failed = 0;
 
     union {
         struct bench_msg msg;
-        struct _pulse pulse;   /* the buffer must also fit a pulse (MsgReceive page) */
+        // a pulse can arrive on any channel, so the buffer must fit one
+        struct _pulse pulse;
     } in;
 
     while (!stop) {
+        // Blocks until a message (rcvid > 0) or pulse (0); EINTR on a signal, as no SA_RESTART.
         rcvid_t rcvid = MsgReceive(chid, &in, sizeof in, NULL);
         if (rcvid == -1) {
             if (errno == EINTR)
-                continue;           /* a signal: the loop condition decides */
+                // a signal: the loop condition decides
+                continue;
             perror("server: MsgReceive");
             return 1;
         }
         if (rcvid == 0)
-            continue;               /* a pulse: none are expected; ignore it */
+            // a pulse: none are expected; ignore it
+            continue;
         if (in.msg.type != BENCH_MSG_REQUEST) {
+            // Unblocks the client with an error instead of a reply.
             MsgError(rcvid, ENOSYS);
             continue;
         }
@@ -185,8 +156,10 @@ int main(int argc, char **argv)
         if (rep.cur_priority >= 0 && rep.cur_priority < 256)
             by_prio[rep.cur_priority]++;
         served++;
+        // Unblocks the client; ESRCH if it stopped waiting (its TimerTimeout() deadline passed).
         if (MsgReply(rcvid, EOK, &rep, sizeof rep) == -1)
-            reply_failed++;         /* the client gave up waiting (ESRCH) */
+            // the client gave up waiting (ESRCH)
+            reply_failed++;
     }
 
     printf("server: stopped; %ld requests served, %ld replies failed (client no longer "

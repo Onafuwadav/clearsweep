@@ -1,18 +1,5 @@
-/*
- * bench/hog.c: the benchmark's middle-priority load, a stand-in for inspectd.
- *
- *     hog -c <config file>
- *
- * Priority 20 (SCHED_FIFO), pinned to core 0, the same core as the server and the client. In a
- * loop: busy (spinning on the clock) for bench.hog_busy_ms, then asleep for bench.hog_sleep_ms.
- * While it is busy, nothing below 20 runs on core 0, so a server stuck at its own priority (10)
- * must wait for the hog to sleep. The sleeps are the gaps the server can run in.
- *
- * Runs until SIGTERM or SIGINT, then prints how many busy/sleep loops it did.
- *
- * QNX calls: those in bench.h (pinning, SCHED_FIFO, the monotonic clock, sleeping), and
- *   sigaction()   com.qnx.doc.neutrino.lib_ref/topic/s/sigaction.html: install the stop handler.
- */
+// Benchmark middle load (inspectd stand-in): busy/sleep loops at 20 on core 0 until stopped.
+
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -74,7 +61,7 @@ int main(int argc, char **argv)
     while (!stop) {
         int64_t t_end = bench_now_ns() + busy_ns;
         while (bench_now_ns() < t_end && !stop) {
-            /* spin: stay on the CPU without blocking */
+            // spin: stay on the CPU without blocking
         }
         bench_sleep_ns(sleep_ns);
         loops++;

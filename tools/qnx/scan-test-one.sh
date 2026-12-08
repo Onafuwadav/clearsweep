@@ -1,24 +1,5 @@
 #!/bin/sh
-# tools/qnx/scan-test-one.sh <config file> <frames folder> <stacks.conf> <out folder> <mode>
-# Runs in the QNX guest, from the folder that holds staged, superd, camd, focusd, scand, csctl
-# and run-info.txt (tools/scan_test.sh copies them there). One scan of task 13's scan test:
-#   1. start superd with -o <out folder>/log: it builds (or reuses) the frame store from
-#      <stacks.conf>, creates the ping counters and waits for staged; start staged; wait for
-#      /dev/cam0 (camd, started by superd); start focusd. All four write their logs into
-#      <out folder>/log, with the counters' name, so every CSV closes with superd's ping count;
-#   2. mode "fault": csctl fault -c <config file> arms the config's fault (csctl.fault,
-#      csctl.hang_s) in camd for the config's scan position (csctl.fault_scan_pos); then scand
-#      runs the whole scan in the foreground;
-#      mode "resume": csctl start runs scand in the background; once the progress file says
-#      position 6 or later is next, scand is killed with SIGKILL (no chance to save anything);
-#      the progress file's next_pos at that moment goes to <out folder>/killed-next-pos.txt.
-#      Then scand is started again and runs to the end, and once more after that, when it must
-#      say the scan is already complete (its output: <out folder>/scand-again.out);
-#   3. stop focusd, superd (which stops camd) and staged with SIGTERM and check each exits 0.
-# Every program's output goes to <out folder>/<program>.out.
-# Exit code 0 only if scand finished the scan and every program stopped cleanly; otherwise 1.
-# (The scan's own checks, lost tiles and fault repeats, are tools/scan_test_check.py's, on the
-# host.)
+# scan-test-one.sh <conf> <frames> <stacks> <out> fault|resume, in the guest: one test scan.
 conf=$1
 frames=$2
 stacks=$3
