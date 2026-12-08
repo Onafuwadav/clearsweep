@@ -452,5 +452,198 @@ class FixRound1Test(ConvertTestBase):
         self.assert_stops(fx, r"USAF.zip 11/: planes must be 50 steps apart, found gaps \[25\]")
 
 
+# ---------------------------------------------------------------- the sources file
+
+DEFAULT_LIST = {
+    "tiles": {"archive": "tile_example.zip", "folder": "tile_example", "stack": "tile_example",
+              "planes": 9, "spacing_steps": 10},
+    "single_stacks": [
+        {"archive": "zea.zip", "folder": "8", "stack": "zea/8", "spacing_steps": 20},
+        {"archive": "USAF.zip", "folder": "11", "stack": "USAF/11", "spacing_steps": 50},
+    ],
+}
+
+
+class SourcesTest(ConvertTestBase):
+    def write_sources(self, data, name="sources.json"):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+        return path
+
+    def test_default_file_is_todays_list(self):
+        self.assertEqual(json.loads(read(convert.DEFAULT_SOURCES)), DEFAULT_LIST)
+        self.assertEqual(convert.load_sources(convert.DEFAULT_SOURCES),
+                         {"tiles": DEFAULT_LIST["tiles"],
+                          "single_stacks": DEFAULT_LIST["single_stacks"]})
+
+    def test_default_options_and_note_unchanged(self):
+        fx = Fixture(self.tmp, default_tiles())
+        header, _ = self.run_convert(fx)
+        self.assertEqual(header["options"], "--um-per-step 0.05")
+        self.assertEqual(header["tile_xy_note"],
+                         "tile_x and tile_y are 0 for zea/8 and USAF/11 (single stacks)")
+        self.assertEqual(list(header["counts"]), ["tile_example", "zea/8", "USAF/11"])
+
+    def test_raw_help_names_the_default_archives(self):
+        self.assertIn("tile_example.zip, zea.zip, USAF.zip", convert.raw_help())
+
+    # Each case: (what to change in today's list, words the message must contain).
+    def bad_cases(self):
+        def edit(fn):
+            d = json.loads(json.dumps(DEFAULT_LIST))
+            fn(d)
+            return d
+
+        def set_(path, value):
+            def fn(d):
+                *head, last = path
+                for k in head:
+                    d = d[k]
+                d[last] = value
+            return edit(fn)
+
+        def drop(path):
+            def fn(d):
+                *head, last = path
+                for k in head:
+                    d = d[k]
+                del d[last]
+            return edit(fn)
+
+        s0 = ("single_stacks", 0)
+        return {
+            "not json": ("{not json", "is not valid JSON"),
+            "top level list": ("[]", "top level is not an object"),
+            "unknown top key": (set_(("extra",), 1), "unknown key 'extra'"),
+            "unknown tiles key": (set_(("tiles", "colour"), 1), "tiles has unknown key 'colour'"),
+            "unknown single key": (set_(s0 + ("z",), 1), r"single_stacks\[0\] has unknown key 'z'"),
+            "missing key": (drop(("tiles", "planes")), "tiles.planes is missing"),
+            "tiles not object": (set_(("tiles",), []), "tiles is not an object"),
+            "singles not list": (set_(("single_stacks",), {}), "single_stacks is not a list"),
+            "string number": (set_(("tiles", "planes"), "9"), "tiles.planes is '9', not a positive"),
+            "zero": (set_(s0 + ("spacing_steps",), 0), r"single_stacks\[0\].spacing_steps is 0"),
+            "negative": (set_(("tiles", "spacing_steps"), -10), "tiles.spacing_steps is -10"),
+            "fraction": (set_(("tiles", "planes"), 9.5), "tiles.planes is 9.5"),
+            "bool": (set_(("tiles", "planes"), True), "tiles.planes is True"),
+            "archive not string": (set_(("tiles", "archive"), 5), "tiles.archive is 5"),
+            "empty folder": (set_(s0 + ("folder",), ""), r"single_stacks\[0\].folder is ''"),
+            "no stacks": ({"single_stacks": []}, "lists no stacks"),
+            "empty object": ({}, "lists no stacks"),
+            "repeated stack": (set_(("single_stacks", 1, "stack"), "zea/8"),
+                               r"single_stacks\[1\].stack 'zea/8' repeats single_stacks\[0\]"),
+            "tile and single repeat": (set_(s0 + ("stack",), "tile_example"),
+                                       "repeats tiles.stack"),
+            "empty stack": (set_(("tiles", "stack"), ""), "tiles.stack is ''"),
+            "leading slash": (set_(s0 + ("stack",), "/zea/8"), "'/zea/8' is not a safe folder"),
+            "dot dot": (set_(s0 + ("stack",), "zea/../../x"), "is not a safe folder"),
+            "dot dot inside name": (set_(s0 + ("stack",), "a..b"), "'a..b' is not a safe folder"),
+            "backslash": (set_(s0 + ("stack",), "zea\\8"), "is not a safe folder"),
+            "space": (set_(s0 + ("stack",), "zea 8"), "is not a safe folder"),
+            "colon": (set_(s0 + ("stack",), "c:x"), "is not a safe folder"),
+            "trailing newline": (set_(s0 + ("stack",), "zea/8\n"),
+                                 r"single_stacks\[0\].stack 'zea/8\\n' is not a safe folder"),
+            "trailing slash": (set_(s0 + ("stack",), "zea/"), "is not a safe folder"),
+            "dot part": (set_(s0 + ("stack",), "./zea"), "is not a safe folder"),
+            "stack inside stack": (set_(("single_stacks", 1, "stack"), "zea/8/x"),
+                                   "lies inside single_stacks\\[0\\].stack 'zea/8'"),
+            "archive with slash": (set_(("tiles", "archive"), "sub/tile.zip"),
+                                   "tiles.archive 'sub/tile.zip' is not a plain file name"),
+            "archive up": (set_(s0 + ("archive",), "..zip"), "is not a plain file name"),
+            "folder with slash": (set_(s0 + ("folder",), "a/8"), "must be one folder name"),
+        }
+
+    def test_bad_files_stop_before_anything_is_read_or_written(self):
+        for label, (data, pattern) in self.bad_cases().items():
+            with self.subTest(label):
+                tmp = tempfile.mkdtemp(dir=self.tmp)
+                path = os.path.join(tmp, "bad.json")
+                with open(path, "w") as f:
+                    f.write(data if isinstance(data, str) else json.dumps(data))
+                out = os.path.join(tmp, "frames")
+                # --raw does not exist and git is never asked: the file is checked first.
+                with mock.patch.object(convert, "git_commit", side_effect=AssertionError("git")), \
+                        mock.patch.object(convert.zipfile, "ZipFile", side_effect=AssertionError("zip")):
+                    with self.assertRaisesRegex(convert.ConvertError, "sources file bad.json.*" + pattern):
+                        convert.convert(os.path.join(tmp, "no-raw"), out, 0.05, log=quiet, sources=path)
+                self.assertEqual(sorted(os.listdir(tmp)), ["bad.json"])
+
+    def test_missing_file_stops(self):
+        with self.assertRaisesRegex(convert.ConvertError, "sources file none.json cannot be read"):
+            convert.load_sources(os.path.join(self.tmp, "none.json"))
+
+    def test_bad_file_through_main_prints_stopped(self):
+        path = self.write_sources({"single_stacks": []})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = convert.main(["--raw", self.tmp, "--out", os.path.join(self.tmp, "frames"),
+                                 "--sources", path])
+        self.assertEqual(code, 1)
+        self.assertIn("convert.py: STOPPED: sources file sources.json lists no stacks", err.getvalue())
+        self.assertNotIn(self.tmp, err.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "frames")))
+
+    def test_tiles_only(self):
+        raw = os.path.join(self.tmp, "raw")
+        os.makedirs(raw)
+        full = jpeg_bytes(2 * W, 2 * H, (90, 90, 90))
+        with zipfile.ZipFile(os.path.join(raw, "scan.zip"), "w") as zf:
+            for x, z0 in ((0, 100), (500, 130)):
+                zs = [z0 + 7 * i for i in range(3)]
+                for z in zs:
+                    zf.writestr(f"run/{x}_0/{z}.jpeg", full)
+                zf.writestr(f"run/{x}_0/data.json", tile_json(x, 0, [good_stack(zs)]))
+        path = self.write_sources({"tiles": {"archive": "scan.zip", "folder": "run",
+                                             "stack": "blood/run", "planes": 3, "spacing_steps": 7}})
+        out = os.path.join(self.tmp, "frames")
+        logged = []
+        header, rows = convert.convert(raw, out, 0.05, log=logged.append, sources=path)
+        self.assertEqual(header["counts"], {"blood/run": 6})
+        self.assertEqual(header["tile_xy_note"], "there are no single stacks")
+        self.assertEqual(header["options"], "--um-per-step 0.05 --sources sources.json")
+        self.assertEqual(rows[0]["file"], "blood/run/0_0/100.raw")
+        self.assertEqual(logged[0], "blood/run tile 1/2 (0_0): 3 planes")
+        self.assertEqual(len(convert.files_under(out)), 6 + 2)
+        self.assertIn("# options: --um-per-step 0.05 --sources sources.json",
+                      read(os.path.join(out, "index.txt")).splitlines())
+
+    def test_tiles_only_checks_its_own_plane_count_and_spacing(self):
+        fx = Fixture(self.tmp, default_tiles())
+        tiles = dict(DEFAULT_LIST["tiles"], planes=8)
+        path = self.write_sources({"tiles": tiles})
+        with self.assertRaisesRegex(convert.ConvertError, "has 9 images, expected 8"):
+            convert.convert(fx.raw, fx.out, 0.05, log=quiet, sources=path)
+        path = self.write_sources({"tiles": dict(DEFAULT_LIST["tiles"], spacing_steps=5)})
+        with self.assertRaisesRegex(convert.ConvertError, "planes must be 5 steps apart"):
+            convert.convert(fx.raw, fx.out, 0.05, log=quiet, sources=path)
+        self.assertFalse(os.path.exists(fx.out))
+
+    def test_single_stacks_only(self):
+        raw = os.path.join(self.tmp, "raw")
+        os.makedirs(raw)
+        with zipfile.ZipFile(os.path.join(raw, "slides.zip"), "w") as zf:
+            for folder, zs in (("a", (-10, -5, 0)), ("b", (40, 80))):
+                for z in zs:
+                    zf.writestr(f"{folder}/{z}_SD.jpeg", jpeg_bytes(W, H, (1, 2, 3)))
+        path = self.write_sources({"single_stacks": [
+            {"archive": "slides.zip", "folder": "a", "stack": "s.1/a", "spacing_steps": 5},
+            {"archive": "slides.zip", "folder": "b", "stack": "s-2_b", "spacing_steps": 40}]})
+        out = os.path.join(self.tmp, "frames")
+        logged = []
+        header, rows = convert.convert(raw, out, 0.05, log=logged.append, sources=path)
+        self.assertEqual(header["counts"], {"s.1/a": 3, "s-2_b": 2})
+        self.assertEqual(header["tile_xy_note"],
+                         "tile_x and tile_y are 0 for s.1/a and s-2_b (single stacks)")
+        self.assertEqual(logged, ["s.1/a: 3 planes", "s-2_b: 2 planes"])
+        self.assertEqual([r["file"] for r in rows],
+                         ["s.1/a/-10.raw", "s.1/a/-5.raw", "s.1/a/0.raw", "s-2_b/40.raw", "s-2_b/80.raw"])
+        self.assertEqual(len(convert.files_under(out)), 5 + 2)
+
+    def test_tile_xy_note_wording(self):
+        self.assertEqual(convert.tile_xy_note(["a"]), "tile_x and tile_y are 0 for a (single stack)")
+        self.assertEqual(convert.tile_xy_note(["a", "b", "c"]),
+                         "tile_x and tile_y are 0 for a, b and c (single stacks)")
+
+
 if __name__ == "__main__":
     unittest.main()

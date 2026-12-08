@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Frames -> blind HTML sheets of every plane of the 20 test stacks, for the by-eye picks.
+# Frames -> blind HTML sheets of every plane of the test stacks, for the by-eye picks.
 import argparse
 import html
 import shutil
@@ -43,11 +43,11 @@ def sheet_html(sid, rows, um_per_step):
     return "\n".join(out) + "\n"
 
 
-# frames, out -> <out>/sheets/<stack>.html for m6_offline's 20 stacks, stacks.txt and an empty
-# picks-template.csv. No sharpness number is computed, so the picks stay blind.
-def write_sheets(frames, out):
-    um_per_step, stacks = m6.read_index(frames)
-    chosen = m6.choose_stacks(stacks)
+# frames, out, stack choice -> <out>/sheets/<stack>.html for m6_offline's test stacks, stacks.txt
+# and an empty picks-template.csv. No sharpness number is computed, so the picks stay blind.
+def write_sheets(frames, out, choice=m6.DEFAULT_CHOICE):
+    um_per_step, stacks = m6.read_index(frames, choice.blood)
+    chosen = m6.choose_stacks(stacks, choice)
     out = Path(out)
     sheets = out / "sheets"
     if sheets.exists():
@@ -64,9 +64,10 @@ def write_sheets(frames, out):
                 d / f"plane-{r['plane']:03d}-small.png")
         (sheets / f"{safe(sid)}.html").write_text(sheet_html(sid, rows, um_per_step),
                                                   encoding="utf-8")
+    options = "" if choice.is_default() else f"# stack_options: {choice.options()}\n"
     (out / "stacks.txt").write_text(
-        f"# measurement 6 test stacks: zea/8, USAF/11 and {m6.N_BLOOD} blood tiles drawn with "
-        f"seed {m6.STACK_SEED} (tools/m6_offline.py, choose_stacks)\n" + "\n".join(chosen) + "\n")
+        f"# measurement 6 test stacks: {choice.describe()} (tools/m6_offline.py, choose_stacks)\n"
+        + options + "\n".join(chosen) + "\n")
     (out / "picks-template.csv").write_text(
         ",".join(m6.PICKS_COLUMNS) + "\n" + "".join(f"{s},,\n" for s in chosen))
     return chosen
@@ -76,9 +77,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("--frames", required=True)
     ap.add_argument("--out", default=str(m6.DEFAULT_OUT))
+    m6.add_stack_options(ap)
     a = ap.parse_args(argv)
     try:
-        chosen = write_sheets(a.frames, a.out)
+        chosen = write_sheets(a.frames, a.out, m6.stack_choice(a))
     except m6.M6Error as e:
         print(f"m6_sheet: {e}", file=sys.stderr)
         return 1

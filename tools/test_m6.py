@@ -2,6 +2,7 @@
 # Needs build/libfocus.so (make builds it before make test).
 import contextlib
 import io
+import random
 import re
 import shutil
 import tempfile
@@ -604,6 +605,156 @@ class Sheets(Fixture):
         self.assertEqual(template[0], "stack,sharpest_plane_z_steps,notes")
         self.assertEqual([l.split(",")[0] for l in template[1:]], self.chosen)
         self.assertTrue(all(l.endswith(",,") for l in template[1:]))
+
+
+# ---------------------------------------------------------------- stack options
+
+class StackOptions(Fixture):
+    CHOICE = m6.StackChoice(("USAF/11", "zea/8"), "tile_example", 3, 7)
+    ARGS = ("--fixed-stacks", "USAF/11,zea/8", "--n-blood", "3", "--stack-seed", "7")
+
+    def expected(self):
+        tiles = sorted(s for s in self.index if s.startswith("tile_example/"))
+        return ["USAF/11", "zea/8"] + sorted(random.Random(7).sample(tiles, 3))
+
+    def test_defaults_are_todays_values(self):
+        self.assertEqual(m6.DEFAULT_CHOICE, m6.StackChoice(("zea/8", "USAF/11"), "tile_example", 18, 19))
+        self.assertEqual(m6.DEFAULT_CHOICE.describe(),
+                         "zea/8, USAF/11 and 18 blood tiles drawn with seed 19")
+        with contextlib.redirect_stdout(io.StringIO()):
+            m6_sheet.main(["--frames", str(self.frames), "--out", str(self.out)])
+        self.assertEqual((self.out / "stacks.txt").read_text().splitlines()[:2],
+                         ["# measurement 6 test stacks: zea/8, USAF/11 and 18 blood tiles drawn "
+                          "with seed 19 (tools/m6_offline.py, choose_stacks)", "zea/8"])
+
+    def test_non_default_choice_picks_the_expected_stacks(self):
+        chosen = m6.choose_stacks(self.index, self.CHOICE)
+        self.assertEqual(chosen, self.expected())
+        self.assertEqual(len(chosen), 5)
+        self.assertNotEqual(chosen[2:], m6.choose_stacks(self.index)[2:5])
+
+    def test_another_tiled_stack_name(self):
+        root = self.tmp / "other"
+        root.mkdir()
+        lines = ["# um_per_step: 0.1"]
+        for name, x, y in (("scan", 0, 0), ("scan", 5, 0), ("scan", 9, 9), ("slide/1", 0, 0)):
+            for k in range(3):
+                lines.append(f"{name} {x} {y} {k} {10 * k} {k:.4f} {W} {H} f.raw")
+        (root / "index.txt").write_text("\n".join(lines) + "\n")
+        _, idx = m6.read_index(root, "scan")
+        self.assertEqual(sorted(idx), ["scan/0_0", "scan/5_0", "scan/9_9", "slide/1"])
+        choice = m6.StackChoice(("slide/1",), "scan", 2, 3)
+        tiles = ["scan/0_0", "scan/5_0", "scan/9_9"]
+        self.assertEqual(m6.choose_stacks(idx, choice),
+                         ["slide/1"] + sorted(random.Random(3).sample(tiles, 2)))
+        # no fixed stacks: tiles only
+        self.assertEqual(m6.choose_stacks(idx, m6.StackChoice((), "scan", 3, 1)), tiles)
+        # a blood stack that is not in the index has no tiles to draw
+        with self.assertRaisesRegex(m6.M6Error, "only 0 tiles of mosaic to draw from"):
+            m6.choose_stacks(idx, m6.StackChoice(("slide/1",), "mosaic", 1, 3))
+
+    def test_a_fixed_tile_is_not_drawn_again(self):
+        tiles = sorted(s for s in self.index if s.startswith("tile_example/"))
+        chosen = m6.choose_stacks(self.index, m6.StackChoice((tiles[0],), "tile_example", 19, 1))
+        self.assertEqual(len(chosen), 20)
+        self.assertEqual(len(set(chosen)), 20)
+        with self.assertRaisesRegex(m6.M6Error, "only 19 tiles"):
+            m6.choose_stacks(self.index, m6.StackChoice((tiles[0],), "tile_example", 20, 1))
+
+    def stopped(self, args, needle):
+        rc, err = self.main(*args)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("stopped, nothing written", err)
+        self.assertIn(needle, err)
+        self.assertFalse(self.out.exists(), "an output folder was written")
+
+    def test_bad_options_stop(self):
+        cases = {
+            "missing fixed": (("--fixed-stacks", "zea/8,maize/2"), "index.txt has no stack maize/2"),
+            "repeated fixed": (("--fixed-stacks", "zea/8,USAF/11,zea/8"), "names zea/8 twice"),
+            "n-blood below 0": (("--n-blood", "-1"), "--n-blood is -1, below 0"),
+            "n-blood too many": (("--n-blood", "21"),
+                                 "--n-blood is 21, but index.txt has only 20 tiles of tile_example"),
+            "wrong blood stack": (("--blood-stack", "scan"),
+                                  "stack tile_example has two planes with the same z (it has 20 "
+                                  "tiles; is it the tiled stack? --blood-stack is scan)"),
+            "no stacks": (("--fixed-stacks", "", "--n-blood", "0"), "no test stacks"),
+        }
+        for label, (args, needle) in cases.items():
+            with self.subTest(label):
+                self.stopped(args, needle)
+
+    def test_bad_option_values_are_usage_errors(self):
+        for args in (("--fixed-stacks", "zea/8,,USAF/11"), ("--n-blood", "two"),
+                     ("--stack-seed", "1.5")):
+            with self.subTest(args):
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                    self.main(*args)
+
+    def test_sheets_with_options(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = m6_sheet.main(["--frames", str(self.frames), "--out", str(self.out), *self.ARGS])
+        self.assertEqual(rc, 0)
+        lines = (self.out / "stacks.txt").read_text().splitlines()
+        self.assertEqual(lines[0], "# measurement 6 test stacks: USAF/11, zea/8 and 3 blood tiles "
+                                   "drawn with seed 7 (tools/m6_offline.py, choose_stacks)")
+        self.assertEqual(lines[1], "# stack_options: --fixed-stacks USAF/11,zea/8 --blood-stack "
+                                   "tile_example --n-blood 3 --stack-seed 7")
+        self.assertEqual(lines[2:], self.expected())
+        self.assertEqual(len(list((self.out / "sheets").glob("*.html"))), 5)
+
+    def test_sheets_refuse_bad_options(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = m6_sheet.main(["--frames", str(self.frames), "--out", str(self.out),
+                                "--n-blood", "99"])
+        self.assertEqual(rc, 1)
+        self.assertIn("--n-blood is 99", err.getvalue())
+        self.assertFalse(self.out.exists())
+
+    def test_picks_checked_against_the_chosen_stacks(self):
+        chosen = self.expected()
+        # picks for the default 20 stacks include stacks outside this choice
+        write_picks(self.picks, self.stacks, self.chosen)
+        rc, err = self.main(*self.ARGS)
+        self.assertEqual(rc, 1)
+        self.assertIn("is not one of the 5 test stacks", err)
+        write_picks(self.picks, self.stacks, chosen, drop=1)
+        rc, err = self.main(*self.ARGS)
+        self.assertIn("has 4 of the 5 stacks", err)
+        self.assertFalse(self.out.exists())
+
+    def test_whole_run_with_options(self):
+        chosen = self.expected()
+        write_picks(self.picks, self.stacks, chosen)
+        m6.MIN_TIMED_FRAMES = 1
+        rc, err = self.main(*self.ARGS)
+        self.assertEqual(rc, 0, err)
+        opts = ("stack_options: --fixed-stacks USAF/11,zea/8 --blood-stack tile_example "
+                "--n-blood 3 --stack-seed 7")
+        for name in m6.OUTPUT_FILES:
+            text = (self.out / name).read_text()
+            self.assertIn(opts, text, name)
+            self.assertIn("seeds: stacks=7 ", text, name)
+        md = (self.out / "m6-offline.md").read_text()
+        self.assertIn(f"Stacks: 5 ({', '.join(chosen)})", md)
+        self.assertIn("stacks out of 5", md)
+        self.assertIn("on the 5 stacks", (self.out / "m6-fit.csv").read_text())
+        ref = (self.out / "reference-focus.csv").read_text()
+        self.assertIn("by_eye_pick = the by-eye pick (USAF/11, zea/8)", ref)
+        rows = [l.split(",") for l in ref.splitlines() if l and not l.startswith(("#", "stack,"))]
+        self.assertEqual([r[0] for r in rows[:2]], ["USAF/11", "zea/8"])
+        self.assertEqual({r[4] for r in rows[:2]}, {"by_eye_pick"})
+        self.assertEqual({r[4] for r in rows[2:]}, {"four_metric_consensus"})
+        self.assertEqual(len(rows), len(self.index))
+
+    def test_default_run_has_no_stack_options_line(self):
+        write_picks(self.picks, self.stacks, self.chosen)
+        m6.MIN_TIMED_FRAMES = 1
+        rc, err = self.main()
+        self.assertEqual(rc, 0, err)
+        for name in m6.OUTPUT_FILES:
+            self.assertNotIn("stack_options", (self.out / name).read_text(), name)
 
 
 if __name__ == "__main__":

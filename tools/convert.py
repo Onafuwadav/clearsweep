@@ -20,30 +20,17 @@ WIDTH = 832
 HEIGHT = 624
 FRAME_BYTES = WIDTH * HEIGHT
 
-TILE_ZIP = "tile_example.zip"
-TILE_ROOT = "tile_example"
-TILE_STACK = "tile_example"
-# every blood tile must have exactly this many images
-TILE_PLANES = 9
-# steps between neighbouring planes of a blood tile
-TILE_SPACING = 10
+# The stacks to convert; --sources replaces it.
+DEFAULT_SOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sources.json")
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# (archive file, folder inside the archive, stack name used in the index, steps between planes)
-SD_STACKS = [
-    ("zea.zip", "8", "zea/8", 20),
-    ("USAF.zip", "11", "USAF/11", 50),
-]
+# The keys of a "tiles" entry and of each "single_stacks" entry; every key is required.
+TILES_KEYS = {"archive": str, "folder": str, "stack": str, "planes": int, "spacing_steps": int}
+SINGLE_KEYS = {"archive": str, "folder": str, "stack": str, "spacing_steps": int}
+# Stack names become folders under --out, so only these characters are allowed.
+STACK_NAME_RE = re.compile(r"[A-Za-z0-9_./-]+")
 
 INDEX_FIRST_LINE = "# ClearSweep frame index, written by tools/convert.py"
-
-GREY_METHOD = "Pillow convert('L'): L = R*299/1000 + G*587/1000 + B*114/1000 (ITU-R 601-2 luma)"
-METHOD_TILE = (
-    "full-resolution JPEG -> grey (" + GREY_METHOD + ") -> box filter to 832x624: each output "
-    "pixel is the mean of the block of source pixels whose row is in "
-    "[floor(r*H/624), floor((r+1)*H/624)) and column in [floor(c*W/832), floor((c+1)*W/832)), "
-    "rounded half up"
-)
-METHOD_SD = "OpenFlexure's own <z>_SD.jpeg (checked 832x624) -> grey (" + GREY_METHOD + "), no resize"
 
 COLUMNS = ["stack", "tile_x", "tile_y", "plane", "z_steps", "z_um", "width", "height", "file"]
 
@@ -56,6 +43,100 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # A problem that must stop the conversion.
 class ConvertError(Exception):
     pass
+
+
+# ---------------------------------------------------------------- the sources file
+
+# The path as shown in messages and the index: relative to the repo inside it, else the file
+# name alone, so no machine path is ever printed.
+def shown_path(path):
+    full = os.path.realpath(path)
+    if full.startswith(REPO + os.sep):
+        return os.path.relpath(full, REPO).replace(os.sep, "/")
+    return os.path.basename(full)
+
+
+# One entry of the file -> the same dict; ConvertError naming where.key if a key is unknown or
+# missing, a type is wrong, or a number is not a positive whole number.
+def check_entry(where, entry, keys):
+    if not isinstance(entry, dict):
+        raise ConvertError(f"{where} is not an object")
+    unknown = sorted(set(entry) - set(keys))
+    if unknown:
+        raise ConvertError(f"{where} has unknown key {unknown[0]!r}")
+    for key, kind in keys.items():
+        if key not in entry:
+            raise ConvertError(f"{where}.{key} is missing")
+        v = entry[key]
+        if kind is int:
+            if not is_int(v) or v <= 0:
+                raise ConvertError(f"{where}.{key} is {v!r}, not a positive whole number")
+        elif not isinstance(v, str) or not v:
+            raise ConvertError(f"{where}.{key} is {v!r}, not a non-empty string")
+    return entry
+
+
+# ConvertError unless name stays inside --out as a folder path.
+def check_stack_name(where, name):
+    if (name.startswith("/") or ".." in name or "\\" in name or not STACK_NAME_RE.fullmatch(name)
+            or any(part in ("", ".") for part in name.split("/"))):
+        raise ConvertError(f"{where}.stack {name!r} is not a safe folder name (allowed: "
+                           "A-Z a-z 0-9 _ . / -, no leading /, no .., no empty or . parts)")
+
+
+# path -> {"tiles": dict or None, "single_stacks": [dict]}, every field checked, so no stack
+# name can write outside --out. ConvertError naming the bad field.
+def load_sources(path):
+    name = shown_path(path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except OSError as e:
+        raise ConvertError(f"sources file {name} cannot be read ({e.strerror})") from None
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ConvertError(f"sources file {name} is not valid JSON ({e})") from None
+    if not isinstance(data, dict):
+        raise ConvertError(f"sources file {name}: top level is not an object")
+    unknown = sorted(set(data) - {"tiles", "single_stacks"})
+    if unknown:
+        raise ConvertError(f"sources file {name} has unknown key {unknown[0]!r}")
+    tiles = data.get("tiles")
+    if tiles is not None:
+        tiles = check_entry(f"sources file {name}: tiles", tiles, TILES_KEYS)
+    singles = data.get("single_stacks", [])
+    if not isinstance(singles, list):
+        raise ConvertError(f"sources file {name}: single_stacks is not a list")
+    singles = [check_entry(f"sources file {name}: single_stacks[{i}]", s, SINGLE_KEYS)
+               for i, s in enumerate(singles)]
+
+    entries = ([("tiles", tiles)] if tiles else []) + \
+              [(f"single_stacks[{i}]", s) for i, s in enumerate(singles)]
+    if not entries:
+        raise ConvertError(f"sources file {name} lists no stacks")
+    seen = {}
+    for label, e in entries:
+        where = f"sources file {name}: {label}"
+        check_stack_name(where, e["stack"])
+        if e["stack"] in seen:
+            raise ConvertError(f"{where}.stack {e['stack']!r} repeats {seen[e['stack']]}.stack")
+        seen[e["stack"]] = label
+        a = e["archive"]
+        if "/" in a or "\\" in a or ".." in a:
+            raise ConvertError(f"{where}.archive {a!r} is not a plain file name")
+        if "/" in e["folder"]:
+            raise ConvertError(f"{where}.folder {e['folder']!r} must be one folder name, no /")
+    # One stack's folder inside another's could mix their frames.
+    for s in seen:
+        for t in seen:
+            if t.startswith(s + "/"):
+                raise ConvertError(f"sources file {name}: {seen[t]}.stack {t!r} lies inside "
+                                   f"{seen[s]}.stack {s!r}")
+    return {"tiles": tiles, "single_stacks": singles}
+
+
+# Names joined as "a", "a and b" or "a, b and c".
+def name_list(names):
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 # ---------------------------------------------------------------- image work
@@ -78,7 +159,8 @@ def box_downscale(grey, out_w=WIDTH, out_h=HEIGHT):
     return out.astype(np.uint8)
 
 
-# Decode JPEG bytes held in memory and return a 2-D uint8 grey array.
+# Decode JPEG bytes held in memory and return a 2-D uint8 grey array; Pillow's convert('L') uses
+# L = R*299/1000 + G*587/1000 + B*114/1000 (ITU-R 601-2 luma).
 def to_grey(jpeg_bytes):
     with Image.open(io.BytesIO(jpeg_bytes)) as im:
         return np.asarray(im.convert("L"), dtype=np.uint8)
@@ -149,34 +231,35 @@ def parse_tile_json(where, raw_bytes):
     return location, heights
 
 
-# zip -> tiles [(x, y, [(z, member) by z])]; ConvertError unless each has a valid data.json whose
-# location matches x_y, TILE_PLANES images TILE_SPACING apart, every z among its stack's heights.
-def scan_tiles(zf):
+# zip, tiles entry -> tiles [(x, y, [(z, member) by z])]; ConvertError unless each has a valid
+# data.json whose location matches x_y, `planes` images `spacing_steps` apart, z among its heights.
+def scan_tiles(zf, src):
+    archive, root = src["archive"], src["folder"]
     # folder -> list of (z, member)
     images = {}
     # folder -> member
     jsons = {}
     for name in zf.namelist():
         parts = name.split("/")
-        if len(parts) != 3 or parts[0] != TILE_ROOT or not parts[2]:
+        if len(parts) != 3 or parts[0] != root or not parts[2]:
             continue
         folder, leaf = parts[1], parts[2]
         if not TILE_DIR_RE.match(folder):
-            raise ConvertError(f"{TILE_ZIP}: unexpected folder name {folder!r}")
+            raise ConvertError(f"{archive}: unexpected folder name {folder!r}")
         m = TILE_IMG_RE.match(leaf)
         if m:
             images.setdefault(folder, []).append((int(m.group(1)), name))
         elif leaf == "data.json":
             jsons[folder] = name
         else:
-            raise ConvertError(f"{TILE_ZIP}: unexpected file {name!r}")
+            raise ConvertError(f"{archive}: unexpected file {name!r}")
 
     if not images:
-        raise ConvertError(f"{TILE_ZIP}: no tile images found under {TILE_ROOT}/")
+        raise ConvertError(f"{archive}: no tile images found under {root}/")
 
     tiles = []
     for folder in sorted(set(images) | set(jsons)):
-        where = f"{TILE_ZIP}: tile {folder}"
+        where = f"{archive}: tile {folder}"
         if folder not in images:
             raise ConvertError(f"{where} has data.json but no images")
         if folder not in jsons:
@@ -190,11 +273,11 @@ def scan_tiles(zf):
 
         planes = sorted(images[folder])
         zs = [z for z, _ in planes]
-        if len(zs) != TILE_PLANES:
-            raise ConvertError(f"{where}: has {len(zs)} images, expected {TILE_PLANES}")
+        if len(zs) != src["planes"]:
+            raise ConvertError(f"{where}: has {len(zs)} images, expected {src['planes']}")
         if len(set(zs)) != len(zs):
             raise ConvertError(f"{where}: two image files share a z")
-        check_spacing(where, zs, TILE_SPACING)
+        check_spacing(where, zs, src["spacing_steps"])
         missing = [z for z in zs if z not in heights]
         if missing:
             raise ConvertError(f"{where}: file name z {missing} not in data.json heights {heights}")
@@ -352,9 +435,14 @@ def replace_folder(new, out):
 
 # ---------------------------------------------------------------- main work
 
-# raw folder, out -> frames written to a fresh temporary folder, checked, then swapped in for out,
-# so frames and index always come from one run; on ConvertError out is left as it was.
-def convert(raw, out, um_per_step, log=print):
+# raw folder, out, sources file -> frames written to a fresh temporary folder, checked, then
+# swapped in for out, so frames and index always come from one run; on ConvertError out is as it was.
+def convert(raw, out, um_per_step, log=print, sources=DEFAULT_SOURCES):
+    # The sources file is checked before anything is read or written.
+    src = load_sources(sources)
+    options = f"--um-per-step {um_per_step}"
+    if os.path.realpath(sources) != os.path.realpath(DEFAULT_SOURCES):
+        options += f" --sources {shown_path(sources)}"
     raw = os.path.realpath(raw)
     out = os.path.realpath(out)
     if out == raw or out.startswith(raw + os.sep):
@@ -369,14 +457,17 @@ def convert(raw, out, um_per_step, log=print):
     check_replaceable(out)
     zips = []
     try:
-        tile_zf = zipfile.ZipFile(os.path.join(raw, TILE_ZIP))
-        zips.append(tile_zf)
-        tiles = scan_tiles(tile_zf)
+        tiled = None
+        if src["tiles"]:
+            tile_zf = zipfile.ZipFile(os.path.join(raw, src["tiles"]["archive"]))
+            zips.append(tile_zf)
+            tiled = (tile_zf, src["tiles"], scan_tiles(tile_zf, src["tiles"]))
         sd = []
-        for archive, folder, stack, spacing in SD_STACKS:
-            zf = zipfile.ZipFile(os.path.join(raw, archive))
+        for s in src["single_stacks"]:
+            zf = zipfile.ZipFile(os.path.join(raw, s["archive"]))
             zips.append(zf)
-            sd.append((zf, archive, folder, stack, scan_sd_stack(zf, archive, folder, spacing)))
+            sd.append((zf, s["archive"], s["folder"], s["stack"],
+                       scan_sd_stack(zf, s["archive"], s["folder"], s["spacing_steps"])))
 
         parent, base = os.path.split(out)
         os.makedirs(parent, exist_ok=True)
@@ -386,7 +477,7 @@ def convert(raw, out, um_per_step, log=print):
             umask = os.umask(0)
             os.umask(umask)
             os.chmod(tmp, 0o777 & ~umask)
-            header, rows = write_all(tmp, out, raw, um_per_step, commit, tile_zf, tiles, sd, log)
+            header, rows = write_all(tmp, um_per_step, options, commit, tiled, sd, log)
             verify_output(tmp, header, rows)
             replace_folder(tmp, out)
         except BaseException:
@@ -398,26 +489,30 @@ def convert(raw, out, um_per_step, log=print):
     return header, rows
 
 
-# Write every frame and both index files into the folder tmp.
-def write_all(tmp, out, raw, um_per_step, commit, tile_zf, tiles, sd, log):
+# tiled (zip, tiles entry, scanned tiles) or None, sd [(zip, archive, folder, stack, planes)] ->
+# every frame and both index files written into the folder tmp; returns (header, rows).
+def write_all(tmp, um_per_step, options, commit, tiled, sd, log):
     rows = []
-    stacks = {}
+    stacks = []
 
-    # Blood tiles: full-resolution JPEG -> grey -> box filter.
-    stacks[TILE_STACK] = {"method": METHOD_TILE, "source": f"{TILE_ZIP} {TILE_ROOT}/<x>_<y>/<z>.jpeg"}
-    for n, (x, y, planes) in enumerate(tiles):
-        for plane, (z, member) in enumerate(planes):
-            grey = box_downscale(to_grey(tile_zf.read(member)))
-            rel = f"{TILE_STACK}/{x}_{y}/{z}.raw"
-            write_frame(os.path.join(tmp, rel), grey)
-            rows.append({"stack": TILE_STACK, "tile_x": x, "tile_y": y, "plane": plane,
-                         "z_steps": z, "z_um": z_um(z, um_per_step),
-                         "width": WIDTH, "height": HEIGHT, "file": rel})
-        log(f"{TILE_STACK} tile {n + 1}/{len(tiles)} ({x}_{y}): {len(planes)} planes")
+    # Tiled stack: full-resolution JPEG -> grey -> box filter.
+    if tiled:
+        tile_zf, src, tiles = tiled
+        name = src["stack"]
+        stacks.append(name)
+        for n, (x, y, planes) in enumerate(tiles):
+            for plane, (z, member) in enumerate(planes):
+                grey = box_downscale(to_grey(tile_zf.read(member)))
+                rel = f"{name}/{x}_{y}/{z}.raw"
+                write_frame(os.path.join(tmp, rel), grey)
+                rows.append({"stack": name, "tile_x": x, "tile_y": y, "plane": plane,
+                             "z_steps": z, "z_um": z_um(z, um_per_step),
+                             "width": WIDTH, "height": HEIGHT, "file": rel})
+            log(f"{name} tile {n + 1}/{len(tiles)} ({x}_{y}): {len(planes)} planes")
 
-    # zea/8 and USAF/11: OpenFlexure's own _SD copies -> grey. Tile x, y are 0 (one stack).
+    # Single stacks: OpenFlexure's own _SD copies -> grey. Tile x, y are 0 (one stack).
     for zf, archive, folder, stack, planes in sd:
-        stacks[stack] = {"method": METHOD_SD, "source": f"{archive} {folder}/<z>_SD.jpeg"}
+        stacks.append(stack)
         for plane, (z, member) in enumerate(planes):
             grey = to_grey(zf.read(member))
             if grey.shape != (HEIGHT, WIDTH):
@@ -432,25 +527,47 @@ def write_all(tmp, out, raw, um_per_step, commit, tile_zf, tiles, sd, log):
 
     header = {
         "git_commit": commit,
-        "options": f"--um-per-step {um_per_step}",
+        "options": options,
         "um_per_step": um_per_step,
         "frame_format": f"{WIDTH}x{HEIGHT} bytes, 8-bit grey, row by row from the top, no header",
-        "tile_xy_note": "tile_x and tile_y are 0 for zea/8 and USAF/11 (single stacks)",
+        "tile_xy_note": tile_xy_note([s[3] for s in sd]),
         "counts": {s: sum(1 for r in rows if r["stack"] == s) for s in stacks},
     }
     write_index(tmp, header, rows)
     return header, rows
 
 
+# The index's note on tile_x and tile_y, from the single stacks' names.
+def tile_xy_note(singles):
+    if not singles:
+        return "there are no single stacks"
+    kind = "single stacks" if len(singles) > 1 else "single stack"
+    return f"tile_x and tile_y are 0 for {name_list(singles)} ({kind})"
+
+
+# The --raw help, naming the archives of the default sources file when it can be read.
+def raw_help():
+    try:
+        src = load_sources(DEFAULT_SOURCES)
+    except ConvertError:
+        return "folder holding the archives named in --sources"
+    archives = ([src["tiles"]["archive"]] if src["tiles"] else []) + \
+               [s["archive"] for s in src["single_stacks"]]
+    return ("folder holding the archives named in --sources (default: "
+            + ", ".join(dict.fromkeys(archives)) + ")")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=DESCRIPTION)
-    p.add_argument("--raw", required=True, help="folder holding tile_example.zip, zea.zip, USAF.zip")
+    p.add_argument("--raw", required=True, help=raw_help())
     p.add_argument("--out", required=True, help="folder to create or replace with frames and index")
     p.add_argument("--um-per-step", type=float, default=0.05,
                    help="micrometres per stage step (default 0.05, not yet confirmed)")
+    p.add_argument("--sources", default=DEFAULT_SOURCES,
+                   help="JSON file listing the stacks to convert (default tools/sources.json)")
     args = p.parse_args(argv)
     try:
-        header, rows = convert(args.raw, args.out, args.um_per_step)
+        header, rows = convert(args.raw, args.out, args.um_per_step, sources=args.sources)
     except (ConvertError, OSError, zipfile.BadZipFile) as e:
         print(f"convert.py: STOPPED: {e}", file=sys.stderr)
         return 1

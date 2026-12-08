@@ -1,0 +1,8 @@
+{
+ "tiles": {"archive": "tile_example.zip", "folder": "tile_example", "stack": "tile_example",
+           "planes": 9, "spacing_steps": 10},
+ "single_stacks": [
+  {"archive": "zea.zip", "folder": "8", "stack": "zea/8", "spacing_steps": 20},
+  {"archive": "USAF.zip", "folder": "11", "stack": "USAF/11", "spacing_steps": 50}
+ ]
+}
