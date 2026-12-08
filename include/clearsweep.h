@@ -11,14 +11,16 @@
 #include <devctl.h>
 #endif
 
-// ---- staged: the simulated focus stage Tiles are numbered blood tiles by tile_y then tile_x
-// (0..99), zea/8 (100), USAF/11 (101), as lib/tiles.
-#define CS_PATH_FOCUS     "/dev/focus"
+// ---- staged: the simulated focus stage
+
+// Tiles are numbered blood tiles by tile_y then tile_x (0..99), zea/8 (100), USAF/11 (101), as
+// lib/tiles.
+
 // Moves, the commanded plan and reported z, for focusd and scand. Kept separate from the true z;
 // created for root only (mode 0600).
-
-#define CS_PATH_FOCUS_SIM "/dev/focus_sim"
+#define CS_PATH_FOCUS     "/dev/focus"
 // True z and tile at a time, for camd alone, so nothing else learns the true position; root only.
+#define CS_PATH_FOCUS_SIM "/dev/focus_sim"
 
 // staged uses codes 0x10 to 0x1F of the _DCMD_MISC class.
 #define CS_STAGED_DCMD_BASE 0x10
