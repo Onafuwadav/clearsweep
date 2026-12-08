@@ -40,4 +40,7 @@ mkqnximage \
 for f in output/ifs.bin output/disk-qemu.vmdk; do
     [ -f "$f" ] || die "mkqnximage finished but $(show_path "$GUEST_IMAGE_DIR")/$f is missing"
 done
+# mkqnximage's descriptor has no CID= line, so QEMU's update on each boot would grow it past
+# its 512 bytes; replace it with one that stays valid.
+vmdk_write output/disk-qemu.vmdk
 echo "Image ready: $(show_path "$GUEST_IMAGE_DIR")/output"

@@ -17,7 +17,7 @@ TEST_SRC := $(wildcard tests/test_*.c)
 TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
 .PHONY: all test clean check-results neighbour-check m1 m1-check analysis analysis-test
-.PHONY: qnx qnx-test image guest-start guest-stop guest run-info deploy-frames
+.PHONY: qnx qnx-test image guest-start guest-stop guest run-info deploy-frames fix-vmdk vmdk-check
 .PHONY: bench bench-checks bench-summary bench-rerun
 .PHONY: focusd-time focusd-time-summary focusd-time-rerun
 .PHONY: scan-test
@@ -225,6 +225,14 @@ qnx-test: qnx
 # Refuses if the guest disk already exists (rebuilding wipes /data); FORCE=1 rebuilds anyway.
 image:
 	FORCE='$(FORCE)' qnx/build-image.sh
+
+# Rewrites the guest disk's descriptor (guest stopped), keeping the old one as .bak.
+fix-vmdk:
+	qnx/fix-vmdk.sh
+
+# Checks the guest disk's descriptor without changing it.
+vmdk-check:
+	@bash -c '. qnx/common.sh && vmdk_check "$$GUEST_IMAGE_DIR/output/disk-qemu.vmdk" && echo "descriptor OK"'
 
 # Starts the guest in the background; guest-stop syncs and stops it.
 guest-start:

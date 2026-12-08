@@ -14,6 +14,10 @@ out=$GUEST_IMAGE_DIR/output
 for f in "$out/ifs.bin" "$out/disk-qemu.vmdk" "$GUEST_IMAGE_DIR/local/options"; do
     [ -f "$f" ] || die "missing $(show_path "$f"); build the image first with: make image"
 done
+if ! problem=$(vmdk_check "$out/disk-qemu.vmdk"); then
+    echo "$problem" >&2
+    die "The data file is not touched; repair the descriptor with: make fix-vmdk"
+fi
 command -v "$QEMU_BIN" >/dev/null || die "$QEMU_BIN not found"
 
 # The network card's MAC address that mkqnximage chose for this image.
@@ -67,6 +71,10 @@ pid=$(guest_pid) || die "QEMU did not start; see $(show_path "$GUEST_SERIAL_LOG"
 start=$SECONDS
 until guest_ssh true 2>/dev/null; do
     guest_pid >/dev/null || die "QEMU exited while the guest was booting; see $(show_path "$GUEST_SERIAL_LOG")"
+    # The guest prints this when it cannot mount its disk; SSH would then never answer.
+    if grep -q 'No system file system' "$GUEST_SERIAL_LOG" 2>/dev/null; then
+        die "the guest's disk did not mount; the guest is still running (pid $pid); see $(show_path "$GUEST_SERIAL_LOG")"
+    fi
     if (( SECONDS - start >= GUEST_BOOT_WAIT_S )); then
         die "SSH did not answer within ${GUEST_BOOT_WAIT_S} s; the guest is still running (pid $pid); see $(show_path "$GUEST_SERIAL_LOG")"
     fi

@@ -99,6 +99,99 @@ guest_scp_from() {
     scp -p "${SSH_COMMON_OPTS[@]}" -P "$GUEST_SSH_PORT" "root@127.0.0.1:$1" "$2"
 }
 
+# The guest disk's text descriptor may hold at most this many bytes; QEMU cuts off anything after.
+VMDK_MAX_BYTES=512
+# Size of one disk sector, in bytes; the descriptor counts the data file's size in sectors.
+VMDK_SECTOR_BYTES=512
+
+# vmdk_check <descriptor>: returns 0 if the descriptor is one QEMU can boot from many times.
+# On a problem prints one line naming it and returns 1; never changes the file.
+vmdk_check() {
+    local desc=$1 name text size data data_bytes extent sectors cid_line parent_line
+    name=$(show_path "$desc")
+    [ -f "$desc" ] || { echo "$name: no such file"; return 1; }
+    size=$(stat -c %s "$desc")
+    if (( size > VMDK_MAX_BYTES )); then
+        echo "$name: $size bytes, more than $VMDK_MAX_BYTES; QEMU ignores the rest"
+        return 1
+    fi
+    # QEMU pads the descriptor with NUL bytes when it rewrites it and reads only up to the first.
+    IFS= read -r -d '' text < "$desc" || true
+    case "$(grep -c '^CID=' <<< "$text")" in
+        0) echo "$name: no CID= line"; return 1 ;;
+        1) ;;
+        *) echo "$name: more than one CID= line"; return 1 ;;
+    esac
+    case "$(grep -c '^parentCID=' <<< "$text")" in
+        0) echo "$name: no parentCID= line"; return 1 ;;
+        1) ;;
+        *) echo "$name: more than one parentCID= line"; return 1 ;;
+    esac
+    # QEMU finds the CID by searching for the first "CID", so CID= must come first or QEMU
+    # rewrites the parentCID line instead.
+    cid_line=$(grep -n '^CID=' <<< "$text" | cut -d: -f1)
+    parent_line=$(grep -n '^parentCID=' <<< "$text" | cut -d: -f1)
+    if (( cid_line > parent_line )); then
+        echo "$name: the CID= line comes after the parentCID= line"
+        return 1
+    fi
+    if ! grep -qx 'createType="monolithicFlat"' <<< "$text"; then
+        echo "$name: no createType=\"monolithicFlat\" line"
+        return 1
+    fi
+    extent=$(grep -E '^RW( |$)' <<< "$text" || true)
+    if [ -z "$extent" ]; then
+        echo "$name: no extent line"
+        return 1
+    fi
+    if [ "$(grep -c '' <<< "$extent")" -ne 1 ]; then
+        echo "$name: more than one extent line"
+        return 1
+    fi
+    if ! [[ $extent =~ ^RW\ ([0-9]+)\ FLAT\ \"disk-qemu\"\ 0$ ]]; then
+        echo "$name: the extent line is cut off or malformed: $extent"
+        return 1
+    fi
+    sectors=${BASH_REMATCH[1]}
+    data=$(dirname "$desc")/disk-qemu
+    [ -f "$data" ] || { echo "$name: its data file $(show_path "$data") is missing"; return 1; }
+    data_bytes=$(stat -c %s "$data")
+    if (( sectors * VMDK_SECTOR_BYTES != data_bytes )); then
+        echo "$name: the extent line says $sectors sectors but the data file holds $data_bytes bytes"
+        return 1
+    fi
+    return 0
+}
+
+# vmdk_write <descriptor>: replaces the descriptor with a known-good one sized from disk-qemu
+# beside it, keeping the old one as <descriptor>.bak. Reads only the data file's size.
+# Dies if that size is not whole sectors or the written descriptor fails vmdk_check.
+vmdk_write() {
+    local desc=$1 data data_bytes problem kept=""
+    data=$(dirname "$desc")/disk-qemu
+    [ -f "$data" ] || die "no data file $(show_path "$data")"
+    data_bytes=$(stat -c %s "$data")
+    (( data_bytes > 0 && data_bytes % VMDK_SECTOR_BYTES == 0 )) ||
+        die "$(show_path "$data") holds $data_bytes bytes, not a whole number of $VMDK_SECTOR_BYTES-byte sectors; the descriptor is not changed"
+    if [ -f "$desc" ]; then
+        cp -p "$desc" "$desc.bak"
+        kept="; the old one is kept as $(show_path "$desc.bak")"
+    fi
+    # CID= before parentCID=, so QEMU's update of the CID on each boot stays on its own line.
+    printf '%s\n' \
+        '# Disk DescriptorFile' \
+        'version=1' \
+        'CID=fffffffe' \
+        'parentCID=ffffffff' \
+        'createType="monolithicFlat"' \
+        '' \
+        '# Extent description' \
+        "RW $(( data_bytes / VMDK_SECTOR_BYTES )) FLAT \"disk-qemu\" 0" > "$desc.tmp"
+    mv -f "$desc.tmp" "$desc"
+    problem=$(vmdk_check "$desc") || die "the new descriptor fails its check: $problem"
+    echo "Descriptor written: $(show_path "$desc"), $(( data_bytes / VMDK_SECTOR_BYTES )) sectors$kept"
+}
+
 require_guest_up() {
     guest_pid >/dev/null || die "the guest is not running; start it with: make guest-start"
 }

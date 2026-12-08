@@ -1,4 +1,5 @@
-# Host tests for qnx/ scripts: the guest lock and argument checks, on a temporary GUEST_DIR.
+# Host tests for qnx/ scripts: the guest lock, argument and disk descriptor checks, on a temporary
+# GUEST_DIR.
 
 import os
 import subprocess
@@ -17,6 +18,25 @@ echo "$1 start $(date +%s.%N)" >> "$2"
 sleep 1
 echo "$1 end $(date +%s.%N)" >> "$2"
 '''
+
+# A fake data file of 4 sectors (2048 bytes) and the descriptor fix-vmdk.sh writes for it.
+DATA_BYTES = 2048
+GOOD_VMDK = ('# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\n'
+             'createType="monolithicFlat"\n\n# Extent description\nRW 4 FLAT "disk-qemu" 0\n')
+
+# Each broken descriptor and a phrase its one-line message must contain.
+BAD_VMDKS = {
+    "two parentCID": (GOOD_VMDK.replace("parentCID=ffffffff\n", "parentCID=ffffffff\n" * 2),
+                      "more than one parentCID="),
+    "no CID": (GOOD_VMDK.replace("CID=fffffffe\n", ""), "no CID="),
+    "CID after parentCID": (GOOD_VMDK.replace("CID=fffffffe\nparentCID=ffffffff\n",
+                                              "parentCID=ffffffff\nCID=fffffffe\n"),
+                            "comes after"),
+    "cut-off extent": (GOOD_VMDK.replace('RW 4 FLAT "disk-qemu" 0\n', 'RW 4 FLAT "disk-'),
+                       "cut off"),
+    "wrong sector count": (GOOD_VMDK.replace("RW 4 ", "RW 5 "), "says 5 sectors"),
+    "over 512 bytes": (GOOD_VMDK + "#" * 400 + "\n", "more than 512"),
+}
 
 
 class GuestScriptTests(unittest.TestCase):
@@ -161,6 +181,106 @@ class GuestScriptTests(unittest.TestCase):
         r = self.run_script("start-guest.sh")
         self.assertEqual(r.returncode, 1)
         self.assertIn("make image", r.stderr)
+
+    def make_fake_image(self, vmdk_text, data_bytes=DATA_BYTES):
+        out = os.path.join(self.tmp.name, "image", "output")
+        os.makedirs(out, exist_ok=True)
+        data = os.path.join(out, "disk-qemu")
+        with open(data, "wb") as f:
+            f.write(bytes(range(256)) * (data_bytes // 256) + b"x" * (data_bytes % 256))
+        # An old modification time, so a write to the data file would show.
+        os.utime(data, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+        desc = data + ".vmdk"
+        with open(desc, "w") as f:
+            f.write(vmdk_text)
+        return desc, data
+
+    def vmdk_check(self, desc):
+        return subprocess.run(["bash", "-c", f'. "{QNX}/common.sh"; vmdk_check "$1"', "bash", desc],
+                              env=self.env, capture_output=True, text=True, timeout=10)
+
+    def test_vmdk_check_passes_a_good_descriptor(self):
+        desc, _ = self.make_fake_image(GOOD_VMDK)
+        r = self.vmdk_check(desc)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout, "")
+
+    def test_vmdk_check_passes_qemu_nul_padding(self):
+        # QEMU writes the descriptor back as 512 bytes, padded with NUL bytes.
+        desc, _ = self.make_fake_image(GOOD_VMDK.replace("fffffffe", "c6603921"))
+        with open(desc, "ab") as f:
+            f.write(b"\0" * (512 - os.path.getsize(desc)))
+        self.assertEqual(self.vmdk_check(desc).returncode, 0)
+
+    def test_vmdk_check_names_each_problem(self):
+        for case, (text, phrase) in BAD_VMDKS.items():
+            with self.subTest(case=case):
+                desc, _ = self.make_fake_image(text)
+                with open(desc) as f:
+                    before = f.read()
+                r = self.vmdk_check(desc)
+                self.assertEqual(r.returncode, 1)
+                self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
+                self.assertIn(phrase, r.stdout)
+                with open(desc) as f:
+                    self.assertEqual(f.read(), before)
+
+    def test_vmdk_check_messages_differ(self):
+        msgs = set()
+        for text, _ in BAD_VMDKS.values():
+            desc, _ = self.make_fake_image(text)
+            msgs.add(self.vmdk_check(desc).stdout.split(": ", 1)[1])
+        self.assertEqual(len(msgs), len(BAD_VMDKS))
+
+    def test_fix_vmdk_repairs_each_bad_case(self):
+        for case, (text, _) in BAD_VMDKS.items():
+            with self.subTest(case=case):
+                desc, data = self.make_fake_image(text)
+                with open(data, "rb") as f:
+                    data_bytes = f.read()
+                data_mtime = os.stat(data).st_mtime_ns
+                r = self.run_script("fix-vmdk.sh")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                with open(desc) as f:
+                    self.assertEqual(f.read(), GOOD_VMDK)
+                with open(desc + ".bak") as f:
+                    self.assertEqual(f.read(), text)
+                self.assertEqual(self.vmdk_check(desc).returncode, 0)
+                with open(data, "rb") as f:
+                    self.assertEqual(f.read(), data_bytes)
+                self.assertEqual(os.stat(data).st_mtime_ns, data_mtime)
+
+    def test_fix_vmdk_refuses_part_sectors(self):
+        bad = BAD_VMDKS["two parentCID"][0]
+        desc, _ = self.make_fake_image(bad, data_bytes=DATA_BYTES + 100)
+        r = self.run_script("fix-vmdk.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not a whole number", r.stderr)
+        with open(desc) as f:
+            self.assertEqual(f.read(), bad)
+        self.assertFalse(os.path.exists(desc + ".bak"))
+
+    def test_start_refuses_bad_descriptor_before_qemu(self):
+        desc, _ = self.make_fake_image(BAD_VMDKS["two parentCID"][0])
+        out = os.path.dirname(desc)
+        open(os.path.join(out, "ifs.bin"), "w").close()
+        os.makedirs(os.path.join(self.tmp.name, "image", "local"))
+        with open(os.path.join(self.tmp.name, "image", "local", "options"), "w") as f:
+            f.write("OPT_MACADDR='52:54:00:00:00:01'\n")
+        # A stand-in for QEMU that leaves a mark if it is ever run.
+        marker = os.path.join(self.tmp.name, "qemu-ran")
+        fake_qemu = os.path.join(self.tmp.name, "fake-qemu")
+        with open(fake_qemu, "w") as f:
+            f.write(f"#!/bin/sh\ntouch '{marker}'\n")
+        os.chmod(fake_qemu, 0o755)
+        self.env["QEMU_BIN"] = fake_qemu
+        r = self.run_script("start-guest.sh")
+        self.assertEqual(r.returncode, 1)
+        lines = r.stderr.splitlines()
+        self.assertIn("more than one parentCID=", lines[0])
+        self.assertIn("make fix-vmdk", lines[1])
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "serial.log")))
 
 
 if __name__ == "__main__":
