@@ -35,6 +35,8 @@ import zipfile
 import numpy as np
 from PIL import Image
 
+DESCRIPTION = 'Convert the OpenFlexure focal stacks into raw grey frames plus an index.'
+
 WIDTH = 832
 HEIGHT = 624
 FRAME_BYTES = WIDTH * HEIGHT
@@ -291,9 +293,6 @@ def index_lines(header, rows):
         f"# um_per_step: {header['um_per_step']}",
         f"# frame_format: {header['frame_format']}",
     ]
-    for stack, info in header["stacks"].items():
-        lines.append(f"# method {stack}: {info['method']}")
-        lines.append(f"# source {stack}: {info['source']}")
     lines.append(f"# planes: {len(rows)}")
     lines.append("# columns: " + " ".join(COLUMNS))
     for r in rows:
@@ -355,7 +354,8 @@ def check_replaceable(out):
     if not os.path.lexists(out):
         return
     if os.path.islink(out) or not os.path.isdir(out):
-        raise ConvertError(f"--out {out} exists and is not a plain folder; refusing to replace it")
+        raise ConvertError(f"--out {os.path.relpath(out)} exists and is not a plain folder; "
+                           "refusing to replace it")
     have = files_under(out)
     if not have and not os.listdir(out):
         return
@@ -366,7 +366,7 @@ def check_replaceable(out):
     others = [p for p in have if p not in ("index.txt", "index.json") and not p.endswith(".raw")]
     if first != INDEX_FIRST_LINE or others:
         raise ConvertError(
-            f"--out {out} is not empty and does not look like earlier convert.py output "
+            f"--out {os.path.relpath(out)} is not empty and does not look like earlier convert.py output "
             f"(index.txt first line {first!r}, other files {sorted(others)[:5]}); refusing to replace it")
 
 
@@ -393,7 +393,8 @@ def convert(raw, out, um_per_step, log=print):
     raw = os.path.realpath(raw)
     out = os.path.realpath(out)
     if out == raw or out.startswith(raw + os.sep):
-        raise ConvertError(f"--out {out} is inside --raw {raw}; refusing to write there")
+        raise ConvertError(f"--out {os.path.relpath(out)} is inside --raw {os.path.relpath(raw)}; "
+                           "refusing to write there")
     if not (um_per_step > 0):
         raise ConvertError("--um-per-step must be greater than 0")
 
@@ -466,11 +467,10 @@ def write_all(tmp, out, raw, um_per_step, commit, tile_zf, tiles, sd, log):
 
     header = {
         "git_commit": commit,
-        "options": f"--raw {raw} --out {out} --um-per-step {um_per_step}",
+        "options": f"--um-per-step {um_per_step}",
         "um_per_step": um_per_step,
         "frame_format": f"{WIDTH}x{HEIGHT} bytes, 8-bit grey, row by row from the top, no header",
         "tile_xy_note": "tile_x and tile_y are 0 for zea/8 and USAF/11 (single stacks)",
-        "stacks": stacks,
         "counts": {s: sum(1 for r in rows if r["stack"] == s) for s in stacks},
     }
     write_index(tmp, header, rows)
@@ -478,7 +478,7 @@ def write_all(tmp, out, raw, um_per_step, commit, tile_zf, tiles, sd, log):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(description=DESCRIPTION)
     p.add_argument("--raw", required=True, help="folder holding tile_example.zip, zea.zip, USAF.zip")
     p.add_argument("--out", required=True, help="folder to create or replace with frames and index")
     p.add_argument("--um-per-step", type=float, default=0.05,

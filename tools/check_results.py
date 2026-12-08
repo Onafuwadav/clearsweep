@@ -22,6 +22,8 @@ import re
 import sys
 from pathlib import Path
 
+DESCRIPTION = 'Check that every CSV under a folder has a complete stamp and the right columns.'
+
 REPO = Path(__file__).resolve().parent.parent
 DOC = REPO / "docs" / "results-format.md"
 
@@ -317,7 +319,7 @@ def check_folder(folder, formats, every_format=False):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("folder")
     ap.add_argument("--every-format", action="store_true",
                     help="also require at least one CSV of every format in the doc")

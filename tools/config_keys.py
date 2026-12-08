@@ -21,6 +21,8 @@ import re
 import sys
 from pathlib import Path
 
+DESCRIPTION = 'List every config key the ClearSweep programs know, read from their own code.'
+
 REPO = Path(__file__).resolve().parent.parent
 ALWAYS = ["run.base_seed", "run.repeat"]   # config_seed() reads them in every process
 CALL = re.compile(r"\bconfig_get_(?:int|double|bool|str)\s*\(")
@@ -90,7 +92,7 @@ def default_sources():
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("--out", help="write the list here instead of printing it")
     ap.add_argument("sources", nargs="*", help="C files (default: src/*/*.c)")
     args = ap.parse_args(argv)

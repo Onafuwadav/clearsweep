@@ -108,8 +108,8 @@ file. Nothing from it is copied here; only these settings are reported.
 - OpenFlexure v3 today: 0.05 s between a move and a capture by default (`autofocus.py` lines
   72–73 at tag `v3.0.0-beta1`, see `flowb-method.md` for the repository and commit). This is the
   v3 stack code, not the paper.
-- **Assumed for Flow C: none chosen here.** These three values are the sourced candidates. the owner
-  decides.
+- **Assumed for Flow C: none chosen here.** These three values are the sourced candidates; the choice is
+  decided separately.
 
 ## Bridge to the dataset (facts only)
 

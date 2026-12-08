@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sheets for the owner's by-eye picks, measurement 6 (task 19). Host only.
+"""Sheets for the by-eye picks, measurement 6 (task 19). Host only.
 
     python3 tools/m6_sheet.py --frames DIR [--out DIR]     (make m6-sheets FRAMES=DIR)
 
@@ -10,7 +10,7 @@ labelled only with its plane number and its z. No sharpness number of any kind i
 written, so the picks stay blind.
 
 It also writes <out>/stacks.txt (the 20 stacks and the seed) and <out>/picks-template.csv
-(stack,sharpest_plane_z_steps,notes), which the owner fills in and commits as
+(stack,sharpest_plane_z_steps,notes), which the picker fills in and commits as
 docs/notes/by-eye-picks.csv.
 """
 import argparse
@@ -23,6 +23,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import m6_offline as m6  # noqa: E402
+
+DESCRIPTION = 'Sheets for the by-eye picks, measurement 6. Host only.'
 
 THUMB_DIV = 4          # thumbnails are a quarter of the frame's width and height
 
@@ -80,7 +82,7 @@ def write_sheets(frames, out):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("--frames", required=True)
     ap.add_argument("--out", default=str(m6.DEFAULT_OUT))
     a = ap.parse_args(argv)

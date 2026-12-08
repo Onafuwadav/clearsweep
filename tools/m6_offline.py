@@ -5,8 +5,8 @@
 
 What it does, in order (agents/tasks/19-metric-test-offline.md):
   1. Reads the frames' index.txt and picks the 20 test stacks: zea/8, USAF/11 and 18 blood tiles
-     drawn with the fixed seed STACK_SEED (the same list tools/m6_sheet.py shows the owner).
-  2. Reads the owner's by-eye picks (docs/notes/by-eye-picks.csv). It refuses to run, and writes
+     drawn with the fixed seed STACK_SEED (the same list tools/m6_sheet.py shows the picker).
+  2. Reads the by-eye picks (docs/notes/by-eye-picks.csv). It refuses to run, and writes
      nothing, if the file is missing, lacks any of the 20 stacks, or names a z that is not a
      plane of that stack.
   3. Scores every plane of the 20 stacks with the five metrics: the four C metrics of
@@ -63,7 +63,7 @@ How each is computed here (the function criteria() below):
   - z positions are in planes: z_steps / the stack's plane spacing in steps, so 1.0 = one plane.
   - The sharpest frame ("the maximum of the focus curve") is the highest score; on a tie, the
     lowest z (as tools/neighbour_check.py).
-  - Accuracy = |z of the sharpest frame - z of the owner's pick|, in planes and in um.
+  - Accuracy = |z of the sharpest frame - z of the by-eye pick|, in planes and in um.
   - Range = z of the right-hand local minimum - z of the left-hand one. ASSUMPTION (the paper
     gives no rule for flat stretches or curve ends): from the sharpest frame, step outwards while
     the next frame's score is not higher than the current one; the frame where that stops is the
@@ -117,6 +117,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import focuslib  # noqa: E402
+
+DESCRIPTION = 'Measurement 6, offline half: the five-metric test. Host only, never QNX.'
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_PICKS = REPO / "docs" / "notes" / "by-eye-picks.csv"
@@ -262,12 +264,12 @@ PICKS_COLUMNS = ["stack", "sharpest_plane_z_steps", "notes"]
 
 
 def read_picks(path, chosen, stacks):
-    """{stack id: z_steps} from the owner's picks file. Raises PicksError (nothing written) if the file
+    """{stack id: z_steps} from the by-eye picks file. Raises PicksError (nothing written) if the file
     is missing, has fewer than the 20 chosen stacks, or names a z that is not a plane of that
     stack; also for unknown or repeated stacks and bad lines."""
     path = Path(path)
     if not path.is_file():
-        raise PicksError(f"picks file {path} is missing; the owner commits it as "
+        raise PicksError(f"picks file {path} is missing; it is committed as "
                          f"docs/notes/by-eye-picks.csv (template: make m6-sheets)")
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -399,7 +401,7 @@ def criteria(pos, scores, pick_pos):
     """Sun et al.'s five criteria for one focus curve.
 
     pos: each frame's z in planes (increasing); scores: the metric's scores, same order;
-    pick_pos: the owner's pick in planes. Returns a dict (all distances in planes)."""
+    pick_pos: the by-eye pick in planes. Returns a dict (all distances in planes)."""
     if len(pos) != len(scores) or len(pos) < 3:
         raise M6Error("criteria: need at least 3 frames, one score each")
     best = sharpest_index(list(scores))
@@ -510,7 +512,7 @@ def apply_rule(errors, fooled, time_ms, n_stacks):
         return rows, best[0], (f"{len(passing)} metrics pass; {best[0]} is closer to the pick "
                                f"on more stacks ({top})")
     return rows, "undecided", ("tie: " + " and ".join(best) + f" pass and are each closer on "
-                               f"{top} stacks; the rule does not settle it, the owner decides")
+                               f"{top} stacks; the rule does not settle it; it is left to a decision")
 
 
 # ================================================================ reference focus
@@ -719,7 +721,7 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timing
                 "pick_z_um": fmt(pick_um),
                 "peak_minus_pick_planes": fmt((res["peak_z"] - pick_um) / um_plane) if ok else "",
                 "pick_at_end": "yes" if pick_at_end else "no",
-                "for_david": "yes" if (not ok and not pick_at_end) else "no",
+                "for_review": "yes" if (not ok and not pick_at_end) else "no",
             })
 
     # ---- guard on every plane of index.txt, host timing, consensus for blood tiles
@@ -844,13 +846,13 @@ def render(info, chosen, offline_rows, fooled_by_cond, fooled, time_ms, n_timed,
            "| metric | median ms per frame |", "| --- | --- |"]
     for m in C_METRICS:
         md.append(f"| {m} | {time_ms[m]:.4f} {TIMING_MARK} |")
-    for_david = [r for r in fit_rows if r["for_david"] == "yes"]
+    for_review = [r for r in fit_rows if r["for_review"] == "yes"]
     n_rej = sum(r["rejected"] for r in guard_rows if r["row"] == "stack")
-    md += ["", "## For the owner (task 19, \"the owner decides\")", "",
+    md += ["", "## For review", "",
            f"- Dark-frame guard: {n_rej} planes of index.txt rejected (listed in m6-guard.csv "
            f"with mean and brightest-1 % level).",
-           f"- Peak fit: {len(for_david)} stack and metric pairs with EDGE or LOW_SIGNAL whose "
-           f"by-eye pick is not an end plane (m6-fit.csv, for_david = yes)."]
+           f"- Peak fit: {len(for_review)} stack and metric pairs with EDGE or LOW_SIGNAL whose "
+           f"by-eye pick is not an end plane (m6-fit.csv, for_review = yes)."]
     files["m6-offline.md"] = "\n".join(md) + "\n"
 
     # ---- m6-rule.md
@@ -886,13 +888,13 @@ def render(info, chosen, offline_rows, fooled_by_cond, fooled, time_ms, n_timed,
         f"{title}: peak fit (focus_params defaults) on the 20 stacks, written by "
         f"tools/m6_offline.py", info,
         ["stack", "metric", "status", "reason", "rejected", "n_fit", "best_z_steps", "peak_z_um",
-         "pick_z_um", "peak_minus_pick_planes", "pick_at_end", "for_david"], fit_rows,
-        extra=["for_david: yes when the status is not ok and the by-eye pick is not an end plane"])
+         "pick_z_um", "peak_minus_pick_planes", "pick_at_end", "for_review"], fit_rows,
+        extra=["for_review: yes when the status is not ok and the by-eye pick is not an end plane"])
     files["reference-focus.csv"] = csv_text(
         f"{title}: reference focus per stack (docs/notes/decisions.md, \"Reference focus for the "
         f"analysis\"), written by tools/m6_offline.py; read by tools/analyse.py", info,
         ["stack", "tile_x", "tile_y", "z_um", "rule"], ref_rows,
-        extra=["rule: by_eye_pick = the owner's pick (zea/8, USAF/11); four_metric_consensus = "
+        extra=["rule: by_eye_pick = the by-eye pick (zea/8, USAF/11); four_metric_consensus = "
                "median of the four C metrics' sharpest-plane z, rounded to the nearest plane "
                "(lower on a tie)"])
     return files
@@ -903,9 +905,9 @@ OUTPUT_FILES = ["m6-offline.csv", "m6-offline.md", "m6-rule.md", "m6-guard.csv",
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("--frames", required=True, help="folder with index.txt (tools/convert.py)")
-    ap.add_argument("--picks", default=str(DEFAULT_PICKS), help="the owner's by-eye picks CSV")
+    ap.add_argument("--picks", default=str(DEFAULT_PICKS), help="the by-eye picks CSV")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="output folder (default build/m6)")
     ap.add_argument("--results", action="store_true",
                     help="results mode: refuse unless the worktree is clean and the picks "

@@ -30,6 +30,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_results  # noqa: E402  (the same checker as make check-results)
 
+DESCRIPTION = "Print the priority micro-benchmark's statistics from its stamped CSVs."
+
 FORMAT = "bench-request"
 
 
@@ -87,7 +89,7 @@ def fmt_prios(prios):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("folder", nargs="?", default="results/bench")
     args = ap.parse_args(argv)
 

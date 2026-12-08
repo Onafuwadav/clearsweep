@@ -26,7 +26,7 @@ Snake order: tiles are grouped into rows that share one coordinate (y by default
 along a row). Rows are taken in increasing order of that coordinate; along the first row the
 other coordinate increases, along the next it decreases, and so on.
 
-Run:  python3 tools/neighbour_check.py --frames ~/clearsweep-data/frames
+Run:  python3 tools/neighbour_check.py --frames data/frames
 """
 import argparse
 import os
@@ -36,6 +36,8 @@ import subprocess
 import sys
 
 import numpy as np
+
+DESCRIPTION = 'Neighbouring-tile focus check (host check, not run on QNX).'
 
 STACK = "tile_example"
 FIRST_LINE_CSV = "# ClearSweep neighbouring-tile focus check, written by tools/neighbour_check.py"
@@ -335,8 +337,7 @@ def run(frames_dir, out_dir, row_axis="y", threshold_um=2.0, um_per_step=None, c
     scores_of = {key: [brenner(read_frame(frames_dir, r)) for r in planes]
                  for key, planes in tiles.items()}
     records, counts = analyse(tiles, scores_of, um_per_step, row_axis, threshold_um)
-    options = f"--frames {frames_dir} --out {out_dir} --row-axis {row_axis} " \
-              f"--threshold-um {threshold_um}"
+    options = f"--row-axis {row_axis} --threshold-um {threshold_um}"
     if source == "--um-per-step":
         options += f" --um-per-step {um_per_step}"
     header = {
@@ -357,7 +358,7 @@ def run(frames_dir, out_dir, row_axis="y", threshold_um=2.0, um_per_step=None, c
 
 def main(argv=None):
     here = os.path.dirname(os.path.abspath(__file__))
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p = argparse.ArgumentParser(description=DESCRIPTION)
     p.add_argument("--frames", required=True, help="folder written by tools/convert.py")
     p.add_argument("--out", default=os.path.join(os.path.dirname(here), "results"),
                    help="folder for neighbour_check.csv and .md (default: results/)")

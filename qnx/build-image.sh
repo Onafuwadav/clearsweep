@@ -23,7 +23,7 @@ if guest_pid >/dev/null; then
     die "the guest is running; stop it first with: make guest-stop"
 fi
 if [ -e "$GUEST_IMAGE_DIR/output/disk-qemu" ] && [ "${FORCE:-}" != 1 ]; then
-    die "the guest disk already exists ($GUEST_IMAGE_DIR/output/disk-qemu); rebuilding wipes /data. To rebuild anyway: make image FORCE=1"
+    die "the guest disk already exists ($(show_path "$GUEST_IMAGE_DIR")/output/disk-qemu); rebuilding wipes /data. To rebuild anyway: make image FORCE=1"
 fi
 load_sdp_env
 command -v mkqnximage >/dev/null || die "mkqnximage not found after sourcing $QNX_ENV"
@@ -37,7 +37,7 @@ fi
 mkdir -p "$GUEST_IMAGE_DIR"
 cd "$GUEST_IMAGE_DIR"   # mkqnximage works on the image in the current folder
 
-echo "Building the QNX guest image in $GUEST_IMAGE_DIR (this replaces the disk, /data included)"
+echo "Building the QNX guest image in $(show_path "$GUEST_IMAGE_DIR") (this replaces the disk, /data included)"
 # --type=qemu        an image for QEMU
 # --arch=x86_64      64-bit x86 guest
 # --cpu, --ram       stored with the image; start-guest.sh passes the same values to QEMU
@@ -60,6 +60,6 @@ mkqnximage \
     --build
 
 for f in output/ifs.bin output/disk-qemu.vmdk; do
-    [ -f "$f" ] || die "mkqnximage finished but $GUEST_IMAGE_DIR/$f is missing"
+    [ -f "$f" ] || die "mkqnximage finished but $(show_path "$GUEST_IMAGE_DIR")/$f is missing"
 done
-echo "Image ready: $GUEST_IMAGE_DIR/output"
+echo "Image ready: $(show_path "$GUEST_IMAGE_DIR")/output"

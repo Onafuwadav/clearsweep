@@ -28,7 +28,7 @@
 #                       programs in tests/qnx/ and the QNX tools in tools/qnx/, with qcc into
 #                       build/qnx/
 #   make qnx-test       build, copy the test programs into the guest and run them there
-#   make image          build the guest disk image in ~/clearsweep-qnx/; refuses if it exists
+#   make image          build the guest disk image in qnx-guest/; refuses if it exists
 #                       (rebuilding wipes /data) unless FORCE=1: make image FORCE=1
 #   make guest-start    start the guest in the background; make guest-stop stops it
 #   make guest CMD='<command>'   run one command in the guest; prints output and exit code
@@ -61,13 +61,15 @@
 #                       make check-results and the summary on that copy, for the Reviewer
 #
 # Scan, supervisor and faults (task 13; guest running, after make qnx and make run-info):
-#   make scan-test      run tools/scan_test.sh: four 20-tile blood scans in the guest (a crash,
+#   make scan-test      run tools/scan_test.sh: eight 20-tile blood scans in the guest (a crash,
 #                       a hang before receive and a hang holding a request, each at scan
-#                       position 10; and scand killed mid-scan and started again), run folders
+#                       position 10; scand killed mid-scan and started again; and drift tracking
+#                       on and off at the measurement drift and at a stress drift), run folders
 #                       into build/scan-test/ (never results/), then tools/check_results.py and
 #                       tools/scan_test_check.py on them: 0 lost tiles, 1 fault repeat per
-#                       fault, the fault/camera-back/resume times, the resume position. About
-#                       ten minutes; copies FRAMES into the guest first if not already there
+#                       fault, the fault/camera-back/resume times, the resume position, the
+#                       drift offsets. About 20 minutes; copies FRAMES into the guest first if
+#                       not already there
 #
 # AI load and the unattended run matrix (task 14):
 #   make configs        write configs/: one config file per run of measurements 2 to 5
@@ -141,8 +143,20 @@ check-results:
 clean:
 	rm -rf $(BUILD)
 
+# The main checkout: the parent of git's common folder, the same from every worktree (outside
+# git, this folder). The dataset is its link `data`, the guest's folder its link `qnx-guest`.
+# Both can be overridden from the environment; they are passed on relative to this folder, so
+# no output carries the machine's folder names.
+MAIN_DIR := $(patsubst %/,%,$(dir $(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)))
+ifeq ($(MAIN_DIR),)
+MAIN_DIR := $(CURDIR)
+endif
+DATA_DIR  ?= $(shell realpath -s -m --relative-to=$(CURDIR) $(MAIN_DIR)/data)
+GUEST_DIR ?= $(MAIN_DIR)/qnx-guest
+export DATA_DIR GUEST_DIR
+
 # Frames written by tools/convert.py; read only.
-FRAMES ?= ~/clearsweep-data/frames
+FRAMES ?= $(DATA_DIR)/frames
 
 neighbour-check:
 	python3 tools/neighbour_check.py --frames $(FRAMES) --out results
@@ -186,7 +200,7 @@ analysis-test:
 	    --reference $(BUILD)/analysis-test/reference-focus.csv --out $(BUILD)/analysis-test/out
 
 # ---- Measurement 6, offline half (task 19; host only) -------------------------------------
-# m6-sheets   blind sheets for the owner's by-eye picks and the picks template, into build/m6/
+# m6-sheets   blind sheets for the by-eye picks and the picks template, into build/m6/
 # m6-offline  the five-metric test into build/m6/ (needs docs/notes/by-eye-picks.csv)
 # m6-results  the same into results/ (clean worktree, picks file committed; nothing written
 #             there if any check fails)

@@ -2,7 +2,7 @@
 
 Found on 2026-12-03 by reading the archives in place with Python's `zipfile` and Pillow
 (`Image.open` reads only the JPEG header to get the size). Nothing was extracted to disk.
-Archives are in `~/clearsweep-data/raw/`.
+Archives are in `data/raw/`.
 
 ## USAF.zip (stack 11)
 

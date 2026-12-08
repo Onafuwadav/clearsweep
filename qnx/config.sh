@@ -7,8 +7,20 @@
 QNX_SDP=${QNX_SDP:-$HOME/qnx800}
 QNX_ENV=${QNX_ENV:-$QNX_SDP/qnxsdp-env.sh}
 
-# Where the guest lives, outside the repo. Nothing here is ever committed.
-GUEST_DIR=${GUEST_DIR:-$HOME/clearsweep-qnx}
+# The main checkout: the parent of git's common folder, the same from every worktree. Outside
+# git (an unpacked copy), the repo folder itself.
+_cs_cfg_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if _cs_common=$(git -C "$_cs_cfg_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    MAIN_DIR=${MAIN_DIR:-$(dirname "$_cs_common")}
+else
+    MAIN_DIR=${MAIN_DIR:-$(cd "$_cs_cfg_dir/.." && pwd)}
+fi
+unset _cs_cfg_dir _cs_common
+
+# The dataset folder (raw/ and frames/) and the guest's folder: links named data and qnx-guest
+# in the main checkout. Neither is ever committed.
+DATA_DIR=${DATA_DIR:-$MAIN_DIR/data}
+GUEST_DIR=${GUEST_DIR:-$MAIN_DIR/qnx-guest}
 GUEST_IMAGE_DIR=$GUEST_DIR/image          # mkqnximage's own folder (local/ and output/)
 GUEST_SSH_KEY=$GUEST_DIR/ssh/id_ed25519   # key made for this guest only; root logs in with it
 GUEST_PIDFILE=$GUEST_DIR/qemu.pid         # QEMU writes its process ID here, and removes it on exit

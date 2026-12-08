@@ -28,7 +28,7 @@
 #   -R  run configs that failed before in this batch again (by default they are skipped and
 #       listed, so a config that fails every time cannot eat the night).
 #   -C  the console device the progress lines go to (default /dev/ser1, the serial console
-#       QEMU writes to ~/clearsweep-qnx/serial.log, which qnx/watchdog.sh watches).
+#       QEMU writes to qnx-guest/serial.log, which qnx/watchdog.sh watches).
 #
 # For each config, in the order given:
 #   1. Skip it if runs/<config>/ exists (it already has stamped CSVs), or if it failed before

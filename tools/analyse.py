@@ -37,7 +37,7 @@ Statistics (numpy):
 
 Reference focus z (docs/results-format.md, "Peak error and final focus error", item 1;
 docs/notes/decisions.md, "Reference focus for the analysis"): read from --reference (default
-the repository's results/reference-focus.csv, written by task 19). zea/8 and USAF/11 use the owner's
+the repository's results/reference-focus.csv, written by task 19). zea/8 and USAF/11 use the
 by-eye pick; blood tiles the four C metrics' consensus plane. This tool computes no focus metric.
 The same reference is used for every method. It is a plane's z, so it cannot resolve focus better
 than the stack's plane spacing (about 0.5 um on a blood tile; plan: "Peak error on blood tiles is
@@ -86,10 +86,13 @@ TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 import check_results  # noqa: E402  (tools/ is not a package)
+import cs_paths  # noqa: E402
 import neighbour_check  # noqa: E402
 
+DESCRIPTION = "Turn the stamped CSVs of measurements 2 to 5 into the README's tables, plots and claim lines."
+
 DEFAULT_OUT = REPO / "build" / "analysis"
-DEFAULT_FRAMES = "~/clearsweep-data/frames"
+DEFAULT_FRAMES = cs_paths.frames_dir()
 DEFAULT_REFERENCE = REPO / "results" / "reference-focus.csv"    # read only, never written
 REFERENCE_COLUMNS = ["stack", "tile_x", "tile_y", "z_um", "rule"]
 
@@ -1061,6 +1064,17 @@ def all_claims(conditions):
 TEST_LABEL = "TEST DATA"
 
 
+# Returns a path for the outputs: relative to the repo if inside it, else to the current folder,
+# so no output carries the machine's folder names.
+def shown(path):
+    path = str(path)
+    if not os.path.isabs(path):
+        return path
+    if Path(path).resolve().is_relative_to(REPO):
+        return os.path.relpath(path, REPO)
+    return os.path.relpath(path)
+
+
 def header_lines(commit, files, results_dir, frames_dir, reference_path):
     """The lines every output starts with (without a comment marker)."""
     test = sum(1 for f in files if any(TEST_LABEL in c for c in f["config"]))
@@ -1069,13 +1083,13 @@ def header_lines(commit, files, results_dir, frames_dir, reference_path):
     if test:
         lines.append(f"WARNING: {test} of {len(files)} input files are labelled '{TEST_LABEL}' "
                      "in their config: these numbers are not measurements")
-    lines += [f"results folder: {results_dir}",
-              f"frames folder: {frames_dir}",
-              f"reference file: {reference_path}"
+    lines += [f"results folder: {shown(results_dir)}",
+              f"frames folder: {shown(frames_dir)}",
+              f"reference file: {shown(reference_path)}"
               + ("" if os.path.isfile(reference_path) else " (not found)"),
               f"input files: {len(files)}"]
     for f in files:
-        lines.append(f"input: {f['path']} (format {f['stamp']['format']}, git_commit "
+        lines.append(f"input: {os.path.relpath(f['path'], results_dir)} (format {f['stamp']['format']}, git_commit "
                      f"{f['stamp']['git_commit']})")
     return lines
 
@@ -1413,7 +1427,7 @@ def analyse_and_write(results_dir, out_dir, frames_dir, commit, reference):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p = argparse.ArgumentParser(description=DESCRIPTION)
     p.add_argument("--results", required=True, help="folder of stamped CSVs, read at any depth")
     p.add_argument("--frames", default=DEFAULT_FRAMES,
                    help="folder written by tools/convert.py (only its index.txt is read)")

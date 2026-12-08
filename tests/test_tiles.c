@@ -101,9 +101,43 @@ static void test_refusals(void)
     CHECK(tl.n == 1 && is(0, "USAF/11", 0, 0));
 }
 
+// The header convert.py writes now and the older one with method, source and path lines load
+// the same tiles.
+static void test_headers(void)
+{
+    static const char *rows =
+        "# planes: 2\n"
+        "# columns: stack tile_x tile_y plane z_steps z_um width height file\n"
+        "zea/8 0 0 0 100 5.0000 832 624 zea/8/100.raw\n"
+        "zea/8 0 0 1 120 6.0000 832 624 zea/8/120.raw\n";
+    static const char *new_head =
+        "# ClearSweep frame index, written by tools/convert.py\n"
+        "# git_commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "# options: --um-per-step 0.05\n"
+        "# um_per_step: 0.05\n"
+        "# frame_format: 832x624 bytes, 8-bit grey, row by row from the top, no header\n";
+    static const char *old_head =
+        "# ClearSweep frame index, written by tools/convert.py\n"
+        "# git_commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "# options: --raw /old/place/raw --out /old/place/frames --um-per-step 0.05\n"
+        "# um_per_step: 0.05\n"
+        "# frame_format: 832x624 bytes, 8-bit grey, row by row from the top, no header\n"
+        "# method zea/8: OpenFlexure's own <z>_SD.jpeg -> grey, no resize\n"
+        "# source zea/8: zea.zip 8/<z>_SD.jpeg\n";
+    const char *heads[2] = { new_head, old_head };
+    for (int i = 0; i < 2; i++) {
+        char text[2048];
+        snprintf(text, sizeof text, "%s%s", heads[i], rows);
+        CHECK(load_text(text) == TILES_OK);
+        CHECK(tl.n == 1 && is(0, "zea/8", 0, 0));
+        CHECK(tl.t[0].planes == 2 && near(tl.t[0].z_min_um, 5.0) && near(tl.t[0].z_max_um, 6.0));
+    }
+}
+
 int main(void)
 {
     test_fixture();
     test_refusals();
+    test_headers();
     return TEST_DONE();
 }

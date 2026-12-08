@@ -5,7 +5,7 @@
 #   git_commit    HEAD of this repo. Refused if the worktree has changes, or if build/qnx/ was
 #                 built from another commit (make qnx writes build/qnx/git-commit.txt).
 #   qemu_version  first line of "<running QEMU binary> --version"
-#   qemu_args     the running QEMU's full command line; the home folder is written as "~"
+#   qemu_args     the running QEMU's full command line; the guest folder as "qnx-guest"
 #   host_cpu      "model name" from /proc/cpuinfo
 #   kvm           on if QEMU was started with -enable-kvm, otherwise off
 #   vcpus         the number after QEMU's -smp
@@ -29,6 +29,10 @@ qemu_version=$("/proc/$pid/exe" --version | head -n 1)
 # QEMU's arguments, one per array entry (/proc/<pid>/cmdline separates them with NUL bytes).
 mapfile -d '' qargs < "/proc/$pid/cmdline"
 qemu_args="${qargs[*]}"
+# The guest folder is written as "qnx-guest" (its link's name in the main checkout), under
+# either of its names; anything else under the home folder as "~".
+qemu_args=${qemu_args//"$(cd "$GUEST_DIR" && pwd -P)"/qnx-guest}
+qemu_args=${qemu_args//"$GUEST_DIR"/qnx-guest}
 qemu_args=${qemu_args//"$HOME"/\~}
 
 kvm=off
@@ -64,4 +68,4 @@ tmp=$outfile.tmp
     echo "guest_ram_mb = $ram"
 } > "$tmp"
 mv -f "$tmp" "$outfile"
-echo "Wrote $outfile"
+echo "Wrote $(show_path "$outfile")"

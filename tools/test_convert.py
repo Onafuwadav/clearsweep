@@ -190,8 +190,10 @@ class ConvertTest(ConvertTestBase):
         self.assertIn("# um_per_step: 0.1", head)
         self.assertRegex(lines[1], r"^# git_commit: [0-9a-f]{40}(-dirty)?$")
         self.assertTrue(any("--um-per-step 0.1" in l for l in head))
-        for s in ("tile_example", "zea/8", "USAF/11"):
-            self.assertTrue(any(l.startswith(f"# method {s}: ") for l in head), s)
+        # The header names no paths and no method or source lines, so it is the same on any
+        # machine.
+        self.assertFalse([l for l in head if l.startswith(("# method ", "# source "))])
+        self.assertFalse([l for l in head if "/" + "home" in l or fx.raw in l or fx.out in l])
         self.assertIn("# columns: stack tile_x tile_y plane z_steps z_um width height file", head)
         self.assertEqual(len(body), len(rows))
         self.assertEqual(body[0], ["tile_example", "-1000", "600", "0", "-1564", "-156.4000",
@@ -199,8 +201,8 @@ class ConvertTest(ConvertTestBase):
         js = json.loads(read(os.path.join(fx.out, "index.json")))
         self.assertEqual(js["planes"], rows)
         self.assertEqual(js["header"]["um_per_step"], 0.1)
-        self.assertIn("box filter", js["header"]["stacks"]["tile_example"]["method"])
-        self.assertIn("_SD", js["header"]["stacks"]["zea/8"]["method"])
+        self.assertNotIn("stacks", js["header"])
+        self.assertEqual(js["header"]["options"], "--um-per-step 0.1")
 
     def test_only_frames_and_index_written(self):
         fx = Fixture(self.tmp, default_tiles())

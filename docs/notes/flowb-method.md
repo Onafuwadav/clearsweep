@@ -131,7 +131,7 @@ These are matches between this note and `docs/plan.md`, "Flow B", not new design
   interpolation between them at each frame's timestamp. This matches the v3 code.
 - Peak = the highest-scoring frame, with no fit. The plan's Flow B says only "the same as Flow A,
   except" the z readings. Flow A fits a parabola. Whether Flow B keeps Flow A's fit or uses
-  OpenFlexure's plain highest frame is a difference for the owner to settle; it is listed in the
+  OpenFlexure's plain highest frame is a difference still to be decided; it is listed in the
   handoff.
 - Final approach from below, after going back to the bottom of the sweep. This matches Flow A
   step 8 in spirit, but OpenFlexure goes back down the whole sweep range first.

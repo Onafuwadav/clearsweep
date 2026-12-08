@@ -260,7 +260,7 @@ class Rule(unittest.TestCase):
             {"tenengrad": [0] * 4, "laplacian": [0] * 4, "normvar": [9] * 4},
             {m: 0 for m in m6.C_METRICS}, {m: 1.0 for m in m6.C_METRICS})
         self.assertEqual(winner, "undecided")
-        self.assertIn("the owner decides", note)
+        self.assertIn("left to a decision", note)
 
 
 # ---------------------------------------------------------------- reference focus helpers
@@ -464,15 +464,15 @@ class WholeRun(Fixture):
         for r in rows:
             if r["stack"] == "zea/8":
                 self.assertEqual((r["status"], r["peak_z_um"], r["pick_z_um"],
-                                  r["peak_minus_pick_planes"], r["for_david"]),
+                                  r["peak_minus_pick_planes"], r["for_review"]),
                                  ("ok", "346.7500", "346.7500", "0.0000", "no"), r)
         # TEST DATA tile 0_0: sharpest plane 1 (contrast 80 120 80 40 0) and plane 0 near-black
         # (rejected, 1 of 5 = 20 % <= 25 %). Accepted frames are planes 1..4, and the best,
         # plane 1, is now the lowest accepted z: EDGE (best_at_end). Its pick (plane 1) is not
-        # an end plane of the stack, so it is flagged for the owner.
+        # an end plane of the stack, so it is flagged for review.
         r = next(r for r in rows if r["stack"] == DARK_TILE and r["metric"] == "brenner")
         self.assertEqual((r["status"], r["reason"], r["rejected"], r["pick_at_end"],
-                          r["for_david"]), ("edge", "best_at_end", "1", "no", "yes"))
+                          r["for_review"]), ("edge", "best_at_end", "1", "no", "yes"))
 
     def test_reference(self):
         rows = self.rows("reference-focus.csv")

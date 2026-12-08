@@ -118,8 +118,8 @@ check, so it was not done. DBLP sent a bot challenge.
 ## 5. Krotkov
 
 - **Citation:** E. Krotkov, "Focusing", International Journal of Computer Vision 1(3), 223-237,
-  1987 (`focus.c`, which also says "some indexes date Krotkov's paper 1988, but the issue is
-  October 1987").
+  1988, as `focus.c` now gives it. Before m18, `focus.c` gave 1987 and said "some indexes date
+  Krotkov's paper 1988, but the issue is October 1987".
 - **Record checked:** Crossref, doi:10.1007/BF00127822. Semantic Scholar lists the DBLP key
   `journals/ijcv/Krotkov88`.
 - **Matched:** author, title, journal, volume 1, issue 3, pages 223-237. **Differs:** Crossref (the
@@ -403,7 +403,7 @@ check, so it was not done. DBLP sent a bot challenge.
   GPL-3.0-only for the dataset as a whole; the other files on the page (three notebooks,
   `requirements.txt`, `README.md`) are not used by ClearSweep, and which of them carry GPL-3.0 was
   not checked.
-- **Read:** the local zip archives in `~/clearsweep-data/raw/`, read in place
+- **Read:** the local zip archives in `data/raw/`, read in place
   (entry list and one `data.json`; nothing extracted).
 - **Supports:**
   - Each tile's `data.json` holds, under `stack_0`, the keys `c_heights`, `c_sizes`, `a_heights`,

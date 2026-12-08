@@ -210,8 +210,8 @@ Today the list holds `neighbour_check.csv` (`tools/neighbour_check.py`, task 03)
 `m1-metrics.csv` (`tests/test_focus.c` through `make m1`, task 06), and `m6-offline.csv`,
 `m6-guard.csv`, `m6-fit.csv` and `reference-focus.csv` (`tools/m6_offline.py` through
 `make m6-results`, task 19). Any other
-CSV without a stamp still fails. A file joins the list only when its task says so or the owner
-approves it.
+CSV without a stamp still fails. A file joins the list only when its task says so or it is
+approved.
 
 ## Formats
 

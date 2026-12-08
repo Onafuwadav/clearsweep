@@ -46,7 +46,7 @@ guest_ssh "mkdir -p '$dest'" || die "could not create $dest in the guest"
 
 # Copy stacks.conf first: it is small, and superd needs it even when the frames are current.
 guest_scp_to "$dest/stacks.conf" "$stacks" || die "copying stacks.conf into the guest failed"
-echo "Copied $stacks to the guest's $dest/stacks.conf"
+echo "Copied $(show_path "$stacks") to the guest's $dest/stacks.conf"
 
 have=$(guest_ssh "cat '$dest/frames/.deployed' 2>/dev/null" || true)
 if [ "$have" = "$marker" ]; then
@@ -55,7 +55,7 @@ if [ "$have" = "$marker" ]; then
     exit 0
 fi
 
-echo "Copying $frames ($nfiles files, $nbytes bytes) to the guest's $dest/frames ..."
+echo "Copying $(show_path "$frames") ($nfiles files, $nbytes bytes) to the guest's $dest/frames ..."
 start=$(date +%s)
 # tar packs the folder into one stream on the host; SSH carries it; tar in the guest unpacks
 # it into frames.new/. One stream is much faster than one SCP transfer per file.

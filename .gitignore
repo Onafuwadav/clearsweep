@@ -5,3 +5,7 @@ __pycache__/
 *.raw
 .claude/worktrees
 .review-input/
+/data
+/qnx-guest
+skills-lock.json
+.claude/skills/

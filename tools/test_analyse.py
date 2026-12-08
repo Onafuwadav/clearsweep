@@ -955,13 +955,14 @@ class TestOutput(Base):
         self.analyse()
         tables = (self.out / "tables.md").read_text().splitlines()
         self.assertEqual(tables[0], f"git_commit: {FAKE_COMMIT}")
-        files = sorted(str(p) for p in self.results.rglob("*.csv"))
+        # Input files are listed relative to the results folder: no machine paths.
+        files = sorted(str(p.relative_to(self.results)) for p in self.results.rglob("*.csv"))
         listed = [l for l in tables if l.startswith("input: ")]
         self.assertEqual(sorted(l.split(" ")[1] for l in listed), files)
         self.assertEqual(sum(1 for l in tables if "**Claim (" in l), 5)
         self.assertTrue(all("MET" in l for l in tables if "**Claim (" in l))
         self.assertTrue(any("plane spacing (0.500" in l for l in tables))
-        self.assertIn(f"reference file: {self.reference}", tables)
+        self.assertIn(f"reference file: {analyse.shown(self.reference)}", tables)
         n = len(files)
         self.assertTrue(any(l.startswith(f"WARNING: {n} of {n} input files are labelled "
                                          "'TEST DATA'") for l in tables))

@@ -5,6 +5,18 @@ REPO_DIR=$(cd "$QNX_SCRIPT_DIR/.." && pwd)
 # shellcheck source=qnx/config.sh
 . "$QNX_SCRIPT_DIR/config.sh"
 
+# Print a path for people: relative to the repo or the main checkout, or under "~", so no
+# output carries the machine's folder names.
+show_path() {
+    local p=$1
+    case "$p" in
+        "$REPO_DIR"/*) p=${p#"$REPO_DIR"/} ;;
+        "$MAIN_DIR"/*) p=${p#"$MAIN_DIR"/} ;;
+        "$HOME"/*) p="~/${p#"$HOME"/}" ;;
+    esac
+    printf '%s' "$p"
+}
+
 die() {
     echo "$(basename "$0"): $*" >&2
     exit 1
@@ -29,7 +41,7 @@ guest_lock() {
     mkdir -p "$GUEST_DIR"
     exec 9>>"$GUEST_LOCK"
     if ! flock -n 9; then
-        echo "$(basename "$0"): the guest is in use; waiting for the lock $GUEST_LOCK" >&2
+        echo "$(basename "$0"): the guest is in use; waiting for the lock $(show_path "$GUEST_LOCK")" >&2
         flock 9
     fi
     export CLEARSWEEP_GUEST_LOCK_HELD=$$

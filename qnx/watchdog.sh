@@ -4,7 +4,7 @@
 #
 #   qnx/watchdog.sh [-m <minutes>] [-g <restarts>] [-c <seconds>] -d <finished text> -- <start command>...
 #
-#   -m  restart the guest if its serial console (~/clearsweep-qnx/serial.log) shows no new line
+#   -m  restart the guest if its serial console (qnx-guest/serial.log) shows no new line
 #       for this many minutes (default 10, the plan's figure).
 #   -g  give up (exit 1) after this many restarts (default 6), so a run that kills the guest
 #       every time cannot loop all night.
@@ -23,7 +23,7 @@
 #      exit 0. If QEMU is no longer running, or the console's size has not changed for -m
 #      minutes, restart the guest: qnx/stop-guest.sh (sync and shut down if SSH still answers,
 #      otherwise just stop QEMU), qnx/start-guest.sh, then the start command again.
-#   Each event is printed with the time, and appended to ~/clearsweep-qnx/watchdog.log.
+#   Each event is printed with the time, and appended to qnx-guest/watchdog.log.
 #
 # Exit code 0 when the work printed its finished line; 1 if it gave up.
 set -euo pipefail

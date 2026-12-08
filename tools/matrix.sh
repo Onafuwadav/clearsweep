@@ -146,7 +146,7 @@ collect() {
 [ $# -ge 1 ] || usage
 cmd=$1
 shift
-FRAMES=${FRAMES:-~/clearsweep-data/frames}
+FRAMES=${FRAMES:-$DATA_DIR/frames}
 case $cmd in
     deploy) [ $# -eq 0 ] || usage; deploy ;;
     launch) [ $# -ge 1 ] || usage; launch "$@" ;;

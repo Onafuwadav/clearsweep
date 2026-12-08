@@ -28,7 +28,7 @@ data from `test_analyse.py`, into its own folder `build/analysis-test/out/`.
 
 - `make m6-sheets FRAMES=<dir>`: `m6_sheet.py` writes `build/m6/sheets/<stack>.html` for the 20
   test stacks (zea/8, USAF/11, 18 blood tiles drawn with seed 19), each plane labelled only with
-  its plane number and z, and `build/m6/picks-template.csv`. the owner fills the template in and
+  its plane number and z, and `build/m6/picks-template.csv`. The picker fills the template in and
   commits it as `docs/notes/by-eye-picks.csv`.
 - `make m6-offline FRAMES=<dir>`: `m6_offline.py` into `build/m6/`. It refuses, and writes
   nothing, without a complete picks file. The four C metrics come from `build/libfocus.so`

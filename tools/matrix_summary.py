@@ -25,6 +25,8 @@ import math
 import sys
 from pathlib import Path
 
+USAGE = "Usage:\n    python3 tools/matrix_summary.py <batch folder>"
+
 M4_SWEEPS = 10
 LIMIT_FACTOR = 3
 
@@ -65,7 +67,7 @@ def sweep_times(csv):
 
 def main(argv):
     if len(argv) != 2:
-        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 1
     batch = Path(argv[1])
     runs = sorted(p for p in (batch / "runs").glob("*") if (p / "run.txt").is_file())

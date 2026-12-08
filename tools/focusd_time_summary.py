@@ -30,6 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_results  # noqa: E402  (the same checker as make check-results)
 from bench_summary import percentile  # noqa: E402  (the same nearest-rank rule)
 
+DESCRIPTION = "Print focusd's time per tile for each method, from a stamped focusd-sweep CSV."
+
 FORMAT = "focusd-sweep"
 METHODS = ["clearsweep", "flowb", "flowb_ramps", "stopgo"]
 STATUSES = ["ok", "edge", "low_signal", "camera_fault"]
@@ -61,7 +63,7 @@ def summarise(rows):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("folder", nargs="?", default="results/focusd-time")
     args = ap.parse_args(argv)
 

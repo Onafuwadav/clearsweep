@@ -237,7 +237,7 @@ static int load_settings(const char *path, struct settings *s)
         !(s->clock_deadline_ms > 0 && s->clock_deadline_ms <= 10000) ||
         !(s->pulse_margin_ms >= 0 && s->pulse_margin_ms <= 100) ||
         !(s->reconnect_max_ms >= 0 && s->reconnect_max_ms <= 600000))
-        return fail_msg("config: %s: a focusd.* value is out of range (see src/focusd/README.md)",
+        return fail_msg("config: %s: a focusd.* value is out of range (see focusd in README_info.md)",
                         cfg.name);
     s->settle_ns = llround(s->settle_ms * 1e6);
     s->clock_deadline_ns = llround(s->clock_deadline_ms * 1e6);

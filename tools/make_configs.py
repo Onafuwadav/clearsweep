@@ -52,6 +52,8 @@ REPO = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 import config_keys  # noqa: E402  (tools/ is not a package)
 
+DESCRIPTION = 'Write one config file per run of measurements 2 to 5 into configs/ (make configs).'
+
 DEFAULT_OUT = REPO / "configs"
 
 # docs/notes/decisions.md, "Timing knobs": (staged.cmd_delay_ms, camd.ts_offset_ms,
@@ -190,7 +192,7 @@ def check_keys(files, known):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="folder (default configs/)")
     args = ap.parse_args(argv)
     try:

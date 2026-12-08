@@ -1,7 +1,7 @@
 /*
  * clearsweep.h: every devctl() command number and message layout, shared by all ClearSweep
  * processes (docs/plan.md, "Code layout"). One section per server; each task adds its own
- * section, and changing an entry another task created needs the owner's approval.
+ * section, and changing an entry another task created needs approval.
  *
  * devctl() ("device control") is how a client gives a resource manager a command that is not a
  * plain read or write: devctl(fd, command, &buffer, sizeof buffer, NULL). The QNX library sends
