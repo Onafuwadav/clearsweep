@@ -29,6 +29,61 @@ def add_rows(text, rows):
     return head + sep + rows.rstrip("\n") + "\n" + closing + "\n"
 
 
+class OlderColumns(unittest.TestCase):
+    """Files written before a column was added (cr.OLDER_COLUMNS) still pass, in exactly their
+    older layout. tests/fixtures/results-older/ holds such files, committed before the change."""
+
+    OLDER = REPO / "tests" / "fixtures" / "results-older"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.formats = cr.load_formats()
+
+    def problems(self, text):
+        return [msg for _, msg in cr.check_text(text, self.formats)[1]]
+
+    def test_older_scand_tile_is_the_list_before_task_24(self):
+        new = self.formats["scand-tile"]
+        self.assertEqual(new[-1], "centre_offset_um")
+        self.assertEqual(cr.OLDER_COLUMNS["scand-tile"], [new[:-1]])
+
+    def test_committed_older_files_pass(self):
+        files = sorted(self.OLDER.glob("*.csv"))
+        self.assertEqual([f.name for f in files], ["scand-tile.csv"])
+        for path in files:
+            with self.subTest(path=path.name):
+                self.assertEqual(self.problems(path.read_text()), [])
+        n, _, problems = cr.check_folder(self.OLDER, self.formats)
+        self.assertEqual((n, problems), (1, []))
+
+    def test_older_layout_changed_still_fails(self):
+        text = (self.OLDER / "scand-tile.csv").read_text()
+        old = ",".join(cr.OLDER_COLUMNS["scand-tile"][0])
+        cols = cr.OLDER_COLUMNS["scand-tile"][0]
+        swapped = ",".join([cols[1], cols[0]] + cols[2:])
+        # Rejected, measured against the doc's (new) list.
+        self.assertIn("column line does not match format 'scand-tile'",
+                      " ".join(self.problems(text.replace(old, swapped, 1))))
+        short = ",".join(cols[:-1])
+        self.assertIn("missing pings", " ".join(self.problems(text.replace(old, short, 1))))
+
+    def test_older_layout_is_only_for_its_own_format(self):
+        text = good_text("focusd-sweep")
+        header = ",".join(self.formats["focusd-sweep"])
+        older = ",".join(cr.OLDER_COLUMNS["scand-tile"][0])
+        self.assertTrue(self.problems(text.replace(header, older, 1)))
+
+    def test_new_and_older_side_by_side(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "new").mkdir()
+            (Path(d) / "new" / "scand-tile.csv").write_text(good_text("scand-tile"))
+            (Path(d) / "old").mkdir()
+            (Path(d) / "old" / "scand-tile.csv").write_text(
+                (self.OLDER / "scand-tile.csv").read_text())
+            n, _, problems = cr.check_folder(Path(d), self.formats)
+            self.assertEqual((n, problems), (2, []))
+
+
 class LoadFormats(unittest.TestCase):
     def test_doc_formats(self):
         formats = cr.load_formats()
@@ -109,6 +164,8 @@ class CheckText(unittest.TestCase):
             text = good_text(fmt)
             header = ",".join(cols)
             for col in cols:
+                if [c for c in cols if c != col] in cr.OLDER_COLUMNS.get(fmt, []):
+                    continue   # an older layout, accepted (OlderColumns below)
                 with self.subTest(fmt=fmt, col=col):
                     short = ",".join(c for c in cols if c != col)
                     broken = text.replace(header + "\n", short + "\n", 1)

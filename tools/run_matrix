@@ -42,7 +42,8 @@
 #      Every program writes its stamped CSVs into work/<config>/log.
 #   4. Run it, by the measurement on its first line:
 #        m2, m3: scand scans scand.tiles tiles of scand.stack with scand.method;
-#        m5:     csctl fault -c arms the config's fault, then the same scan;
+#        m5:     csctl fault -c arms the config's fault (in the background, under the time
+#                limit), then the same scan;
 #        m4:     10 AUTOFOCUS requests (af_client -S <scand.stack> -m <scand.method>, each over
 #                the whole stack, from wherever the last one left the stage): measurement 4's
 #                "10 sweeps" on zea/8, which is one tile, so scand (one call per tile) cannot.
@@ -54,7 +55,7 @@
 #      0 (camd and staged write their in-memory logs as they stop).
 #   6. If it all passed: write run.txt and move work/<config> to runs/<config>. Otherwise move
 #      it to failed/ and add a line to failed.txt.
-#   A config that runs past its time limit (below) is killed (SIGKILL to scand or af_client,
+#   A config that runs past its time limit (below) is killed (SIGKILL to scand, af_client or csctl,
 #   then SIGTERM, and SIGKILL after 20 s, to the rest) and logged as failed; the next starts.
 #
 # Time limit per config, by measurement, in minutes: 3 times the longest expected length of
@@ -71,6 +72,11 @@ LIMIT_MIN_m5=7
 M4_SWEEPS=10            # plan, measurement 4: 3 repeats x 10 sweeps
 STORE=/cs-matrix-frames
 PINGS=/cs-matrix-pings
+# For tools/test_run_matrix.py only, never set in the guest: RUN_MATRIX_TEST_DEV puts the
+# folder of the paths the programs make (/dev/shmem, /dev/cam0, /dev/focus, /dev/name/local)
+# somewhere the host test's stand-in programs can create them; RUN_MATRIX_TEST_LIMIT_S replaces
+# every config's time limit with that many seconds, so the test can see a limit reached.
+DEV=${RUN_MATRIX_TEST_DEV:-/dev}
 
 usage() {
     echo "usage: sh run_matrix [-n <sweeps>] [-R] [-C <console>] -b <bin> -f <frames> -l <stacks.conf> -k <keys> -r <run-info.txt> -o <out> <config>..." >&2
@@ -214,8 +220,8 @@ leftovers() {
     lo_n=0
     while [ "$lo_n" -lt 50 ]; do
         busy=0
-        for p in /dev/focus /dev/cam0 /dev/name/local/clearsweep-focusd \
-                 /dev/name/local/clearsweep-superd; do
+        for p in "$DEV/focus" "$DEV/cam0" "$DEV/name/local/clearsweep-focusd" \
+                 "$DEV/name/local/clearsweep-superd"; do
             [ -e "$p" ] && busy=1
         done
         [ "$busy" -eq 0 ] && return 0
@@ -299,9 +305,9 @@ run_one() {
     fi
     echo "started $(date '+%Y-%m-%d %H:%M:%S')" > "$work/started" ||
         { why="cannot write $work/started"; return 1; }
-    rm -f "/dev/shmem$PINGS"
+    rm -f "$DEV/shmem$PINGS"
     t_start=$(now)
-    deadline=$((t_start + limit_min * 60))
+    deadline=$((t_start + ${RUN_MATRIX_TEST_LIMIT_S:-$((limit_min * 60))}))
     timed_out=0
     sweeps=0
     fail=0
@@ -311,7 +317,7 @@ run_one() {
         -o "$work/log" -r "$RI" -p "$PINGS" > "$work/superd.out" 2>&1 &
     superd=$!
     # The first config of a batch builds the frame store: allow 10 minutes.
-    if ! wait_for "/dev/shmem$PINGS" "$superd" 6000; then
+    if ! wait_for "$DEV/shmem$PINGS" "$superd" 6000; then
         why="superd did not create its counters"
         fail=1
     fi
@@ -319,7 +325,7 @@ run_one() {
         "$BIN/staged" -c "$conf" -f "$FRAMES" -o "$work/log" -r "$RI" -p "$PINGS" \
             > "$work/staged.out" 2>&1 &
         staged=$!
-        if ! wait_for /dev/cam0 "$superd" 600; then
+        if ! wait_for "$DEV/cam0" "$superd" 600; then
             why="camd did not appear"
             fail=1
         fi
@@ -328,7 +334,7 @@ run_one() {
         "$BIN/focusd" -c "$conf" -s "$STORE" -o "$work/log" -r "$RI" -p "$PINGS" \
             > "$work/focusd.out" 2>&1 &
         focusd=$!
-        if ! wait_for /dev/name/local/clearsweep-focusd "$focusd" 200; then
+        if ! wait_for "$DEV/name/local/clearsweep-focusd" "$focusd" 200; then
             why="focusd did not start"
             fail=1
         fi
@@ -363,8 +369,12 @@ run_one() {
         done
     elif [ "$fail" -eq 0 ]; then
         if [ "$m" = m5 ]; then
-            if ! "$BIN/csctl" fault -c "$conf" -f "$FRAMES" > "$work/csctl.out" 2>&1; then
-                why="csctl fault failed: $(tail -1 "$work/csctl.out")"
+            # In the background, under the config's time limit like scand and af_client, so a
+            # csctl that hangs fails this config, not the night (m14 review).
+            "$BIN/csctl" fault -c "$conf" -f "$FRAMES" > "$work/csctl.out" 2>&1 &
+            wait_limit $! "$deadline" "csctl fault"
+            if [ "$w_rc" -ne 0 ]; then
+                why="csctl fault exited with $w_rc$( [ "$timed_out" -eq 1 ] && echo ' (time limit)'): $(tail -1 "$work/csctl.out")"
                 fail=1
             fi
         fi
@@ -387,7 +397,7 @@ run_one() {
     stop_prog "$focusd" focusd || fail=1
     stop_prog "$superd" superd || fail=1
     stop_prog "$staged" staged || fail=1
-    rm -f "/dev/shmem$PINGS"
+    rm -f "$DEV/shmem$PINGS"
     t_end=$(now)
     elapsed=$((t_end - t_start))
     if [ "$fail" -eq 0 ] && ! ls "$work/log/"*.csv >/dev/null 2>&1; then
@@ -464,7 +474,7 @@ for conf in "$@"; do
     fi
 done
 # The batch's frame store is about 530 MB of the guest's RAM (/dev/shmem): remove it.
-rm -f "/dev/shmem$STORE"
+rm -f "$DEV/shmem$STORE"
 say "finished: $n_done done, $n_skip skipped, $n_fail failed${failed_now:+; not done:$failed_now}"
 rm -f "$OUT/run_matrix.pid"
 [ "$n_fail" -eq 0 ]

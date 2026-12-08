@@ -334,5 +334,103 @@ class RunMatrixChecksTests(unittest.TestCase):
         self.assertIn("usage", r.stderr)
 
 
+# Stand-in programs for RunMatrixHungCsctlTests. Each finds its own options in "$@" (the value
+# after -p, -o and -c) and makes the paths the real program makes, under $RUN_MATRIX_TEST_DEV.
+# The long-running ones remove their paths and exit 0 on SIGTERM, as the real ones do.
+FAKE_ARGS = """
+arg() { want=$1; shift; while [ $# -gt 0 ]; do [ "$1" = "$want" ] && { echo "$2"; return; }; shift; done; }
+D=$RUN_MATRIX_TEST_DEV
+"""
+FAKES = {
+    "superd": FAKE_ARGS + """p=$(arg -p "$@")
+mkdir -p "$D/shmem"
+: > "$D/shmem$p"; : > "$D/cam0"
+trap 'rm -f "$D/shmem$p" "$D/cam0"; exit 0' TERM
+while :; do sleep 0.1; done
+""",
+    "staged": """trap 'exit 0' TERM
+while :; do sleep 0.1; done
+""",
+    "focusd": FAKE_ARGS + """mkdir -p "$D/name/local"
+: > "$D/name/local/clearsweep-focusd"
+trap 'rm -f "$D/name/local/clearsweep-focusd"; exit 0' TERM
+while :; do sleep 0.1; done
+""",
+    # Hangs (never exits by itself) when its config's name holds "hang"; otherwise arms nothing.
+    "csctl": FAKE_ARGS + """c=$(arg -c "$@")
+case $c in *hang*) echo "csctl: hanging"; exec sleep 60 ;; esac
+echo "csctl: armed"
+""",
+    "scand": FAKE_ARGS + """o=$(arg -o "$@")
+echo "# made-up stand-in output" > "$o/scand-tile.csv"
+echo "scand: position 1, tile 0, attempt 1 (first): ok"
+""",
+}
+
+
+class RunMatrixHungCsctlTests(unittest.TestCase):
+    """tools/run_matrix through a whole measurement-5 config with stand-in programs: a csctl that
+    hangs is killed at the config's time limit, the config fails, and the batch moves on to the
+    next config, which passes (m14 review: csctl fault had no time limit)."""
+
+    LIMIT_S = 2
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        self.bin = t / "bin"
+        self.bin.mkdir()
+        for p in ("staged", "superd", "camd", "focusd", "scand", "csctl", "inspectd",
+                  "af_client"):
+            (self.bin / p).write_text("#!/bin/sh\n" + FAKES.get(p, "exit 99\n"))
+            (self.bin / p).chmod(0o755)
+        (t / "frames").mkdir()
+        (t / "frames" / "index.txt").write_text("")
+        for f in ("stacks.conf", "run-info.txt"):
+            (t / f).write_text("")
+        (t / "keys.txt").write_text("run.base_seed\nrun.repeat\ncsctl.fault\n")
+        self.dev = t / "dev"
+        self.dev.mkdir()
+        self.out = t / "out"
+
+    def tearDown(self):
+        subprocess.run(["pkill", "-f", f"{self.bin}/"], capture_output=True)
+        self.tmp.cleanup()
+
+    def conf(self, name):
+        p = Path(self.tmp.name) / f"{name}.conf"
+        p.write_text("# m5: test\nrun.base_seed = 1\nrun.repeat = 1\ncsctl.fault = crash\n")
+        return str(p)
+
+    def test_hung_csctl_fails_its_config_and_the_batch_moves_on(self):
+        t = self.tmp.name
+        env = dict(os.environ, RUN_MATRIX_TEST_DEV=str(self.dev),
+                   RUN_MATRIX_TEST_LIMIT_S=str(self.LIMIT_S))
+        hung, good = self.conf("m5-hang-r1"), self.conf("m5-good-r1")
+        r = subprocess.run(
+            ["sh", str(RUN_MATRIX), "-C", f"{t}/console.txt", "-b", str(self.bin),
+             "-f", f"{t}/frames", "-l", f"{t}/stacks.conf", "-k", f"{t}/keys.txt",
+             "-r", f"{t}/run-info.txt", "-o", str(self.out), hung, good],
+            capture_output=True, text=True, timeout=60, env=env)
+        out = r.stdout
+        # The hung csctl was killed at the limit, and its config failed with that reason.
+        self.assertIn("[1/2] m5-hang-r1: FAILED: ran past its time limit", out)
+        self.assertIn("csctl fault exited with 137 (time limit): csctl: hanging", out)
+        failed = (self.out / "failed.txt").read_text()
+        self.assertIn("m5-hang-r1", failed)
+        self.assertNotIn("m5-good-r1", failed)
+        self.assertEqual(len(list((self.out / "failed").glob("m5-hang-r1-*"))), 1)
+        # The batch moved on: the next config ran its scan and passed.
+        self.assertIn("[2/2] m5-good-r1: started", out)
+        self.assertTrue((self.out / "runs" / "m5-good-r1" / "log" / "scand-tile.csv").exists())
+        self.assertEqual((self.out / "runs" / "m5-good-r1" / "csctl.out").read_text(),
+                         "csctl: armed\n")
+        self.assertIn("finished: 1 done, 0 skipped, 1 failed", out)
+        self.assertNotEqual(r.returncode, 0)
+        # Every stand-in stopped and removed its paths.
+        self.assertEqual(sorted(str(p.relative_to(self.dev)) for p in self.dev.rglob("*")
+                                if p.is_file()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

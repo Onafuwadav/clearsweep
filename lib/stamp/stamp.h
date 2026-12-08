@@ -56,7 +56,7 @@
 #define STAMP_SCAND_TILE     "scand-tile"
 #define STAMP_COLS_SCAND_TILE \
     "scan_pos,tile,attempt,reason,sweep_id,t_start_ns,t_end_ns,status,peak_z_um," \
-    "tile_result,pings"
+    "tile_result,pings,centre_offset_um"
 
 #define STAMP_FAULT_LOG      "fault-log"
 #define STAMP_COLS_FAULT_LOG "t_ns,process,event,scan_pos,detail,value"

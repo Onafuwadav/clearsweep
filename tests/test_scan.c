@@ -16,6 +16,7 @@
 #include "../lib/scan/scan.h"
 #include "../lib/tiles/tiles.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,6 +86,122 @@ static void test_decide(void)
     CHECK(strcmp(scan_tile_result_name(SCAN_EDGE_RETRY), "retry") == 0);
     CHECK(strcmp(scan_tile_result_name(SCAN_FAULT_REPEAT), "retry") == 0);
     CHECK(scan_tile_result_name(SCAN_STOP) == NULL);
+}
+
+/*
+ * Drift tracking's offset rule (task 24; docs/notes/decisions.md, "Drift tracking (m24)" and
+ * "Drift tracking subtracts the scan's baseline (m24 follow-up)"). For an OK tile,
+ * e = peak - stack middle; the first OK tile since a reset sets the baseline e_0; the offset
+ * carried is the last OK tile's e minus e_0. Hand-worked values, all exact in binary, so == is
+ * safe: a blood tile's stack runs from -85.75 to -81.75 um (9 planes, 0.5 um apart), so its
+ * middle is -83.75 and its half-range is 2.0 um, the cap.
+ */
+static struct scan_track fresh(void)
+{
+    struct scan_track s;
+    memset(&s, 0, sizeof s);
+    return s;
+}
+
+static void test_offset(void)
+{
+    const double mid = -83.75, half = 2.0;
+    struct scan_track s = fresh();
+
+    /* The first tile: nothing before it: offset 0, no baseline. */
+    CHECK(scan_next_offset(&s, SCAN_PREV_NONE, 0.0, 0.0, half) == SCAN_OFFSET_ZERO);
+    CHECK(s.offset_um == 0.0 && s.have_base == 0);
+
+    /* OK then OK. Tile 1 peaks at -83.25: e = -83.25 - -83.75 = 0.5, the first OK tile, so it
+     * is the baseline and tile 2's offset is 0. Tile 2 (middle -90.0) peaks at -89.25:
+     * e = 0.75, offset for tile 3 = 0.75 - 0.5 = 0.25. Tile 3 peaks at -84.0: e = -0.25,
+     * offset -0.25 - 0.5 = -0.75. */
+    CHECK(scan_next_offset(&s, CS_AF_OK, -83.25, mid, half) == SCAN_OFFSET_BASELINE);
+    CHECK(s.offset_um == 0.0 && s.have_base == 1 && s.base_um == 0.5);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -89.25, -90.0, half) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == 0.25 && s.base_um == 0.5);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -84.0, mid, half) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == -0.75);
+
+    /* The baseline takes out each tile's fixed focus position: three tiles that all peak 1.0
+     * above their middles (and no drift) give offsets 0, 0, 0, where carrying e itself would
+     * have given 1.0 each time. */
+    s = fresh();
+    CHECK(scan_next_offset(&s, CS_AF_OK, -82.75, mid, half) == SCAN_OFFSET_BASELINE);
+    CHECK(s.offset_um == 0.0);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -89.0, -90.0, half) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == 0.0);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -82.75, mid, half) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == 0.0);
+
+    /* Each result that is not OK is a reset: offset 0 and the baseline cleared, even with a
+     * peak value given (focusd sends a peak only with OK; a stale one must not be used). */
+    const int not_ok[] = { CS_AF_EDGE, CS_AF_LOW_SIGNAL, CS_AF_CAMERA_FAULT, CS_AF_BUSY,
+                           CS_AF_ERROR, SCAN_PREV_CALL_FAILED, 99 };
+    for (size_t i = 0; i < sizeof not_ok / sizeof not_ok[0]; i++) {
+        s = fresh();
+        s.have_base = 1; s.base_um = 0.5; s.offset_um = 0.25;
+        CHECK(scan_next_offset(&s, not_ok[i], -82.5, mid, half) == SCAN_OFFSET_ZERO);
+        CHECK(s.offset_um == 0.0 && s.have_base == 0);
+    }
+    /* After a reset the next OK tile is the new baseline: e = -82.5 - -83.75 = 1.25 (offset 0),
+     * then e = -82.0 - -83.75 = 1.75 gives 1.75 - 1.25 = 0.5. */
+    CHECK(scan_next_offset(&s, CS_AF_OK, -82.5, mid, half) == SCAN_OFFSET_BASELINE);
+    CHECK(s.offset_um == 0.0 && s.base_um == 1.25);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -82.0, mid, half) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == 0.5);
+
+    /* A fault repeat (or an EDGE retry) of the same tile keeps the offset the tile started with
+     * and the baseline: tile k started with 0.25 (baseline 0.5), got CAMERA_FAULT; its repeat
+     * is centred with 0.25 again, not 0. The tile after it follows the repeat's own result:
+     * OK at -83.0, e = 0.75, offset 0.75 - 0.5 = 0.25. */
+    s = fresh();
+    s.have_base = 1; s.base_um = 0.5; s.offset_um = 0.25;
+    CHECK(scan_next_offset(&s, SCAN_PREV_SAME_TILE, 0.0, 0.0, half) == SCAN_OFFSET_KEPT);
+    CHECK(s.offset_um == 0.25 && s.have_base == 1 && s.base_um == 0.5);
+    CHECK(scan_next_offset(&s, SCAN_PREV_SAME_TILE, -80.0, mid, half) == SCAN_OFFSET_KEPT);
+    CHECK(s.offset_um == 0.25);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -83.0, mid, half) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == 0.25);
+
+    /* The size cap, on e minus the baseline (0.5), against half this tile's range (2.0).
+     * e = 2.5 (peak -81.25): 2.0, kept (not "more than"); e = -1.5 (peak -85.25): -2.0, kept.
+     * e = 2.75 (peak -81.0): 2.25, reset: offset 0, baseline cleared, 2.25 reported as dropped
+     * so scand logs offset_reset; the next OK tile (peak -83.5, e = 0.25) is the new baseline. */
+    s = fresh();
+    s.have_base = 1; s.base_um = 0.5;
+    CHECK(scan_next_offset(&s, CS_AF_OK, -81.25, mid, half) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == 2.0);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -85.25, mid, half) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == -2.0);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -81.0, mid, half) == SCAN_OFFSET_RESET_SIZE);
+    CHECK(s.offset_um == 0.0 && s.have_base == 0 && s.dropped_um == 2.25);
+    CHECK(scan_next_offset(&s, CS_AF_OK, -83.5, mid, half) == SCAN_OFFSET_BASELINE);
+    CHECK(s.offset_um == 0.0 && s.base_um == 0.25 && s.dropped_um == 0.0);
+    /* Below: e = -2.0 (peak -85.75) against baseline 0.25: -2.25, reset. */
+    CHECK(scan_next_offset(&s, CS_AF_OK, -85.75, mid, half) == SCAN_OFFSET_RESET_SIZE);
+    CHECK(s.offset_um == 0.0 && s.dropped_um == -2.25);
+    /* The cap is THIS tile's half-range: the same 2.25 fits a tile with a 5 um stack (2.5). */
+    s = fresh();
+    s.have_base = 1; s.base_um = 0.5;
+    CHECK(scan_next_offset(&s, CS_AF_OK, -81.0, mid, 2.5) == SCAN_OFFSET_CARRIED);
+    CHECK(s.offset_um == 2.25);
+
+    /* A resume: a new scand starts from a zeroed tracker and SCAN_PREV_NONE: offset 0, no
+     * baseline. SCAN_PREV_NONE on a tracker that had one clears it too. */
+    s = fresh();
+    CHECK(scan_next_offset(&s, SCAN_PREV_NONE, -82.5, mid, half) == SCAN_OFFSET_ZERO);
+    CHECK(s.offset_um == 0.0 && s.have_base == 0);
+    s.have_base = 1; s.base_um = 0.5; s.offset_um = 1.0;
+    CHECK(scan_next_offset(&s, SCAN_PREV_NONE, -82.5, mid, half) == SCAN_OFFSET_ZERO);
+    CHECK(s.offset_um == 0.0 && s.have_base == 0);
+
+    /* A peak or middle that is not a number is not OK: a reset. NULL tracker: nothing done. */
+    s = fresh();
+    s.have_base = 1; s.offset_um = 1.0;
+    CHECK(scan_next_offset(&s, CS_AF_OK, NAN, mid, half) == SCAN_OFFSET_ZERO);
+    CHECK(s.offset_um == 0.0 && s.have_base == 0);
+    CHECK(scan_next_offset(NULL, CS_AF_OK, -82.5, mid, half) == SCAN_OFFSET_ZERO);
 }
 
 static struct scan_progress example(void)
@@ -203,6 +320,7 @@ int main(void)
 {
     test_order();
     test_decide();
+    test_offset();
     test_progress();
     test_save();
     return TEST_DONE();

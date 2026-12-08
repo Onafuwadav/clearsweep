@@ -335,6 +335,7 @@ Written by `scand`: one row per AUTOFOCUS call, so a repeated tile has more than
 | `peak_z_um` | µm | from `focusd`'s reply; empty unless `status` is `ok` | 2 |
 | `tile_result` | – | `done`, `flagged`, or `retry` (another attempt follows) | 5: tiles lost (a scan position with no `done` or `flagged` row) |
 | `pings` | – | `superd` pings sent during the call, from `superd`'s counter (see "The ping count") | 3: ping count ("`superd` has one loop and two helper threads") |
+| `centre_offset_um` | µm | the drift-tracking offset this call's sweep centre used: the sweep was centred on the tile's stack middle plus this (`docs/notes/decisions.md`, "Drift tracking (m24)"). Files written before task 24 do not have this column; `tools/check_results.py` accepts them | 2, 3, 5: where each sweep was aimed |
 
 ### Format `fault-log`
 
@@ -375,6 +376,7 @@ Events:
 | `scand` | `wait_ok_sent`: WAIT_CAMERA_OK sent | – | – |
 | `scand` | `wait_ok_returned`: `superd` replied | – | – |
 | `scand` | `scan_resumed`: the repeat's AUTOFOCUS is sent | – | – |
+| `scand` | `offset_reset`: the drift-tracking offset would have been more than half the tile's stack range, so it was set to 0 and the baseline cleared (`docs/notes/decisions.md`, "Drift tracking (m24)") | the offset that was dropped, µm | – |
 | `camd`, `staged` | `log_rows_dropped`: the row array was full (see "When rows go to disk") | – | rows not kept |
 | `camd` | `dispatch_failed`: waiting for the next message failed with an error other than an interruption; `camd` writes its log and exits 1 | the error name (for example `EFAULT`) | – |
 

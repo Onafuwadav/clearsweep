@@ -57,6 +57,63 @@ enum scan_action scan_decide(int af_status, int is_blood, int edge_retried);
  * attempt follows); NULL for SCAN_STOP. */
 const char *scan_tile_result_name(enum scan_action a);
 
+/* ---- drift tracking: where the next sweep is centred ------------------------------------- */
+
+/*
+ * docs/notes/decisions.md, "Drift tracking (m24)" and "Drift tracking subtracts the scan's
+ * baseline (m24 follow-up)". Each tile's sweep is centred on its own stack middle plus a carried
+ * offset, in um. For an OK tile, e = its fitted peak minus its stack middle. The first OK tile
+ * of the scan (or the first after a reset) sets the baseline, e_0; the offset carried to the
+ * next tile is then the last OK tile's e minus e_0. So it follows only how far focus has moved
+ * since the baseline (the stage's slow drift moves focusd's peak, in commanded z, by the drift
+ * so far), not each tile's own fixed focus position within its stack. Range, speed and method
+ * are unchanged.
+ *
+ * last_status says what came before this call. It is a CS_AF_ status of the previous tile's
+ * last call, or one of these:
+ */
+#define SCAN_PREV_NONE        (-1)   /* nothing yet: the first tile, or scand has just started
+                                        or resumed. A reset: offset 0, no baseline. */
+#define SCAN_PREV_CALL_FAILED (-2)   /* the previous call failed (focusd unreachable or ERROR):
+                                        not OK, so a reset. */
+#define SCAN_PREV_SAME_TILE   (-3)   /* this call repeats the same tile (a fault repeat or an
+                                        EDGE retry): it keeps the offset the tile started with,
+                                        and the baseline. */
+
+/* The tracker's state, carried from one call to the next. Start (and resume) from all zeros. */
+struct scan_track {
+    int    have_base;   /* 1 once an OK tile has set the baseline; 0 after any reset */
+    double base_um;     /* the baseline e_0, um (meaningful only with have_base) */
+    double offset_um;   /* the offset of the call being made, um */
+    double dropped_um;  /* SCAN_OFFSET_RESET_SIZE only: the offset that was dropped, um */
+};
+
+enum scan_offset_why {
+    SCAN_OFFSET_ZERO = 0,     /* reset: start or resume, or the previous result was not OK;
+                                 offset 0 and the baseline cleared */
+    SCAN_OFFSET_BASELINE,     /* the previous tile was the first OK one since a reset: its e
+                                 becomes the baseline; offset 0 */
+    SCAN_OFFSET_CARRIED,      /* last OK tile's e minus the baseline */
+    SCAN_OFFSET_KEPT,         /* the same tile again: offset and baseline unchanged */
+    SCAN_OFFSET_RESET_SIZE    /* would have been more than half this tile's stack range
+                                 (2 um on blood tiles): a reset (offset 0, baseline cleared,
+                                 dropped_um set); scand logs offset_reset */
+};
+
+/*
+ * Update *s for the next call and return why its offset (s->offset_um) has that value.
+ *   last_status      as above
+ *   last_peak_um     the previous tile's fitted peak, from focusd's reply (read only when
+ *                    last_status is CS_AF_OK)
+ *   last_mid_um      the previous tile's stack middle (ditto)
+ *   half_range_um    half of THIS tile's stack range: the cap. An offset whose size is more
+ *                    than this is reset (exactly this size is kept).
+ * A non-finite peak or middle is treated as not OK. s NULL: SCAN_OFFSET_ZERO, nothing written.
+ * Plain arithmetic, no I/O: tests/test_scan.c covers every case.
+ */
+enum scan_offset_why scan_next_offset(struct scan_track *s, int last_status, double last_peak_um,
+                                      double last_mid_um, double half_range_um);
+
 /* ---- the progress file ---------------------------------------------------------------------- */
 
 #define SCAN_NAME_LEN 128

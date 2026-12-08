@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,6 +89,42 @@ const char *scan_tile_result_name(enum scan_action a)
     case SCAN_FAULT_REPEAT: return "retry";
     default:                return NULL;
     }
+}
+
+/* ---- drift tracking ----------------------------------------------------------------------- */
+
+enum scan_offset_why scan_next_offset(struct scan_track *s, int last_status, double last_peak_um,
+                                      double last_mid_um, double half_range_um)
+{
+    if (!s)
+        return SCAN_OFFSET_ZERO;
+    s->dropped_um = 0;
+    if (last_status == SCAN_PREV_SAME_TILE)
+        return SCAN_OFFSET_KEPT;          /* offset and baseline as they were */
+    if (last_status == CS_AF_OK && isfinite(last_peak_um) && isfinite(last_mid_um)) {
+        double e = last_peak_um - last_mid_um;
+        if (!s->have_base) {
+            /* First OK tile since a reset: it is the baseline; nothing has moved yet. */
+            s->have_base = 1;
+            s->base_um = e;
+            s->offset_um = 0;
+            return SCAN_OFFSET_BASELINE;
+        }
+        double v = e - s->base_um;
+        if (!(fabs(v) <= half_range_um)) {   /* also catches a NaN half-range */
+            s->have_base = 0;
+            s->offset_um = 0;
+            s->dropped_um = v;
+            return SCAN_OFFSET_RESET_SIZE;
+        }
+        s->offset_um = v;
+        return SCAN_OFFSET_CARRIED;
+    }
+    /* Anything else (SCAN_PREV_NONE, SCAN_PREV_CALL_FAILED, EDGE, LOW_SIGNAL, CAMERA_FAULT,
+     * BUSY, ERROR, an unknown status): a reset. */
+    s->have_base = 0;
+    s->offset_um = 0;
+    return SCAN_OFFSET_ZERO;
 }
 
 /* ---- the progress file ---------------------------------------------------------------------- */

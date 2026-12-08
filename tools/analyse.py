@@ -50,6 +50,19 @@ rule (other columns are ignored); then one row per stack of index.txt. For zea/8
 tile_x and tile_y are 0, as in index.txt. Every z_um must be one of that stack's plane z values
 in index.txt, and every stack of index.txt must have exactly one row, or the tool stops.
 
+Out of stack (docs/notes/decisions.md, "Out-of-stack tolerance (m24)"): a scored frame counts
+as out of stack only if its true z (camd-frame true_z_um) lies more than half the stack's plane
+spacing below the first plane or above the last (the planes of the frame's tile in index.txt;
+spacing as References.spacing). Up to that point the edge plane is the nearest recorded plane,
+so the image shown is exactly right. camd's own out_of_stack flag (any true z beyond the first or
+last plane) is not used to count; a frame counted here that camd did NOT flag stops the analysis,
+as it means the frames index and the run disagree. This one rule is used everywhere a sweep is
+dropped or counted for an out-of-stack frame (measurements 2, 3 and 4) and for measurement 4's
+usable frames.
+
+Older scand-tile files (written before task 24 added centre_offset_um) are read as they are; no
+statistic here uses that column.
+
 Shift sources (the same section, item 2):
     measurement 2   final focus error = staged-move.true_z_end_um of the final approach
                     (joined on focusd-sweep.final_move_t0_ns) - reference z. No shift needed.
@@ -271,6 +284,11 @@ class References:
         self.order = blood + others
         self.planes = {n: sorted(stacks[k], key=lambda r: r["z_steps"])
                        for n, k in enumerate(self.order)}
+        # Out-of-stack bounds per tile: first plane - half a spacing, last plane + half.
+        self.bounds = {}
+        for n, pl in self.planes.items():
+            half = (self.spacing(n) or 0.0) / 2
+            self.bounds[n] = (pl[0]["z_um"] - half, pl[-1]["z_um"] + half)
         self.available = os.path.isfile(self.reference_path)
         self.reference_commit = None
         self._ref = self._read_reference() if self.available else {}
@@ -350,6 +368,14 @@ class References:
         z = [r["z_um"] for r in self.planes[tile]]
         return float(np.median(np.diff(z))) if len(z) > 1 else None
 
+    def out_of_stack(self, tile, true_z):
+        """True if true_z lies more than half the plane spacing below the tile's first plane or
+        above its last (docs/notes/decisions.md, "Out-of-stack tolerance (m24)"). Exactly half
+        a spacing out is not out of stack."""
+        self._check(tile)
+        lo, hi = self.bounds[tile]
+        return true_z < lo or true_z > hi
+
     def check_plane(self, tile, plane_z, where):
         """Stop if plane_z is not one of the tile's planes (wrong tile numbering)."""
         self._check(tile)
@@ -388,6 +414,7 @@ class Joined:
 
     def __init__(self, run, refs):
         self.run = run
+        self.refs = refs
         self.sweeps = {}
         for s in run.rows("focusd-sweep"):
             sid = int(s["sweep_id"])
@@ -421,9 +448,23 @@ class Joined:
     def scored(self, sid):
         return [f for f in self.frames[sid] if f["status"] == "scored"]
 
+    def frame_out_of_stack(self, f):
+        """True if a frame with a camd-frame row counts as out of stack: its true z more than
+        half a plane spacing beyond the tile's first or last plane (References.out_of_stack).
+        Stops if such a frame was not flagged by camd, which flags any true z beyond the planes:
+        the index and the run would disagree."""
+        c = f["camd"]
+        oos = self.refs.out_of_stack(int(c["tile"]), float(c["true_z_um"]))
+        if oos and c["out_of_stack"] != "1":
+            raise AnalysisError(f"run {run_label(self.run)}: camd frame {c['frame_no']} (tile "
+                                f"{c['tile']}) has true z {c['true_z_um']}, more than half a "
+                                "plane beyond the tile's planes, but camd did not flag it out "
+                                "of stack; the frames index does not match the run")
+        return oos
+
     def out_of_stack(self, sid):
-        """True if any scored frame of the sweep came from outside the stack (camd's flag)."""
-        return any(f["camd"]["out_of_stack"] == "1" for f in self.scored(sid))
+        """True if any scored frame of the sweep counts as out of stack (frame_out_of_stack)."""
+        return any(self.frame_out_of_stack(f) for f in self.scored(sid))
 
     def tile(self, sid):
         """The tile of the sweep's frames, from camd-frame; None if no frame matched."""
@@ -595,7 +636,7 @@ def raw_m4(run, refs):
             raw["errors"] += e
             raw["shifts"].append(shift)
             raw["remainders"] += [v - shift for v in e]
-        raw["usable"].append(sum(1 for f in scored if f["camd"]["out_of_stack"] == "0"))
+        raw["usable"].append(sum(1 for f in scored if not j.frame_out_of_stack(f)))
         if j.out_of_stack(sid):
             raw["dropped"][0] += 1
             continue
@@ -1111,6 +1152,14 @@ def m3_extra_lines(conds):
     return out + [""]
 
 
+OUT_OF_STACK_TEXT = (
+    "Out of stack: a scored frame counts as out of stack only if its true z (camd's log) lies "
+    "more than half the stack's plane spacing beyond its first or last plane; up to that point "
+    "the edge plane is the nearest recorded plane, so the image is exactly right "
+    "(docs/notes/decisions.md, \"Out-of-stack tolerance (m24)\"). Every out-of-stack count "
+    "below, and measurement 4's usable frames, use this rule.")
+
+
 def tables_lines(head, conditions, claims, unused, refs, plots_note):
     by = {}
     for cl in claims:
@@ -1121,6 +1170,7 @@ def tables_lines(head, conditions, claims, unused, refs, plots_note):
             "z in µm. Each condition has one row per repeat, then a pooled row computed from all "
             "its repeats' values together.", ""]
     out += [reference_text(refs), ""]
+    out += [OUT_OF_STACK_TEXT, ""]
     if unused:
         out += ["Runs not used:", ""] + [f"- {run_label(r)}: {why}" for r, why in unused] + [""]
     out += [plots_note, ""]
@@ -1171,7 +1221,8 @@ def tables_lines(head, conditions, claims, unused, refs, plots_note):
          "z error per scored frame = z_est_um - camd-frame true_z_um, out-of-stack frames "
          "included. Shift = the sweep's mean error; remainder = each frame's error minus the "
          "shift. All in µm. Sweeps with an out-of-stack scored frame are left out of peak error "
-         "and counted. Peak error's shift comes from the matched camd-frame rows."),
+         "and counted. Usable frames = scored frames not out of stack. Peak error's shift comes "
+         "from the matched camd-frame rows."),
         ("m5", "Measurement 5: recovery from camera faults",
          [("faults", "faults"), ("resumes", "resumes"),
           ("median time to resume (ms)", "time_to_resume_median_ms"),
