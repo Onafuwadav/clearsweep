@@ -9,7 +9,7 @@
 #include "../motion/motion.h"
 
 static const char *const frame_status_names[SWEEP_N_STATUS] = {
-    "scored", "late", "timeout", "gone", "repeat", "dark", "ramp"
+    "scored", "late", "timeout", "gone", "repeat", "dark", "ramp", "error"
 };
 
 const char *sweep_frame_status_name(int status)

@@ -12,6 +12,8 @@
 
 static int64_t t0;
 static int chid;
+// 1 once a client's TimerTimeout() has failed; set before run_case() joins the client
+static int timer_failed;
 
 struct client {
     char name;
@@ -77,9 +79,16 @@ static void *client_thread(void *p)
     bench_sleep_until(t0 + c->delay_ns);
     const uint64_t deadline = DEADLINE_NS;
     c->t_send = bench_now_ns();
-    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline, NULL);
-    c->rc = MsgSend(coid, &c->name, 1, NULL, 0);
-    c->err = c->rc == -1 ? errno : 0;
+    if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline,
+                     NULL) == -1) {
+        // Not sent without its deadline
+        c->rc = -1;
+        c->err = errno;
+        timer_failed = 1;
+    } else {
+        c->rc = MsgSend(coid, &c->name, 1, NULL, 0);
+        c->err = c->rc == -1 ? errno : 0;
+    }
     c->t_done = bench_now_ns();
     ConnectDetach(coid);
     return NULL;
@@ -120,6 +129,10 @@ static int run_case(unsigned flags, struct client *a, struct client *b)
     ChannelDestroy(chid);
     if (a->rc == -2 || b->rc == -2) {
         fprintf(stderr, "ConnectAttach failed\n");
+        return -1;
+    }
+    if (timer_failed) {
+        fprintf(stderr, "TimerTimeout() failed: %s\n", bench_errname(a->err ? a->err : b->err));
         return -1;
     }
 

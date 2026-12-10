@@ -27,12 +27,21 @@ static int slow_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *oc
 }
 
 struct timed { int64_t t_start, t_end; int rc, err; };
+// 1 once a TimerTimeout() has failed: the check then fails
+static int timer_failed;
 
 static void timed_open(struct timed *r)
 {
     const uint64_t deadline = DEADLINE_NS;
     r->t_start = bench_now_ns();
-    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline, NULL);
+    if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline,
+                     NULL) == -1) {
+        r->rc = -1;
+        r->err = errno;
+        r->t_end = bench_now_ns();
+        timer_failed = 1;
+        return;
+    }
     r->rc = open(PATH, O_RDWR);
     r->err = r->rc == -1 ? errno : 0;
     r->t_end = bench_now_ns();
@@ -101,14 +110,23 @@ int main(void)
     const uint64_t deadline = DEADLINE_NS;
     int v = 0;
     c.t_start = bench_now_ns();
-    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline, NULL);
-    c.rc = devctl(fd2, DCMD_CHECK, &v, sizeof v, NULL);
+    if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline,
+                     NULL) == -1) {
+        c.rc = errno;
+        timer_failed = 1;
+    } else {
+        c.rc = devctl(fd2, DCMD_CHECK, &v, sizeof v, NULL);
+    }
     c.t_end = bench_now_ns();
     pthread_join(t, NULL);
     close(fd1);
     close(fd2);
     stop_child(pid);
     print_timed("C. devctl(), server busy with another client (SEND-blocked)", &c, 1);
+    if (timer_failed) {
+        fprintf(stderr, "TimerTimeout() failed, so a case ran without its deadline\n");
+        return 1;
+    }
 
     double wa = ms_since(a.t_start, a.t_end);
     printf("  => the deadline before open() %s open()'s message\n",

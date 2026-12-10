@@ -6,13 +6,16 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import zipfile
 
 import numpy as np
 from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# noqa: E402  (tools/ is not a package)
+import cs_paths
 
 DESCRIPTION = 'Convert the OpenFlexure focal stacks into raw grey frames plus an index.'
 
@@ -37,7 +40,6 @@ COLUMNS = ["stack", "tile_x", "tile_y", "plane", "z_steps", "z_um", "width", "he
 TILE_DIR_RE = re.compile(r"^(-?\d+)_(-?\d+)$")
 TILE_IMG_RE = re.compile(r"^(-?\d+)\.jpeg$")
 SD_IMG_RE = re.compile(r"^(-?\d+)_SD\.jpeg$")
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 # A problem that must stop the conversion.
@@ -314,18 +316,7 @@ def scan_sd_stack(zf, archive, folder, spacing):
 
 # -> this repository's commit, with -dirty if files are changed; ConvertError if git cannot say.
 def git_commit():
-    here = os.path.dirname(os.path.abspath(__file__))
-    try:
-        sha = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True,
-                             text=True, check=True).stdout.strip()
-        # --no-optional-locks: do not let git refresh (write) its own index file.
-        dirty = subprocess.run(["git", "--no-optional-locks", "-C", here, "status", "--porcelain"],
-                               capture_output=True, text=True, check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError) as e:
-        raise ConvertError(f"git cannot report the commit of {here}: {e}") from None
-    if not SHA_RE.match(sha):
-        raise ConvertError(f"git rev-parse HEAD printed {sha!r}, not a commit id")
-    return sha + ("-dirty" if dirty else "")
+    return cs_paths.git_commit(ConvertError)
 
 
 # Stage height in micrometres, rounded to 4 decimal places.

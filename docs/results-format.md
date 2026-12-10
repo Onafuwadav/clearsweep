@@ -290,7 +290,7 @@ stop-and-go).
 | `t_frame_ns` | ns | the camera's timestamp for the frame (offset and jitter included); empty if no frame | 4: z from timestamp |
 | `age_ns` | ns | the frame's age when `camd` handled the request; empty if no frame | 3: late frames |
 | `camd_missed` | – | frames `camd` says this client missed since its last request; empty if no frame | 3: frames missed per sweep |
-| `status` | – | `scored`, `late`, `timeout`, `gone` (server-gone error), `repeat` (frame number already seen), `dark` (rejected by the dark-frame guard) or `ramp` (dropped by Flow B ramps-dropped) | 3: missed frames, late and timeouts apart; 4: usable frames |
+| `status` | – | `scored`, `late`, `timeout`, `gone` (server-gone error), `repeat` (frame number already seen), `dark` (rejected by the dark-frame guard), `ramp` (dropped by Flow B ramps-dropped) or `error` (an error reply other than server-gone, such as `ENODATA`; it ends the request with ERROR, whose rows are not written) | 3: missed frames, late and timeouts apart; 4: usable frames |
 | `z_est_um` | µm | the z this sweep's method gives the frame (ClearSweep: timestamp into the commanded plan; Flow B: two-point interpolation; stop-and-go: the step's reported z); empty if no frame | 4: per-frame z error (against `camd-frame.true_z_um`) |
 | `z_naive_um` | µm | the same method's z evaluated at `t_reply_ns` instead of `t_frame_ns`; empty if no frame | 3: side result, naive tagging error |
 | `score` | – | Brenner score; empty unless `status` is `scored` | 3, 4: peak error (lets the fit be re-checked) |

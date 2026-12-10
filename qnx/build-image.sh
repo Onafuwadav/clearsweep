@@ -11,7 +11,7 @@ if [ -e "$GUEST_IMAGE_DIR/output/disk-qemu" ] && [ "${FORCE:-}" != 1 ]; then
     die "the guest disk already exists ($(show_path "$GUEST_IMAGE_DIR")/output/disk-qemu); rebuilding wipes /data. To rebuild anyway: make image FORCE=1"
 fi
 load_sdp_env
-command -v mkqnximage >/dev/null || die "mkqnximage not found after sourcing $QNX_ENV"
+command -v mkqnximage >/dev/null || die "mkqnximage not found after sourcing $(show_path "$QNX_ENV")"
 
 # A key pair made for this guest only, so no personal key goes into the image.
 if [ ! -f "$GUEST_SSH_KEY" ]; then

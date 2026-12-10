@@ -19,6 +19,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # noqa: E402
+import cs_paths
 import focuslib
 
 DESCRIPTION = 'Measurement 6, offline half: the five-metric test. Host only, never QNX.'
@@ -475,12 +476,10 @@ def git(*args):
     return r.returncode, r.stdout.strip()
 
 
+# -> (HEAD's commit, 1 if the worktree is clean); M6Error if git cannot say.
 def head_commit():
-    rc, sha = git("rev-parse", "HEAD")
-    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise M6Error("cannot read the git commit (git rev-parse HEAD)")
-    rc, st = git("status", "--porcelain")
-    return sha, (rc == 0 and st == "")
+    commit = cs_paths.git_commit(M6Error)
+    return commit.removesuffix("-dirty"), not commit.endswith("-dirty")
 
 
 def picks_hash(path):
@@ -571,14 +570,15 @@ def run(frames, picks_path, results_mode=False, lib=None, log=print, rule_timing
     lib = lib or focuslib.FocusLib()
     params = lib.default_params()
     sha, clean = head_commit()
+    # A picks file outside the repo is shown by name only, so no machine folder is printed.
+    pp = Path(picks_path).resolve()
+    shown = pp.relative_to(REPO).as_posix() if pp.is_relative_to(REPO) else pp.name
     failed = []
     if results_mode:
         if not clean:
             failed.append("the worktree is not clean (results must come from a commit)")
         if not picks_committed(picks_path):
-            failed.append(f"{picks_path} is not committed unchanged")
-    pp = Path(picks_path).resolve()
-    shown = pp.relative_to(REPO).as_posix() if pp.is_relative_to(REPO) else str(pp)
+            failed.append(f"{shown} is not committed unchanged")
     info = {"commit": sha if clean else sha + "-dirty", "picks_path": shown,
             "picks_hash": picks_hash(picks_path), "frames": "index.txt of the --frames folder",
             "choice": choice}

@@ -20,13 +20,13 @@ STAMP_FIELDS = [
 # Host-analysis CSVs in no format, by path relative to the checked folder, with their writer.
 # Not format-checked, but their leading '#' lines must still hold a 40-hex "# git_commit:".
 EXEMPT = {
-    "neighbour_check.csv": "tools/neighbour_check.py (task 03, the neighbour check)",
-    "m1-metrics.csv": "tests/test_focus.c via make m1 (task 06, measurement 1)",
+    "neighbour_check.csv": "tools/neighbour_check.py via make neighbour-check",
+    "m1-metrics.csv": "tests/test_focus.c via make m1",
     # Offline host results with no QEMU facts to stamp.
-    "m6-offline.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
-    "m6-guard.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
-    "m6-fit.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
-    "reference-focus.csv": "tools/m6_offline.py via make m6-results (task 19, measurement 6)",
+    "m6-offline.csv": "tools/m6_offline.py via make m6-results",
+    "m6-guard.csv": "tools/m6_offline.py via make m6-results",
+    "m6-fit.csv": "tools/m6_offline.py via make m6-results",
+    "reference-focus.csv": "tools/m6_offline.py via make m6-results",
 }
 
 # Older column lines still accepted, by format: each whole line exactly as it was before a column

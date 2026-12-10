@@ -30,11 +30,20 @@ struct sender {
     int rc;
 };
 
+// 1 once a TimerTimeout() has failed: the check then fails. Set by sender threads before main()
+// joins them.
+static int timer_failed;
+
+// Returns devctl()'s result, or TimerTimeout()'s error number without sending.
 static int timed_devctl(int fd)
 {
     const uint64_t deadline = DEADLINE_NS;
     int v = 0;
-    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline, NULL);
+    if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline,
+                     NULL) == -1) {
+        timer_failed = 1;
+        return errno;
+    }
     return devctl(fd, DCMD_CHECK, &v, sizeof v, NULL);
 }
 
@@ -122,6 +131,10 @@ int main(void)
     printf("  => server-gone codes: REPLY-blocked %s, SEND-blocked %s, later calls on the old "
            "file descriptor %s\n", bench_errname(x.rc), bench_errname(y.rc),
            bench_errname(again));
+    if (timer_failed) {
+        fprintf(stderr, "TimerTimeout() failed, so a devctl() was not sent\n");
+        return 1;
+    }
     check_result(ok, "a client was not freed with an error at once when the server died");
     return 0;
 }

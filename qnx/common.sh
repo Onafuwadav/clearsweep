@@ -25,7 +25,7 @@ die() {
 # Load the QNX SDP's environment (QNX_HOST, QNX_TARGET, PATH for qcc and mkqnximage).
 # The SDP's script only works when sourced from bash, which these scripts are.
 load_sdp_env() {
-    [ -f "$QNX_ENV" ] || die "QNX SDP environment script not found: $QNX_ENV (set QNX_SDP)"
+    [ -f "$QNX_ENV" ] || die "QNX SDP environment script not found: $(show_path "$QNX_ENV") (set QNX_SDP)"
     # shellcheck disable=SC1090
     . "$QNX_ENV" >/dev/null
 }
@@ -152,7 +152,8 @@ vmdk_check() {
         echo "$name: the extent line is cut off or malformed: $extent"
         return 1
     fi
-    sectors=${BASH_REMATCH[1]}
+    # 10#: a count with leading zeros is still decimal, never octal
+    sectors=$(( 10#${BASH_REMATCH[1]} ))
     data=$(dirname "$desc")/disk-qemu
     [ -f "$data" ] || { echo "$name: its data file $(show_path "$data") is missing"; return 1; }
     data_bytes=$(stat -c %s "$data")
@@ -163,9 +164,8 @@ vmdk_check() {
     return 0
 }
 
-# vmdk_write <descriptor>: replaces the descriptor with a known-good one sized from disk-qemu
-# beside it, keeping the old one as <descriptor>.bak. Reads only the data file's size.
-# Dies if that size is not whole sectors or the written descriptor fails vmdk_check.
+# vmdk_write <descriptor>: replaces it with a good one sized from disk-qemu beside it, saving the old
+# one as .bak unless a .bak exists. Dies on a part-sector size or if the new one fails vmdk_check.
 vmdk_write() {
     local desc=$1 data data_bytes problem kept=""
     data=$(dirname "$desc")/disk-qemu
@@ -173,7 +173,9 @@ vmdk_write() {
     data_bytes=$(stat -c %s "$data")
     (( data_bytes > 0 && data_bytes % VMDK_SECTOR_BYTES == 0 )) ||
         die "$(show_path "$data") holds $data_bytes bytes, not a whole number of $VMDK_SECTOR_BYTES-byte sectors; the descriptor is not changed"
-    if [ -f "$desc" ]; then
+    if [ -f "$desc.bak" ]; then
+        kept="; $(show_path "$desc.bak") already exists and is kept, so the replaced one is not saved"
+    elif [ -f "$desc" ]; then
         cp -p "$desc" "$desc.bak"
         kept="; the old one is kept as $(show_path "$desc.bak")"
     fi

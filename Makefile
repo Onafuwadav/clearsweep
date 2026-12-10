@@ -16,7 +16,8 @@ LIB_OBJ  := $(patsubst %.c,$(BUILD)/%.o,$(LIB_SRC))
 TEST_SRC := $(wildcard tests/test_*.c)
 TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 
-.PHONY: all test clean check-results neighbour-check m1 m1-check analysis analysis-test
+.PHONY: all test clean check-results neighbour-check neighbour-check-check m1 m1-check
+.PHONY: analysis analysis-test
 .PHONY: qnx qnx-test image guest-start guest-stop guest run-info deploy-frames fix-vmdk vmdk-check
 .PHONY: bench bench-checks bench-summary bench-rerun
 .PHONY: focusd-time focusd-time-summary focusd-time-rerun
@@ -71,6 +72,22 @@ FRAMES ?= $(DATA_DIR)/frames
 # Neighbouring blood tiles' focus -> results/neighbour_check.csv and .md (FRAMES= for input).
 neighbour-check:
 	python3 tools/neighbour_check.py --frames $(FRAMES) --out results
+
+# Fixed input and no timing, so a rerun into build/neighbour/ must equal the committed .csv and
+# .md except their git_commit lines.
+NEIGHBOUR_FILES := neighbour_check.csv neighbour_check.md
+neighbour-check-check:
+	@mkdir -p $(BUILD)/neighbour && cd $(BUILD)/neighbour && rm -f $(NEIGHBOUR_FILES)
+	python3 tools/neighbour_check.py --frames $(FRAMES) --out $(BUILD)/neighbour
+	@set -e; bad=0; for f in $(NEIGHBOUR_FILES); do \
+	    grep -v -E '^(# )?git_commit:' results/$$f > $(BUILD)/neighbour/committed-$$f.txt; \
+	    grep -v -E '^(# )?git_commit:' $(BUILD)/neighbour/$$f > $(BUILD)/neighbour/rerun-$$f.txt; \
+	    if diff -u $(BUILD)/neighbour/committed-$$f.txt $(BUILD)/neighbour/rerun-$$f.txt \
+	        > $(BUILD)/neighbour/diff-$$f.txt; then \
+	        echo "neighbour-check-check: $$f matches ($$(wc -l < $(BUILD)/neighbour/rerun-$$f.txt) lines compared, git_commit line ignored)"; \
+	    else echo "neighbour-check-check: $$f DIFFERS from results/$$f; first differences:"; \
+	        head -n 20 $(BUILD)/neighbour/diff-$$f.txt; bad=1; fi; \
+	done; exit $$bad
 
 # m1: test_focus also writes its rows to results/m1-metrics.csv, stamped with HEAD (-dirty if
 # changed, which check_results.py refuses, so it is rerun from a clean commit).

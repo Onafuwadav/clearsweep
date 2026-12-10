@@ -52,6 +52,21 @@ static int fail(const char *fmt, const char *a, const char *b)
     return 1;
 }
 
+// Takes an option's letter and text, writes the whole number 1 to INT32_MAX into *out. Returns 0.
+// Returns -1 after naming the option for anything else (junk, out of range, overflow).
+static int parse_count(int letter, const char *text, int64_t *out)
+{
+    char *end;
+    errno = 0;
+    long long v = strtoll(text, &end, 10);
+    if (end == text || *end || errno == ERANGE || v < 1 || v > INT32_MAX) {
+        fprintf(stderr, "csctl: -%c takes a whole number, 1 to %d\n", letter, INT32_MAX);
+        return -1;
+    }
+    *out = v;
+    return 0;
+}
+
 static long read_text(const char *path, char *buf, size_t size)
 {
     FILE *f = fopen(path, "r");
@@ -271,9 +286,9 @@ static int cmd_fault(int argc, char **argv)
         switch (opt) {
         case 'c': conf = optarg; break;
         case 'f': frames = optarg; break;
-        case 't': pos = atoll(optarg); if (pos < 1) return usage(); break;
+        case 't': if (parse_count('t', optarg, &pos) != 0) return usage(); break;
         case 'S': stack = optarg; break;
-        case 'a': after = atoll(optarg); if (after < 1) return usage(); break;
+        case 'a': if (parse_count('a', optarg, &after) != 0) return usage(); break;
         default: return usage();
         }
     }
@@ -340,7 +355,8 @@ static int cmd_fault(int argc, char **argv)
         return fail("%s: %s (is camd running?)", CS_PATH_CAM, strerror(errno));
     uint64_t ns = (uint64_t)FAULT_DEADLINE_NS;
     int rc;
-    // TimerTimeout() bounds the next kernel call, the devctl(), so a hung camd cannot block csctl.
+    // TimerTimeout() bounds the next kernel call, the devctl(); the open() above has no deadline,
+    // and a camd hung there is bounded by superd's ping and kill.
     if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL)
         == -1)
         // TimerTimeout() failed, so the devctl() would have no deadline: do not send it.

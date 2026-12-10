@@ -54,7 +54,7 @@ if ! guest_pid >/dev/null; then
     say "the guest is not running; starting it"
     "$QNX_SCRIPT_DIR/start-guest.sh"
 fi
-say "watching $GUEST_SERIAL_LOG: restart after $minutes min without a new line, or if QEMU dies; finished when the console prints '$done_text'"
+say "watching $(show_path "$GUEST_SERIAL_LOG"): restart after $minutes min without a new line, or if QEMU dies; finished when the console prints '$done_text'"
 start_work "$@"
 restarts=0
 while :; do

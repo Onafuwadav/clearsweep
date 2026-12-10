@@ -43,8 +43,15 @@ static long verify(const char *name, int *open_errno)
 static unsigned char *create_filled(const char *name)
 {
     int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
-    if (fd == -1 || ftruncate(fd, SIZE) != 0) {
-        perror("shm_open/ftruncate");
+    if (fd == -1) {
+        perror("shm_open");
+        return NULL;
+    }
+    if (ftruncate(fd, SIZE) != 0) {
+        perror("ftruncate");
+        // The object was created here, so it is removed here
+        close(fd);
+        shm_unlink(name);
         return NULL;
     }
     unsigned char *p = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);

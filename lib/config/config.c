@@ -37,8 +37,8 @@ static int known_process(const char *s, size_t len)
     return 0;
 }
 
-// Returns 0 if key is "process.key" (letters, digits and '_', parts starting with a letter),
-// -1 if malformed, -2 if well formed but the process is unknown.
+// Returns 0 if s[0..len) is one key part: lower-case letters, digits and '_', starting with a
+// letter; else -1.
 static int check_part(const char *s, size_t len)
 {
     if (len == 0 || !is_lower(s[0]))
@@ -50,6 +50,8 @@ static int check_part(const char *s, size_t len)
     return 0;
 }
 
+// Returns 0 if key is "process.key" (letters, digits and '_', parts starting with a letter),
+// -1 if malformed, -2 if well formed but the process is unknown.
 static int check_key(const char *key)
 {
     const char *dot = strchr(key, '.');

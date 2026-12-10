@@ -355,15 +355,18 @@ class FixRound1Test(ConvertTestBase):
         for label, exc in cases.items():
             with self.subTest(label):
                 fx = Fixture(tempfile.mkdtemp(dir=self.tmp), default_tiles())
-                with mock.patch.object(convert.subprocess, "run", side_effect=exc):
-                    with self.assertRaisesRegex(convert.ConvertError, "git cannot report the commit"):
+                with mock.patch.object(convert.cs_paths.subprocess, "run", side_effect=exc):
+                    with self.assertRaisesRegex(convert.ConvertError,
+                                                "git cannot report the commit of tools/") as cm:
                         self.run_convert(fx)
+                # No machine folder in the message
+                self.assertNotIn(str(convert.cs_paths.REPO), str(cm.exception))
                 self.assertFalse(os.path.exists(fx.out))
 
     def test_git_printing_no_commit_id_stops(self):
         fx = Fixture(self.tmp, default_tiles())
         done = subprocess.CompletedProcess(["git"], 0, stdout="\n", stderr="")
-        with mock.patch.object(convert.subprocess, "run", return_value=done):
+        with mock.patch.object(convert.cs_paths.subprocess, "run", return_value=done):
             self.assert_stops(fx, "not a commit id")
 
     def test_git_commit_is_never_unknown(self):

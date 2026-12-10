@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +35,17 @@ int main(int argc, char **argv)
     while ((opt = getopt(argc, argv, "f:t:S:m:C:R:xz")) != -1) {
         switch (opt) {
         case 'f': frames = optarg; break;
-        case 't': tile = atoi(optarg); break;
+        case 't': {
+            char *end;
+            errno = 0;
+            long v = strtol(optarg, &end, 10);
+            if (end == optarg || *end || errno == ERANGE || v < 0 || v > INT_MAX) {
+                fprintf(stderr, "af_client: -t takes a tile number, 0 or more\n");
+                return usage();
+            }
+            tile = (int)v;
+            break;
+        }
         case 'S': stack = optarg; break;
         case 'm': method_name = optarg; break;
         case 'C': centre = atof(optarg); have_c = 1; break;
@@ -43,6 +54,10 @@ int main(int argc, char **argv)
         case 'z': move_z = 1; break;
         default: return usage();
         }
+    }
+    if (!method_name) {
+        fprintf(stderr, "af_client: -m <method> is required\n");
+        return usage();
     }
     int method = sweep_method_from_name(method_name);
     if (!frames || (tile < 0) == !stack || !method || optind != argc)
