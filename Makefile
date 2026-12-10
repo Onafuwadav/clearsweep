@@ -183,6 +183,8 @@ QBUILD  := $(BUILD)/qnx
 # QNX functions.
 QCFLAGS := -Vgcc_ntox86_64 -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror -O2 -g -Iinclude
 QLDLIBS := -lm
+# Extra libraries for one program: httpd's sockets are in libsocket.
+QLDLIBS_httpd := -lsocket
 
 # lib/ is built once more for QNX, into one archive that every QNX program links against.
 Q_LIB_OBJ := $(patsubst %.c,$(QBUILD)/%.o,$(LIB_SRC))
@@ -233,7 +235,7 @@ $(QBUILD)/tools/qnx/%: $(QBUILD)/tools/qnx/%.o $(Q_LIB)
 .SECONDEXPANSION:
 $(QBUILD)/bin/%: $$(foreach f,$$(wildcard src/$$*/*.c),$(QBUILD)/$$(basename $$f).o) $(Q_LIB)
 	@mkdir -p $(dir $@)
-	$(QCC) $(QCFLAGS) $(filter %.o,$^) $(Q_LIB) -o $@ $(QLDLIBS)
+	$(QCC) $(QCFLAGS) $(filter %.o,$^) $(Q_LIB) -o $@ $(QLDLIBS) $(QLDLIBS_$*)
 
 # Copies the QNX test programs into the guest and runs them there.
 qnx-test: qnx

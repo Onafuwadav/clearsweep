@@ -426,7 +426,7 @@ struct cs_superd_counters {
 _Static_assert(sizeof(struct cs_superd_counters) == 32, "cs_superd_counters layout");
 
 // ---- The stats ring: focusd's frame and sweep-end records, for httpd; one writer, any readers
-// Header, then slot_count slots of record_size bytes. Record n (from 1) goes in slot n % slot_count.
+// Header, then slot_count slots of record_size bytes; record n (from 1) is in slot n % slot_count.
 #define CS_STATS_NAME    "/clearsweep-stats"
 // The bytes "CCSTATS1"
 #define CS_STATS_MAGIC   UINT64_C(0x3153544154534343)

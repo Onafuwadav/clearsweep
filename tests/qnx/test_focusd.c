@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "clearsweep.h"
+#include "../../lib/stats/stats.h"
 #include "../../lib/sweep/sweep.h"
 #include "../../lib/tiles/tiles.h"
 
@@ -31,6 +32,7 @@
 #define REFERENCE "results/reference-focus.csv"
 #define STORE "/cs-test-focusd-frames"
 #define PING_SHM "/cs-test-focusd-pings"
+#define STATS_SHM "/cs-test-focusd-stats"
 #define RUNINFO "tests/fixtures/run-info.txt"
 #define FOCUSD_PATH "/dev/name/local/" CS_FOCUSD_NAME
 // scand's priority
@@ -491,12 +493,66 @@ static void stop_all(void)
     if (staged_pid > 0) { kill(staged_pid, SIGTERM); wait_exit(staged_pid, NULL); }
     shm_unlink(STORE);
     shm_unlink(PING_SHM);
+    shm_unlink(STATS_SHM);
 }
 
-static pid_t start_focusd(const char *conf, const char *logdir, const char *tag)
+// ---- the stats ring ---------------------------------------------------------------------------
+
+// Takes focusd's ring, mapped read-only, and its stop line; checks every record against the
+// replies in sent[]: one sweep end each, matching, and frame records whose scores match.
+static void check_ring(const struct cs_stats_header *ring, const char *focusd_out)
+{
+    static struct cs_stats_entry recs[CS_STATS_SLOTS];
+    struct stats_reader rd = { 1 };
+    uint64_t missed = 0;
+    int n = 0;
+    while (n < CS_STATS_SLOTS && stats_reader_next(&rd, ring, &recs[n], &missed) ==
+           STATS_READ_GOT)
+        n++;
+    uint64_t count = stats_ring_count(ring);
+    CHECK(missed == 0 && (uint64_t)n == count && n > 0, "the ring holds %d records, all read "
+          "in order from record 1 (write_count %llu, %llu missed)", n, (unsigned long long)count,
+          (unsigned long long)missed);
+    char want[96];
+    snprintf(want, sizeof want, "stats ring: %d records written; write time median", n);
+    CHECK(strstr(focusd_out, want) != NULL, "focusd's stop line says '%s ...'", want);
+
+    int ends = 0, bad_end = 0, bad_frames = 0;
+    for (int i = 0; i < nsent; i++) {
+        const struct cs_af_reply *r = &sent[i].r;
+        int found = 0, frames = 0, scored = 0, wrong_method = 0;
+        for (int j = 0; j < n; j++) {
+            const struct cs_stats_entry *e = &recs[j];
+            if (e->sweep_id != r->sweep_id)
+                continue;
+            wrong_method += e->method != sent[i].method;
+            if (e->kind == CS_STATS_KIND_SWEEP_END) {
+                found++;
+                int peak_ok = r->status == CS_AF_OK ? e->peak_z_um == r->peak_z_um
+                                                    : isnan(e->peak_z_um);
+                if (!peak_ok || e->status != r->status || e->t_taken_ns != r->t_taken_ns ||
+                    e->frames_used != r->frames_used || e->frames_missed != r->frames_missed)
+                    bad_end++;
+            } else if (e->kind == CS_STATS_KIND_FRAME) {
+                frames++;
+                scored += isfinite(e->score);
+            }
+        }
+        ends += found == 1;
+        if (frames > r->frames_captured || scored != r->frames_used || wrong_method)
+            bad_frames++;
+    }
+    CHECK(ends == nsent && bad_end == 0, "one sweep-end record per reply (%d of %d), each with "
+          "the reply's status, peak, time and frame counts (%d differ)", ends, nsent, bad_end);
+    CHECK(bad_frames == 0, "every sweep's frame records carry its method, are no more than its "
+          "captures, and as many have a score as it used (%d sweeps differ)", bad_frames);
+}
+
+static pid_t start_focusd(const char *conf, const char *logdir, const char *tag,
+                          const char *stats)
 {
     char *fa[] = { "./bin/focusd", "-c", (char *)conf, "-s", STORE, "-o", (char *)logdir, "-r",
-                   RUNINFO, "-p", PING_SHM, NULL };
+                   RUNINFO, "-p", PING_SHM, "-R", (char *)stats, NULL };
     pid_t pid = start_prog(fa, tag);
     if (wait_path(FOCUSD_PATH, pid) != 0) {
         char p[256];
@@ -609,10 +665,26 @@ int main(void)
     }
     camd_pid = camd_pid_from(WORK "/superd.out");
     CHECK(camd_pid > 0, "superd built the store and started camd, pid %d", (int)camd_pid);
-    focusd_pid = start_focusd(WORK "/main.conf", WORK "/log", "focusd");
+    focusd_pid = start_focusd(WORK "/main.conf", WORK "/log", "focusd", STATS_SHM);
     if (focusd_pid <= 0) {
         stop_all();
         return 1;
+    }
+    // Mapped now, so the records stay readable after focusd removes the name when it stops.
+    const struct cs_stats_header *ring = NULL;
+    {
+        int fd = shm_open(STATS_SHM, O_RDONLY, 0);
+        struct stat rst;
+        void *p = MAP_FAILED;
+        if (fd != -1 && fstat(fd, &rst) == 0 && rst.st_size > 0)
+            p = mmap(NULL, (size_t)rst.st_size, PROT_READ, MAP_SHARED, fd, 0);
+        if (fd != -1)
+            close(fd);
+        if (p != MAP_FAILED && stats_ring_check(p, (size_t)rst.st_size) == STATS_OK)
+            ring = p;
+        CHECK(ring != NULL && (rst.st_mode & 0777) == 0644, "focusd made its stats ring %s, "
+              "mode %o (expected 0644), and it holds a valid ring header", STATS_SHM,
+              ring ? (unsigned)(rst.st_mode & 0777) : 0u);
     }
     read_file(WORK "/focusd.out", file_buf, sizeof file_buf);
     printf("%s", file_buf);
@@ -712,11 +784,28 @@ int main(void)
     read_file(WORK "/focusd.out", file_buf, sizeof file_buf);
     printf("%s", file_buf);
     check_csvs(WORK "/log");
+    if (ring) {
+        printf("== focusd's stats ring\n");
+        read_file(WORK "/focusd.out", file_buf, sizeof file_buf);
+        check_ring(ring, file_buf);
+        struct stat gone;
+        CHECK(stat("/dev/shmem" STATS_SHM, &gone) == -1, "focusd removed the ring's name when it "
+              "stopped");
+    }
 
-    printf("== stop-and-go on USAF/11, in a second focusd with focusd.stopgo_step_um = 6\n");
+    printf("== stop-and-go on USAF/11, in a second focusd with focusd.stopgo_step_um = 6 and a "
+           "stats ring name too long to create\n");
     nsent = 0;
-    focusd_pid = start_focusd(WORK "/usaf-stopgo.conf", WORK "/log2", "focusd2");
+    // Longer than any path QNX takes (shm_open() fails ENAMETOOLONG), so the ring cannot be made.
+    static char long_name[2000];
+    long_name[0] = '/';
+    memset(long_name + 1, 'x', sizeof long_name - 2);
+    focusd_pid = start_focusd(WORK "/usaf-stopgo.conf", WORK "/log2", "focusd2", long_name);
     if (focusd_pid > 0) {
+        read_file(WORK "/focusd2.out", file_buf, sizeof file_buf);
+        CHECK(strstr(file_buf, "carrying on without it") != NULL &&
+              strstr(file_buf, "; stats ring none") != NULL, "focusd 2 said once that it has "
+              "no stats ring and started anyway");
         check_method(&usaf, CS_METHOD_STOPGO);
         kill(focusd_pid, SIGTERM);
         code = wait_exit(focusd_pid, NULL);
@@ -724,6 +813,8 @@ int main(void)
         CHECK(code == 0, "focusd 2 exited %d (expected 0)", code);
         read_file(WORK "/focusd2.out", file_buf, sizeof file_buf);
         printf("%s", file_buf);
+        CHECK(strstr(file_buf, "stats ring: none, so no records written") != NULL,
+              "focusd 2's stop line says it wrote no records");
         char path[128];
         snprintf(path, sizeof path, WORK "/log2/focusd-sweep.csv");
         int n = csv_rows(path, rows, 4096, "focusd-sweep");
