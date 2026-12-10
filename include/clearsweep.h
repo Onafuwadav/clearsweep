@@ -207,10 +207,13 @@ _Static_assert(sizeof(struct cs_store_frame) == 16, "cs_store_frame layout");
 _Static_assert(sizeof(struct cs_store_header) == 64 + 24 * 128 + 16 * 2048,
                "cs_store_header layout");
 
-// ---- camd: the simulated camera Frame k is exposed at t0 + k * T; its image is the plane nearest
-// the stage's true z then. No reply carries z.
-#define CS_PATH_CAM "/dev/cam0"
+// ---- camd: the simulated camera
+
+// Frame k is exposed at t0 + k * T; its image is the plane nearest the stage's true z then. No
+// reply carries z.
+
 // For focusd, inspectd, superd and csctl; created for root only (mode 0600).
+#define CS_PATH_CAM "/dev/cam0"
 
 // camd uses codes 0x20 to 0x2F of the _DCMD_MISC class.
 #define CS_CAMD_DCMD_BASE 0x20
@@ -256,18 +259,19 @@ union cs_capture_msg {
 };
 
 #ifdef __QNX__
-// __DION: no data either way.
 #define CS_DCMD_GET_CLOCK      __DIOF(_DCMD_MISC,  CS_CAMD_DCMD_BASE + 0, struct cs_clock)
 #define CS_DCMD_CAPTURE_LATEST __DIOTF(_DCMD_MISC, CS_CAMD_DCMD_BASE + 1, union cs_capture_msg)
-// PING: camd answers EOK at once; superd's liveness check.
+// PING: camd answers EOK at once; superd's liveness check. __DION: no data either way.
 #define CS_DCMD_PING           __DION(_DCMD_MISC,  CS_CAMD_DCMD_BASE + 2)
 #endif
 
 _Static_assert(sizeof(struct cs_clock) == 16, "cs_clock layout");
 _Static_assert(sizeof(union cs_capture_msg) == 40, "cs_capture_msg layout");
 
-// ---- focusd: the focus controller A name_attach() server, not a resource manager; one AUTOFOCUS
-// at a time, the reply's status holds errors.
+// ---- focusd: the focus controller
+
+// A name_attach() server, not a resource manager; one AUTOFOCUS at a time, the reply's status
+// holds errors.
 #define CS_FOCUSD_NAME "clearsweep-focusd"
 
 // Above QNX's I/O message range (_IO_BASE 0x100 to _IO_MAX 0x1FF), which name_open()'s own
@@ -373,8 +377,10 @@ struct cs_fault_in {
 
 _Static_assert(sizeof(struct cs_fault_in) == 24, "cs_fault_in layout");
 
-// ---- superd: supervision Replies to WAIT_CAMERA_OK only after a ping sent after the request is
-// answered, restarting camd if it misses.
+// ---- superd: supervision
+
+// Replies to WAIT_CAMERA_OK only after a ping sent after the request is answered, restarting camd
+// if it misses.
 #define CS_SUPERD_NAME "clearsweep-superd"
 
 // Above QNX's I/O message range, as CS_FOCUSD_MSG_AUTOFOCUS.

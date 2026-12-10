@@ -137,7 +137,7 @@ struct focus_result {
     double peak_z;
 };
 
-// Takes n frames' z (µm, distinct), scores and guard verdicts; fits the peak into *r, and marks
+// Takes n frames' z (µm, distinct), scores and guard verdicts; fits the peak into *out, and marks
 // the frames used in in_fit if not NULL. Returns FOCUS_EINVAL on bad arguments or n out of range.
 int focus_fit(const struct focus_params *p, const double *z, const double *score,
               const uint8_t *accepted, int n, uint8_t *in_fit, struct focus_result *out);

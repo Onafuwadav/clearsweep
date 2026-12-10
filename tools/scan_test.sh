@@ -46,7 +46,7 @@ for s in $SCANS; do
     fi
 done
 
-# The four scans shared one frame store; remove it, so it does not keep about 500 MB of the
+# The scans share one frame store; remove it, so it does not keep about 500 MB of the
 # guest's memory (/dev/shmem is RAM).
 "$QNX_SCRIPT_DIR/guest.sh" "rm -f /dev/shmem/cs-scan-test-frames" >/dev/null
 

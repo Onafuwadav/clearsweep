@@ -991,7 +991,6 @@ static void write_csvs(void)
 
 // Waits for SIGTERM or SIGINT as plain events and turns the first into a pulse, so nothing runs in
 // a signal handler.
-
 static void *stop_thread(void *arg)
 {
     sigset_t *sigs = arg;

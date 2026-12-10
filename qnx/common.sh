@@ -164,9 +164,8 @@ vmdk_check() {
     return 0
 }
 
-# vmdk_write <descriptor>: replaces the descriptor with a known-good one sized from disk-qemu
-# beside it, keeping the old one as <descriptor>.bak. Reads only the data file's size.
-# Dies if that size is not whole sectors or the written descriptor fails vmdk_check.
+# vmdk_write <descriptor>: replaces it with a good one sized from disk-qemu beside it, saving the old
+# one as .bak unless a .bak exists. Dies on a part-sector size or if the new one fails vmdk_check.
 vmdk_write() {
     local desc=$1 data data_bytes problem kept=""
     data=$(dirname "$desc")/disk-qemu

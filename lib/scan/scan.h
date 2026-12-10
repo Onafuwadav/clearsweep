@@ -111,7 +111,7 @@ int scan_progress_parse(struct scan_progress *p, const char *text, char *err, si
 int scan_progress_same_scan(const struct scan_progress *a, const struct scan_progress *b);
 
 // path, text -> path replaced so a crash leaves the whole old or whole new file (temp, rename).
-// SCAN_EIO with err set; the old file then stays and the temp file is removed.
+// SCAN_EIO with err set: the old file stays, or, if only the folder sync failed, the new one.
 int scan_save_atomic(const char *path, const char *text, size_t len, char *err, size_t err_len);
 
 #endif

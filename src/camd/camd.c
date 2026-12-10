@@ -38,7 +38,6 @@
 #define OCB_MAX 32
 
 // Per-connection state, so focusd's missed count never changes on inspectd's requests.
-
 struct cam_ocb {
     // The library's part; must come first
     iofunc_ocb_t hdr;
@@ -646,7 +645,7 @@ int main(int argc, char **argv)
         return fail_msg("pthread_sigmask failed"), 1;
 
     // A core-file limit of 0: the dumper would otherwise write the 530 MB store to /data on each
-    // crash fault, delaying the death's report by about 2 s.
+    // crash fault, delaying the death's report.
     struct rlimit no_core = { 0, 0 };
     if (setrlimit(RLIMIT_CORE, &no_core) == -1)
         return fail_msg("setrlimit(RLIMIT_CORE, 0): %s", strerror(errno)), 1;

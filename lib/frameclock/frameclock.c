@@ -42,7 +42,8 @@ int64_t frameclock_jitter_ns(uint64_t seed, int64_t k, int64_t jitter_ns)
     double u = (double)(x >> 11) * (1.0 / 9007199254740992.0);
     int64_t span = 2 * jitter_ns + 1;
     int64_t v = (int64_t)floor(u * (double)span);
-    // Cannot happen for J below 2^51; kept so the range holds for any J
+    // Cannot happen while 2J + 1 is below 2^53, where a double holds it exactly; kept so the range
+    // holds for larger J
     if (v >= span)
         v = span - 1;
     return v - jitter_ns;
