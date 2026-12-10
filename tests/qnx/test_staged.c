@@ -468,9 +468,12 @@ static void test_move_xy(void)
     // A client that gives up while staged holds its MOVE_XY: TimerTimeout() of 50 ms.
     uint64_t deadline = 50 * MS;
     t = now_ns();
-    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &deadline, NULL);
-    rc = cmd_move_xy(fd_focus, 6, &out);
+    int armed = TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL,
+                             &deadline, NULL);
+    rc = armed == -1 ? errno : cmd_move_xy(fd_focus, 6, &out);
     dt = now_ns() - t;
+    CHECK(armed != -1, "TimerTimeout() for the 50 ms deadline: %s", armed == -1 ? ename(rc)
+                                                                               : "armed");
     CHECK(rc == EINTR && dt < 100 * MS, "MOVE_XY to tile 6 with a 50 ms deadline: %s after "
           "%.2f ms (expected EINTR at about 50 ms)", ename(rc), (double)dt / 1e6);
     usleep(300000);

@@ -27,6 +27,8 @@ enum sweep_frame_status {
     SWEEP_DARK,
     // Dropped by Flow B with ramps dropped
     SWEEP_RAMP,
+    // An error reply other than server-gone (such as ENODATA): neither a timeout nor a missed frame
+    SWEEP_ERROR,
     SWEEP_N_STATUS
 };
 

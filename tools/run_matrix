@@ -7,7 +7,7 @@ LIMIT_MIN_m2=8
 LIMIT_MIN_m3=32
 LIMIT_MIN_m4=31
 LIMIT_MIN_m5=7
-M4_SWEEPS=10            # plan, measurement 4: 3 repeats x 10 sweeps
+M4_SWEEPS=10            # measurement 4: 3 repeats x 10 sweeps
 STORE=/cs-matrix-frames
 PINGS=/cs-matrix-pings
 # Test hooks, never set in the guest: RUN_MATRIX_TEST_DEV moves the paths the programs make;

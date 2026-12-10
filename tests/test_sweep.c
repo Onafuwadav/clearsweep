@@ -33,6 +33,7 @@ int main(void)
     CHECK(strcmp(sweep_frame_status_name(SWEEP_REPEAT), "repeat") == 0);
     CHECK(strcmp(sweep_frame_status_name(SWEEP_DARK), "dark") == 0);
     CHECK(strcmp(sweep_frame_status_name(SWEEP_RAMP), "ramp") == 0);
+    CHECK(strcmp(sweep_frame_status_name(SWEEP_ERROR), "error") == 0);
     CHECK(sweep_frame_status_name(-1) == NULL);
     CHECK(sweep_frame_status_name(SWEEP_N_STATUS) == NULL);
     CHECK(strcmp(sweep_method_name(CS_METHOD_CLEARSWEEP), "clearsweep") == 0);

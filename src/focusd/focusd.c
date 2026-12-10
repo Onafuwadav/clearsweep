@@ -133,8 +133,11 @@ static int load_settings(const char *path, struct settings *s)
         !(s->clock_deadline_ms > 0 && s->clock_deadline_ms <= 10000) ||
         !(s->pulse_margin_ms >= 0 && s->pulse_margin_ms <= 100) ||
         !(s->reconnect_max_ms >= 0 && s->reconnect_max_ms <= 600000))
-        return fail_msg("config: %s: a focusd.* value is out of range (see focusd in README_info.md)",
-                        cfg.name);
+        return fail_msg("config: %s: a focusd.* value is out of range (sweep_speed_um_s above 0 "
+                        "up to 1000; takeup_um above 0 up to 1000; stopgo_step_um above 0 up to "
+                        "100; settle_ms 0 to 10000; deadline_periods above 0 up to 100; "
+                        "clock_deadline_ms above 0 up to 10000; pulse_margin_ms 0 to 100; "
+                        "reconnect_max_ms 0 to 600000)", cfg.name);
     s->settle_ns = llround(s->settle_ms * 1e6);
     s->clock_deadline_ns = llround(s->clock_deadline_ms * 1e6);
     s->pulse_margin_ns = llround(s->pulse_margin_ms * 1e6);
@@ -496,7 +499,7 @@ static struct frame_row *capture(struct sweep_track *tr, int64_t deadline_ns, in
         // request ends with ERROR and its rows are dropped.
         *fault = CS_AF_ERROR;
         *err = rc;
-        r->status = SWEEP_TIMEOUT;
+        r->status = SWEEP_ERROR;
         return r;
     }
     r->status = (int8_t)st;
@@ -581,7 +584,10 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
     int64_t T = o->clk.period_ns;
     // The capture count must fit the fit's arrays: range / speed in frames, plus one at each end.
     double n_est = range / set.sweep_speed_um_s * 1e9 / (double)T + 2;
-    if (!(T > 0) || n_est > MAX_CAPTURES) {
+    int64_t deadline = llround(set.deadline_periods * (double)T);
+    struct sweep_track tr;
+    if (!(T > 0) || n_est > MAX_CAPTURES ||
+        sweep_track_init(&tr, deadline, LATE_RUN_MAX) != SWEEP_OK) {
         o->status = CS_AF_ERROR;
         o->err = EINVAL;
         return;
@@ -609,9 +615,6 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
     // exposure.
     int64_t k_first = sweep_first_frame_from(o->clk.t0_ns, T, plan.t0_ns);
     int64_t k_last = sweep_last_frame_to(o->clk.t0_ns, T, plan.t_end_ns);
-    int64_t deadline = llround(set.deadline_periods * (double)T);
-    struct sweep_track tr;
-    sweep_track_init(&tr, deadline, LATE_RUN_MAX);
     int fault = 0, err = 0;
     if (set_timer(frame_timer, frameclock_t_k(o->clk.t0_ns, T, k_first) + set.pulse_margin_ns,
                   T) == -1) {
@@ -699,7 +702,11 @@ static void run_stopgo(double centre, double range, struct outcome *o)
     int64_t T = o->clk.period_ns;
     int64_t deadline = llround(set.deadline_periods * (double)T);
     struct sweep_track tr;
-    sweep_track_init(&tr, deadline, LATE_RUN_MAX);
+    if (!(T > 0) || sweep_track_init(&tr, deadline, LATE_RUN_MAX) != SWEEP_OK) {
+        o->status = CS_AF_ERROR;
+        o->err = EINVAL;
+        return;
+    }
 
     if ((rc = takeup(zs[0])) != EOK) {
         o->status = CS_AF_ERROR;

@@ -2,12 +2,14 @@
 # Frames' blood tiles -> each tile's sharpest plane (Brenner) and snake-order neighbour z gaps.
 import argparse
 import os
-import re
 import statistics
-import subprocess
 import sys
 
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# noqa: E402  (tools/ is not a package)
+import cs_paths
 
 DESCRIPTION = 'Neighbouring-tile focus check (host check, not run on QNX).'
 
@@ -15,7 +17,6 @@ STACK = "tile_example"
 FIRST_LINE_CSV = "# ClearSweep neighbouring-tile focus check, written by tools/neighbour_check.py"
 FIRST_LINE_MD = "# Neighbouring-tile focus check"
 INDEX_COLUMNS = ["stack", "tile_x", "tile_y", "plane", "z_steps", "z_um", "width", "height", "file"]
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 BRENNER_TEXT = ("sum over every row r and column c = 0..W-3 of (I[r,c+2] - I[r,c])^2, "
                 "8-bit grey, 64-bit integers, no threshold (Brenner et al. 1976)")
 
@@ -180,18 +181,7 @@ def analyse(tiles, scores_of, um_per_step, row_axis="y", threshold_um=2.0):
 
 # Commit of the repository this script lives in, with -dirty if files are changed.
 def git_commit():
-    here = os.path.dirname(os.path.abspath(__file__))
-    try:
-        sha = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True,
-                             text=True, check=True).stdout.strip()
-        # --no-optional-locks: do not let git refresh (write) its own index file.
-        dirty = subprocess.run(["git", "--no-optional-locks", "-C", here, "status", "--porcelain"],
-                               capture_output=True, text=True, check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError) as e:
-        raise CheckError(f"git cannot report the commit of {here}: {e}") from None
-    if not SHA_RE.match(sha):
-        raise CheckError(f"git rev-parse HEAD printed {sha!r}, not a commit id")
-    return sha + ("-dirty" if dirty else "")
+    return cs_paths.git_commit(CheckError)
 
 
 # A number for the output files; None becomes an empty field.
@@ -316,12 +306,18 @@ def run(frames_dir, out_dir, row_axis="y", threshold_um=2.0, um_per_step=None, c
     return records, counts
 
 
+# A path for printing: relative to the repo, or its file name alone outside it.
+def shown_path(path):
+    p = os.path.abspath(path)
+    rel = os.path.relpath(p, cs_paths.REPO)
+    return os.path.basename(p) if rel == ".." or rel.startswith(".." + os.sep) else rel
+
+
 def main(argv=None):
-    here = os.path.dirname(os.path.abspath(__file__))
     p = argparse.ArgumentParser(description=DESCRIPTION)
     p.add_argument("--frames", required=True, help="folder written by tools/convert.py")
-    p.add_argument("--out", default=os.path.join(os.path.dirname(here), "results"),
-                   help="folder for neighbour_check.csv and .md (default: results/)")
+    p.add_argument("--out", default="results",
+                   help="folder for neighbour_check.csv and .md (default: results)")
     p.add_argument("--row-axis", choices=["x", "y"], default="y",
                    help="tiles sharing this coordinate form one snake row (default y)")
     p.add_argument("--threshold-um", type=float, default=2.0,
@@ -338,7 +334,7 @@ def main(argv=None):
           f"pairs over {a.threshold_um} um: {counts['pairs_over_threshold']}, "
           f"sharpest at lowest/highest z: {counts['sharpest_at_lowest_z']}/"
           f"{counts['sharpest_at_highest_z']}")
-    print(f"wrote {os.path.join(a.out, 'neighbour_check.csv')} and neighbour_check.md")
+    print(f"wrote {shown_path(os.path.join(a.out, 'neighbour_check.csv'))} and neighbour_check.md")
     return 0
 
 

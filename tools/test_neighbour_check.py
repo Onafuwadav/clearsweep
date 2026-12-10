@@ -261,8 +261,17 @@ class EndToEndTest(TempDirTest):
             rc = nc.main(["--frames", self.frames, "--out", self.out])
         self.assertEqual(rc, 0)
         self.assertIn("pairs over 2.0 um: 2", buf.getvalue())
+        # The temporary folder is outside the repo, so only the file name is printed.
+        self.assertIn("wrote neighbour_check.csv and neighbour_check.md", buf.getvalue())
         self.assertTrue(os.path.isfile(os.path.join(self.out, "neighbour_check.csv")))
         self.assertTrue(os.path.isfile(os.path.join(self.out, "neighbour_check.md")))
+
+
+    def test_shown_path_is_repo_relative(self):
+        inside = os.path.join(str(nc.cs_paths.REPO), "build", "neighbour", "neighbour_check.csv")
+        self.assertEqual(nc.shown_path(inside), os.path.join("build", "neighbour",
+                                                             "neighbour_check.csv"))
+        self.assertEqual(nc.shown_path("/elsewhere/x/neighbour_check.csv"), "neighbour_check.csv")
 
 
 class StopsTest(TempDirTest):

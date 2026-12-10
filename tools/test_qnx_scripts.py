@@ -36,6 +36,10 @@ BAD_VMDKS = {
                        "cut off"),
     "wrong sector count": (GOOD_VMDK.replace("RW 4 ", "RW 5 "), "says 5 sectors"),
     "over 512 bytes": (GOOD_VMDK + "#" * 400 + "\n", "more than 512"),
+    "two CID": (GOOD_VMDK.replace("CID=fffffffe\n", "CID=fffffffe\n" * 2), "more than one CID="),
+    "no createType": (GOOD_VMDK.replace('createType="monolithicFlat"\n', ""), "no createType"),
+    "two extents": (GOOD_VMDK.replace('RW 4 FLAT "disk-qemu" 0\n', 'RW 4 FLAT "disk-qemu" 0\n' * 2),
+                    "more than one extent line"),
 }
 
 
@@ -191,6 +195,9 @@ class GuestScriptTests(unittest.TestCase):
         # An old modification time, so a write to the data file would show.
         os.utime(data, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
         desc = data + ".vmdk"
+        # A fresh image has no backup from an earlier case.
+        if os.path.exists(desc + ".bak"):
+            os.remove(desc + ".bak")
         with open(desc, "w") as f:
             f.write(vmdk_text)
         return desc, data
@@ -249,6 +256,24 @@ class GuestScriptTests(unittest.TestCase):
                 with open(data, "rb") as f:
                     self.assertEqual(f.read(), data_bytes)
                 self.assertEqual(os.stat(data).st_mtime_ns, data_mtime)
+
+    def test_vmdk_check_reads_sector_count_as_decimal(self):
+        # 10 sectors written "010": read as octal it would be 8 and fail.
+        desc, _ = self.make_fake_image(GOOD_VMDK.replace("RW 4 ", "RW 010 "), data_bytes=5120)
+        r = self.vmdk_check(desc)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_fix_vmdk_keeps_an_existing_backup(self):
+        desc, _ = self.make_fake_image(BAD_VMDKS["two CID"][0])
+        with open(desc + ".bak", "w") as f:
+            f.write("earlier backup\n")
+        r = self.run_script("fix-vmdk.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("already exists and is kept", r.stdout)
+        with open(desc + ".bak") as f:
+            self.assertEqual(f.read(), "earlier backup\n")
+        with open(desc) as f:
+            self.assertEqual(f.read(), GOOD_VMDK)
 
     def test_fix_vmdk_refuses_part_sectors(self):
         bad = BAD_VMDKS["two parentCID"][0]

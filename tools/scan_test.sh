@@ -56,8 +56,9 @@ mkdir -p "$out"
 if ! scp -rpq "${SSH_COMMON_OPTS[@]}" -P "$GUEST_SSH_PORT" "root@127.0.0.1:$gdir/out/." "$out/"; then
     echo "tools/scan_test.sh: could not copy the run folders from the guest" >&2
     failed=$((failed + 1))
+else
+    echo "tools/scan_test.sh: run folders copied to $(show_path "$out")"
 fi
-echo "tools/scan_test.sh: run folders copied to $out"
 
 if ! python3 "$REPO_DIR/tools/check_results.py" "$out"; then
     echo "tools/scan_test.sh: CSVs failed tools/check_results.py" >&2

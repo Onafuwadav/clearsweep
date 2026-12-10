@@ -35,6 +35,9 @@
 // Rows kept for each CSV; a 128-tile scan with retries fits
 #define ROWS_MAX          4096
 #define ROW_LEN           192
+// scan_progress_format() refused the record; takes the text buffer's size in bytes
+#define PROGRESS_REFUSED  "progress record refused: a name holds a space or line break, a " \
+                          "count is out of range, or the text is over %zu bytes"
 
 // About 90 KB: kept off the stack
 static struct config cfg;
@@ -337,7 +340,7 @@ int main(int argc, char **argv)
     prog.tiles = (int)set.tiles;
     prog.next_pos = 1;
     int resumed = 0;
-    char text[1024], err[SCAN_ERR_LEN];
+    char text[1024], err[SCAN_ERR_LEN] = "";
     FILE *pf = fopen(progress_path, "r");
     if (pf) {
         size_t n = fread(text, 1, sizeof text - 1, pf);
@@ -424,8 +427,9 @@ int main(int argc, char **argv)
     // The progress file exists from the start, so a scand killed during its first tile still finds
     // its own scan when it is started again.
     if (!resumed) {
-        if (scan_progress_format(&prog, text, sizeof text) != SCAN_OK ||
-            scan_save_atomic(progress_path, text, strlen(text), err, sizeof err) != SCAN_OK)
+        if (scan_progress_format(&prog, text, sizeof text) != SCAN_OK)
+            return fail_msg(PROGRESS_REFUSED, sizeof text), 1;
+        if (scan_save_atomic(progress_path, text, strlen(text), err, sizeof err) != SCAN_OK)
             return fail_msg("saving progress: %s", err), 1;
     }
     printf("scand: %s: pid %d, priority %d; %s scan of %lld %s tiles in snake order, method "
@@ -608,9 +612,11 @@ int main(int argc, char **argv)
                 break;
             }
             prog.next_pos = pos + 1;
-            if (scan_progress_format(&prog, text, sizeof text) != SCAN_OK ||
-                scan_save_atomic(progress_path, text, strlen(text), err, sizeof err) !=
-                    SCAN_OK) {
+            if (scan_progress_format(&prog, text, sizeof text) != SCAN_OK) {
+                fail_msg(PROGRESS_REFUSED, sizeof text);
+                rc = 1;
+            } else if (scan_save_atomic(progress_path, text, strlen(text), err, sizeof err) !=
+                       SCAN_OK) {
                 fail_msg("saving progress: %s", err);
                 rc = 1;
             }

@@ -258,7 +258,8 @@ static int on_xy_pulse(message_context_t *ctp, int code, unsigned flags, void *h
 // until the delay has passed, or an error number.
 static int do_move_xy(resmgr_context_t *ctp, int64_t now, int tile, struct cs_move_xy_out *out)
 {
-    if (stage_busy(now))
+    // A held reply not yet sent also counts as busy, so its client and timer are never replaced
+    if (stage_busy(now) || xy.pending)
         return EBUSY;
     if (tile < 0 || tile >= tiles.n)
         return EINVAL;
@@ -560,6 +561,12 @@ int main(int argc, char **argv)
             return 1;
         if (access(outdir, W_OK) != 0)
             return fail_msg("log folder %s: %s", outdir, strerror(errno)), 1;
+        char path[1024];
+        if (snprintf(path, sizeof path, "%s/staged-move.csv", outdir) >= (int)sizeof path)
+            return fail_msg("log folder name too long: %s", outdir), 1;
+        if (access(path, F_OK) == 0)
+            return fail_msg("%s exists already; staged never overwrites an earlier run's file",
+                            path), 1;
     }
 
     // Blocked before any thread starts, so every thread inherits it and only the stop thread's
@@ -643,32 +650,38 @@ int main(int argc, char **argv)
            outdir ? outdir : "not written (no -o)");
     fflush(stdout);
 
+    int dispatch_err = 0;
     while (!stop_requested) {
         // Wait for one message or pulse, then run its handler.
         dispatch_context_t *got = dispatch_block(ctp);
         if (!got) {
             if (errno == EINTR)
                 continue;
-            return fail_msg("dispatch_block: %s", strerror(errno)), 1;
+            // Leave through the log-writing path below, then exit 1, so no log is lost.
+            dispatch_err = errno;
+            fail_msg("dispatch_block: %s; writing the log and stopping", strerror(errno));
+            break;
         }
         ctp = got;
         dispatch_handler(ctp);
     }
 
-    // Stopped between requests: free a client still waiting for MOVE_XY, then write.
+    // Stopped between requests, or after dispatch_block failed: free a client still waiting for
+    // MOVE_XY, then write.
     if (xy.pending) {
         MsgError(xy.rcvid, EINTR);
         xy.pending = 0;
     }
-    int rc = 0;
+    int rc = dispatch_err ? 1 : 0, write_failed = 0;
     if (outdir) {
         if (write_csv(outdir, "staged-move.csv", STAMP_STAGED_MOVE, write_move_rows) != 0)
-            rc = 1;
+            write_failed = 1;
         if (log_dropped > 0 &&
             write_csv(outdir, "fault-log-staged.csv", STAMP_FAULT_LOG, write_dropped_row) != 0)
-            rc = 1;
+            write_failed = 1;
+        rc |= write_failed;
         printf("staged: stopped; %ld log rows written to %s/staged-move.csv, %ld dropped%s\n",
-               log_n, outdir, log_dropped, rc ? "; WRITING FAILED" : "");
+               log_n, outdir, log_dropped, write_failed ? "; WRITING FAILED" : "");
     } else {
         printf("staged: stopped; %ld log rows kept, none written (no -o), %ld dropped\n",
                log_n, log_dropped);

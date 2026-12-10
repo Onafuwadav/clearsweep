@@ -141,6 +141,7 @@ int main(int argc, char **argv)
     // Request k is due at t_start + k*T. If a request is late (a long wait before it), the next
     // one is sent at once rather than skipped, so every request is counted.
     const int64_t t_start = bench_now_ns() + BENCH_PERIOD_NS;
+    long n_untimed = 0;
     for (long i = 0; i < s.requests; i++) {
         bench_sleep_until(t_start + (int64_t)i * BENCH_PERIOD_NS);
         struct bench_msg msg = { .type = BENCH_MSG_REQUEST, .seq = (uint32_t)(i + 1) };
@@ -149,8 +150,15 @@ int main(int argc, char **argv)
 
         r->t_send_ns = bench_now_ns();
         // Bounds only the next kernel call, this MsgSend(): ETIMEDOUT past bench.deadline_ms.
-        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL,
-                     &deadline_ns, NULL);
+        if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL,
+                         &deadline_ns, NULL) == -1) {
+            // No deadline: the request is recorded as an error and never sent
+            r->err = errno;
+            r->outcome = 2;
+            r->t_reply_ns = r->t_send_ns;
+            n_untimed++;
+            continue;
+        }
         long st = MsgSend(coid, &msg, sizeof msg, &rep, sizeof rep);
         r->t_reply_ns = bench_now_ns();
         if (st == -1) {
@@ -196,6 +204,11 @@ int main(int argc, char **argv)
             backwards++;
     if (backwards > 0) {
         fprintf(stderr, "client: %ld rows reply before they were sent\n", backwards);
+        failed++;
+    }
+    if (n_untimed > 0) {
+        fprintf(stderr, "client: TimerTimeout() failed for %ld requests; they were not sent\n",
+                n_untimed);
         failed++;
     }
     if (n_error > 0)
