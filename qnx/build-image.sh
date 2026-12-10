@@ -11,8 +11,13 @@ if [ -n "${SECPOL_MODE:-}" ]; then
         die "the measurement guest ($(show_path "$MAIN_GUEST_DIR")) is never built with a policy"
     [ -f "${SECPOL_POLICY:-}" ] || die "SECPOL_MODE needs SECPOL_POLICY=<policy file>"
     # mkqnximage compiles the policy text into the image; open boots unconstrained and records
-    # every rule a process needed, secure enforces the policy.
-    secpol_args=(--secpol="$SECPOL_MODE" --policy="$(cd "$(dirname "$SECPOL_POLICY")" && pwd)/$(basename "$SECPOL_POLICY")")
+    # every rule a process needed, secure enforces the policy. The path is relative to the image
+    # folder mkqnximage runs in, so its output names no machine folder.
+    policy=$(realpath -m --relative-to="$GUEST_IMAGE_DIR" "$SECPOL_POLICY")
+    secpol_args=(--secpol="$SECPOL_MODE" --policy="$policy")
+    # mkqnximage orders its start-up snippets by sorted name, and "~30" must sort after "60" (byte
+    # order) so the policy is loaded before any service starts; other locales ignore the "~".
+    export LC_ALL=C
 fi
 
 guest_lock

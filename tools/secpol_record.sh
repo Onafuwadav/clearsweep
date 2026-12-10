@@ -24,13 +24,18 @@ count() {
 }
 missing=$(count "$out/policy")
 errors=$(count "$out/errors")
+# Errors that name a ClearSweep process type; the rest come from the guest's own services.
+ours=$(grep -cE 'type:(staged|camd|focusd|scand|superd|inspectd|httpd|csctl)_t' "$out/errors" || true)
 echo "secpolgenerate's record copied to $(show_path "$out"): $missing line(s) of missing rules," \
-     "$errors line(s) of errors, $(count "$out/unused") line(s) of unused rules"
-if [ "$missing" -ne 0 ] || [ "$errors" -ne 0 ]; then
+     "$errors line(s) of errors ($ours naming a ClearSweep type), $(count "$out/unused") line(s)" \
+     "of unused rules"
+if [ "$errors" -ne 0 ]; then
+    echo "== errors"
+    grep -v -e '^[[:space:]]*$' -e '^[[:space:]]*#' "$out/errors"
+fi
+if [ "$missing" -ne 0 ] || [ "$ours" -ne 0 ]; then
     echo "== missing rules (policy)"
     cat "$out/policy"
-    echo "== errors"
-    cat "$out/errors"
     exit 1
 fi
 echo "secpol_record.sh: nothing missing"
