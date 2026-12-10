@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# demo.sh start [crash] | stop: the dashboard demo in the guest, served at 127.0.0.1:GUEST_HTTP_PORT.
+# demo.sh start [crash] <frames> | stop: the dashboard demo in the guest; page on GUEST_HTTP_PORT.
 set -euo pipefail
 . "$(dirname "$0")/../qnx/common.sh"
 

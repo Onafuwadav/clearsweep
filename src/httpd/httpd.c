@@ -1,5 +1,4 @@
-// Dashboard server: the page, /status and /stream from the stats ring, progress and counters, and
-// POST /autofocus to focusd; one thread on plain sockets, one log line per request on stdout.
+// Dashboard server, one thread on plain sockets: the page, /status, /stream, POST /autofocus.
 
 #include <errno.h>
 #include <fcntl.h>

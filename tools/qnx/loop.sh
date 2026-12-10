@@ -1,6 +1,4 @@
-# loop.sh, in the guest: start and stop superd (with camd), staged and focusd. Sourced, never run.
-# The caller sets conf, frames, stacks, out, STORE, PINGS, RI and fail first; output goes to
-# $out/<name>.out and CSVs to $out/log.
+# loop.sh, in the guest: starts and stops superd (with camd), staged and focusd; sourced, never run.
 
 # wait_for <path> <pid> <tenths of a second>: wait until <path> exists, while <pid> runs.
 wait_for() {
@@ -40,9 +38,8 @@ stop_prog() {
     fi
 }
 
-# loop_start: superd (its counters, the frame store, camd), staged, then focusd, each in the
-# background with stdin closed, so an SSH session that starts them can end. Sets superd, staged
-# and focusd to their pids; returns 1 after saying why, with anything it started stopped.
+# loop_start: takes conf, frames, stacks, out, STORE, PINGS and RI; starts superd, staged and focusd
+# (stdin closed, output in $out) and sets their pids. Returns 1 after saying why, all stopped.
 loop_start() {
     for p in /dev/focus /dev/cam0 /dev/name/local/clearsweep-focusd \
              /dev/name/local/clearsweep-superd; do

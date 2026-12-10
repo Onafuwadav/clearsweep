@@ -34,9 +34,8 @@ struct http_request {
 #define HTTP_NEED_MORE 0
 #define HTTP_READY     200
 
-// Takes the bytes received so far on a connection; once the head and the whole body are there,
-// fills *r and returns HTTP_READY. Errors: the HTTP status to send (400 malformed, 404 unknown
-// path, 405 method not allowed, 411 POST with no length, 413 head or body too large).
+// Takes the bytes received so far; once the head and whole body are in, fills *r: HTTP_READY.
+// Errors: the status to send: 400 malformed, 404, 405 wrong method, 411 no length, 413 too large.
 int http_parse(const char *buf, size_t len, struct http_request *r);
 
 // Returns the status line's reason phrase for an HTTP status, "Error" for one not used here.
