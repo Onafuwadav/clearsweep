@@ -39,6 +39,8 @@ GUEST_DATA_INODES=${GUEST_DATA_INODES:-20000}
 
 # The guest's SSH port is forwarded to this port on the host, on 127.0.0.1 only.
 GUEST_SSH_PORT=${GUEST_SSH_PORT:-10022}
+# httpd's port in the guest (8080) is forwarded to this port on the host, on 127.0.0.1 only.
+GUEST_HTTP_PORT=${GUEST_HTTP_PORT:-8080}
 # How long start-guest.sh waits for SSH to answer before it gives up, in seconds.
 GUEST_BOOT_WAIT_S=${GUEST_BOOT_WAIT_S:-180}
 

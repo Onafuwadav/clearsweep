@@ -183,6 +183,8 @@ QBUILD  := $(BUILD)/qnx
 # QNX functions.
 QCFLAGS := -Vgcc_ntox86_64 -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror -O2 -g -Iinclude
 QLDLIBS := -lm
+# Extra libraries for one program: httpd's sockets are in libsocket.
+QLDLIBS_httpd := -lsocket
 
 # lib/ is built once more for QNX, into one archive that every QNX program links against.
 Q_LIB_OBJ := $(patsubst %.c,$(QBUILD)/%.o,$(LIB_SRC))
@@ -233,7 +235,7 @@ $(QBUILD)/tools/qnx/%: $(QBUILD)/tools/qnx/%.o $(Q_LIB)
 .SECONDEXPANSION:
 $(QBUILD)/bin/%: $$(foreach f,$$(wildcard src/$$*/*.c),$(QBUILD)/$$(basename $$f).o) $(Q_LIB)
 	@mkdir -p $(dir $@)
-	$(QCC) $(QCFLAGS) $(filter %.o,$^) $(Q_LIB) -o $@ $(QLDLIBS)
+	$(QCC) $(QCFLAGS) $(filter %.o,$^) $(Q_LIB) -o $@ $(QLDLIBS) $(QLDLIBS_$*)
 
 # Copies the QNX test programs into the guest and runs them there.
 qnx-test: qnx
@@ -323,6 +325,23 @@ focusd-time-rerun:
 # checkers; about 20 minutes. A check of the scan, not a measurement.
 scan-test:
 	tools/scan_test.sh $(BUILD)/scan-test $(FRAMES)
+
+# ---- The live dashboard (after make qnx and make run-info)
+.PHONY: demo demo-stop httpd-test
+FAULT ?=
+
+# Starts the guest if needed, then the loop, httpd and one 20-tile scan; FAULT=crash arms one camd
+# crash at scan position 10. The page is at 127.0.0.1:GUEST_HTTP_PORT (8080 unless set).
+demo:
+	@case '$(FAULT)' in ''|crash) ;; *) echo "make demo: FAULT must be crash or empty" >&2; exit 2;; esac
+	tools/demo.sh start $(FAULT) $(FRAMES)
+
+demo-stop:
+	tools/demo.sh stop
+
+# Starts the demo, checks every endpoint from the host (a 409 during a sweep, the refusals), stops.
+httpd-test:
+	tools/httpd_test.sh $(FRAMES)
 
 # ---- AI load and the unattended run matrix
 # configs/: one config per run of measurements 2 to 5, every key checked against the programs'.

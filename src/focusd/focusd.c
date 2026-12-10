@@ -23,6 +23,7 @@
 #include "../../lib/focus/focus.h"
 #include "../../lib/frameclock/frameclock.h"
 #include "../../lib/stamp/stamp.h"
+#include "../../lib/stats/stats.h"
 #include "../../lib/store/store.h"
 #include "../../lib/sweep/sweep.h"
 
@@ -180,6 +181,11 @@ static volatile int stop_requested;
 static int64_t stage_free_at;
 static int64_t sweep_counter;
 static int write_failed;
+// The stats ring, or NULL if it could not be made (focusd then runs exactly as without it)
+static struct cs_stats_header *stats_ring;
+// Each ring write's time (ns), for the median and maximum printed at stop
+static int32_t stats_write_ns[FRAME_ROWS + SWEEP_ROWS];
+static long stats_writes;
 
 static int64_t now_ns(void)
 {
@@ -317,6 +323,53 @@ static void wait_until(int64_t t)
         return;
     }
     wait_pulse(PULSE_WAIT);
+}
+
+// ---- the stats ring
+
+// Takes a record; puts it in the ring (if there is one) and keeps how long that took.
+static void stats_put(const struct cs_stats_entry *e)
+{
+    if (!stats_ring)
+        return;
+    int64_t t0 = now_ns();
+    stats_ring_write(stats_ring, e);
+    int64_t dt = now_ns() - t0;
+    if (stats_writes < (long)(sizeof stats_write_ns / sizeof stats_write_ns[0]))
+        stats_write_ns[stats_writes++] = dt > INT32_MAX ? INT32_MAX : (int32_t)dt;
+}
+
+// Takes a row that holds a frame and its method; records what focusd knows of it now.
+static void stats_frame(const struct frame_row *r, int method)
+{
+    struct cs_stats_entry e;
+    memset(&e, 0, sizeof e);
+    e.kind = CS_STATS_KIND_FRAME;
+    e.method = method;
+    e.sweep_id = r->sweep_id;
+    e.frame_no = r->frame_no;
+    e.t_frame_ns = r->t_frame_ns;
+    e.z_est_um = r->z_est_um;
+    e.score = r->status == SWEEP_SCORED ? r->score : NAN;
+    e.peak_z_um = NAN;
+    stats_put(&e);
+}
+
+static void stats_sweep_end(const struct cs_af_reply *rep, int method)
+{
+    struct cs_stats_entry e;
+    memset(&e, 0, sizeof e);
+    e.kind = CS_STATS_KIND_SWEEP_END;
+    e.method = method;
+    e.sweep_id = rep->sweep_id;
+    e.z_est_um = NAN;
+    e.score = NAN;
+    e.peak_z_um = rep->peak_z_um;
+    e.t_taken_ns = rep->t_taken_ns;
+    e.status = rep->status;
+    e.frames_used = rep->frames_used;
+    e.frames_missed = rep->frames_missed;
+    stats_put(&e);
 }
 
 // ---- staged
@@ -644,6 +697,9 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
                 else
                     score_frame(r, slot);
             }
+            // Flow B's z is known only after the sweep, so its records go out below.
+            if (method == CS_METHOD_CLEARSWEEP)
+                stats_frame(r, method);
         }
         if (abandon || (r->has_frame && r->frame_no >= k_last))
             break;
@@ -673,6 +729,7 @@ static void run_sweep(int method, double centre, double range, struct outcome *o
                                            after.z_reported_um, r->t_frame_ns);
             r->z_naive_um = sweep_z_twopoint(before.t_ns, before.z_reported_um, after.t_ns,
                                              after.z_reported_um, r->t_reply_ns);
+            stats_frame(r, method);
         }
     }
     o->status = fit_peak(&o->peak_z_um);
@@ -744,6 +801,8 @@ static void run_stopgo(double centre, double range, struct outcome *o)
                 r->z_est_um = r->z_naive_um = pos.z_reported_um;
             if (r->status == SWEEP_SCORED)
                 score_frame(r, slot);
+            if (r->has_frame)
+                stats_frame(r, CS_METHOD_STOPGO);
             if (abandon) {
                 o->status = fault;
                 o->err = err;
@@ -861,6 +920,7 @@ static void run_request(rcvid_t rcvid, const struct cs_af_request *q, int64_t t_
     int64_t t_reply = now_ns();
     rep.t_taken_ns = t_reply - t_request;
     MsgReply(rcvid, EOK, &rep, sizeof rep);
+    stats_sweep_end(&rep, q->method);
 
     // After the reply: the sweep row, the console line, the CSVs.
     if (o.status == CS_AF_ERROR) {
@@ -1013,6 +1073,68 @@ static int map_ping_counter(const char *name)
     return 0;
 }
 
+// The stats ring's shared-memory name (-R)
+static const char *stats_name = CS_STATS_NAME;
+
+// Makes a fresh stats ring under stats_name (mode 0644: httpd reads it), replacing an earlier
+// focusd's. Returns NULL, after saying once why, if it cannot; focusd then runs without one.
+static struct cs_stats_header *make_stats_ring(void)
+{
+    size_t len = stats_ring_bytes(CS_STATS_SLOTS);
+    // Only one focusd runs (name_attach() refuses a second), so an existing ring is a stale one.
+    shm_unlink(stats_name);
+    int fd = shm_open(stats_name, O_RDWR | O_CREAT | O_EXCL, 0644);
+    const char *step = "shm_open";
+    void *p = MAP_FAILED;
+    if (fd != -1) {
+        step = "fchmod";
+        if (fchmod(fd, 0644) == 0) {
+            step = "ftruncate";
+            if (ftruncate(fd, (off_t)len) == 0) {
+                step = "mmap";
+                p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            }
+        }
+    }
+    int e = errno;
+    if (fd != -1)
+        close(fd);
+    if (p == MAP_FAILED || stats_ring_init(p, len, CS_STATS_SLOTS) != STATS_OK) {
+        printf("focusd: stats ring %s: %s: %s; carrying on without it\n", stats_name, step,
+               p == MAP_FAILED ? strerror(e) : "init refused");
+        if (p != MAP_FAILED)
+            munmap(p, len);
+        if (fd != -1)
+            shm_unlink(stats_name);
+        return NULL;
+    }
+    return p;
+}
+
+static int cmp_i32(const void *a, const void *b)
+{
+    int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
+    return (x > y) - (x < y);
+}
+
+// Prints the ring writes' median (nearest rank) and maximum time; sorts stats_write_ns.
+static void print_stats_times(void)
+{
+    if (!stats_ring) {
+        printf("focusd: stats ring: none, so no records written\n");
+        return;
+    }
+    if (stats_writes == 0) {
+        printf("focusd: stats ring: 0 records written\n");
+        return;
+    }
+    qsort(stats_write_ns, (size_t)stats_writes, sizeof stats_write_ns[0], cmp_i32);
+    printf("focusd: stats ring: %ld records written; write time median %.3f us, max %.3f us "
+           "(CLOCK_MONOTONIC)\n", stats_writes,
+           stats_write_ns[(stats_writes + 1) / 2 - 1] / 1e3,
+           stats_write_ns[stats_writes - 1] / 1e3);
+}
+
 static int map_store(const char *name)
 {
     int fd = shm_open(name, O_RDONLY, 0);
@@ -1040,7 +1162,7 @@ static int map_store(const char *name)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: focusd -c <config file> [-s <store name>] "
+    fprintf(stderr, "usage: focusd -c <config file> [-s <store name>] [-R <stats ring name>] "
             "[-o <log folder> -r <run-info.txt> -p <ping counter shm name>]\n");
     return 1;
 }
@@ -1049,13 +1171,14 @@ int main(int argc, char **argv)
 {
     const char *conf = NULL, *store_name = CS_STORE_NAME, *runinfo = NULL, *pingshm = NULL;
     int opt;
-    while ((opt = getopt(argc, argv, "c:s:o:r:p:")) != -1) {
+    while ((opt = getopt(argc, argv, "c:s:o:r:p:R:")) != -1) {
         switch (opt) {
         case 'c': conf = optarg; break;
         case 's': store_name = optarg; break;
         case 'o': outdir = optarg; break;
         case 'r': runinfo = optarg; break;
         case 'p': pingshm = optarg; break;
+        case 'R': stats_name = optarg; break;
         default: return usage();
         }
     }
@@ -1135,6 +1258,7 @@ int main(int argc, char **argv)
     self_coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
     if (self_coid == -1)
         return fail_msg("ConnectAttach: %s", strerror(errno)), 1;
+    stats_ring = make_stats_ring();
     struct sigevent ev;
     // Timers that deliver pulses to our own channel, so every wait is a MsgReceive() that can
     // also answer a second AUTOFOCUS BUSY.
@@ -1150,12 +1274,13 @@ int main(int argc, char **argv)
 
     printf("focusd: ready: pid %d, priority %d (fixed), %s, name %s; metric %s; sweep %g um/s; "
            "take-up %g um; stop-and-go %d x %g um, settle %g ms; capture deadline %g periods; "
-           "store %s: %u frames of %ux%u; %s; CSVs %s\n", (int)getpid(), FOCUSD_PRIO,
-           set.pin_core0 ? "pinned to core 0" : "not pinned", CS_FOCUSD_NAME, focus_metric_name(set.fp.metric), set.sweep_speed_um_s,
+           "store %s: %u frames of %ux%u; %s; CSVs %s; stats ring %s\n", (int)getpid(),
+           FOCUSD_PRIO, set.pin_core0 ? "pinned to core 0" : "not pinned", CS_FOCUSD_NAME,
+           focus_metric_name(set.fp.metric), set.sweep_speed_um_s,
            set.takeup_um, STOPGO_IMAGES, set.stopgo_step_um, set.settle_ms,
            set.deadline_periods, store_name, store->frame_count, store->width, store->height,
            fd_cam == -1 ? "/dev/cam0 not open yet" : "/dev/cam0 open",
-           outdir ? outdir : "not written (no -o)");
+           outdir ? outdir : "not written (no -o)", stats_ring ? stats_name : "none");
     fflush(stdout);
 
     while (!stop_requested) {
@@ -1179,6 +1304,9 @@ int main(int argc, char **argv)
     }
 
     name_detach(na, 0);
+    print_stats_times();
+    if (stats_ring)
+        shm_unlink(stats_name);
     printf("focusd: stopped; %lld sweeps, %ld frame rows%s\n", (long long)sweep_n, frame_n,
            write_failed ? "; WRITING A CSV FAILED" : "");
     return write_failed ? 1 : 0;

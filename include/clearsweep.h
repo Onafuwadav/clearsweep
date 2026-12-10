@@ -425,4 +425,70 @@ struct cs_superd_counters {
 
 _Static_assert(sizeof(struct cs_superd_counters) == 32, "cs_superd_counters layout");
 
+// ---- The stats ring: focusd's frame and sweep-end records, for httpd; one writer, any readers
+// Header, then slot_count slots of record_size bytes; record n (from 1) is in slot n % slot_count.
+#define CS_STATS_NAME    "/clearsweep-stats"
+// The bytes "CCSTATS1"
+#define CS_STATS_MAGIC   UINT64_C(0x3153544154534343)
+#define CS_STATS_VERSION 1
+// A power of two, several of the longest sweeps' frame records
+#define CS_STATS_SLOTS   1024
+
+#define CS_STATS_KIND_FRAME     1
+#define CS_STATS_KIND_SWEEP_END 2
+
+// One record, as focusd knows it then; never true z.
+struct cs_stats_entry {
+    // CS_STATS_KIND_
+    int32_t kind;
+    // A CS_METHOD_ code
+    int32_t method;
+    // focusd's sweep number; 0 at the end of a request that ended ERROR
+    int64_t sweep_id;
+    // Frame: camd's frame number k
+    int64_t frame_no;
+    // Frame: the camera's timestamp, ns
+    int64_t t_frame_ns;
+    // Frame: focusd's z estimate (commanded z), µm
+    double  z_est_um;
+    // Frame: the metric's score; NaN if the frame was not scored (dark, ramp or late)
+    double  score;
+    // Sweep end: the fitted peak, µm; NaN unless status is CS_AF_OK
+    double  peak_z_um;
+    // Sweep end: from focusd receiving the request to its reply, ns
+    int64_t t_taken_ns;
+    // Sweep end: a CS_AF_ code
+    int32_t status;
+    int32_t frames_used;
+    int32_t frames_missed;
+    // Padding: 0
+    int32_t zero;
+};
+
+struct cs_stats_slot {
+    // 2n - 1 while record n is being written, 2n once it is whole; 0 if never written
+    _Atomic uint64_t seq;
+    struct cs_stats_entry e;
+};
+
+struct cs_stats_header {
+    uint64_t magic;
+    uint32_t version;
+    // CS_STATS_SLOTS when focusd made it; a reader uses this value
+    uint32_t slot_count;
+    // sizeof(struct cs_stats_slot)
+    uint32_t record_size;
+    // Padding: 0
+    uint32_t zero;
+    // Records written so far: the newest is record write_count
+    _Atomic uint64_t write_count;
+    // Padding to 64 bytes: 0
+    uint64_t pad[4];
+};
+
+_Static_assert(sizeof(struct cs_stats_entry) == 80, "cs_stats_entry layout");
+_Static_assert(sizeof(struct cs_stats_slot) == 88, "cs_stats_slot layout");
+_Static_assert(sizeof(struct cs_stats_header) == 64, "cs_stats_header layout");
+_Static_assert((CS_STATS_SLOTS & (CS_STATS_SLOTS - 1)) == 0, "CS_STATS_SLOTS power of two");
+
 #endif

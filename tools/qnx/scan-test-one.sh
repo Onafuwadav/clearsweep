@@ -15,39 +15,9 @@ PINGS=/cs-scan-test-pings
 RI=run-info.txt
 fail=0
 
-for p in /dev/focus /dev/cam0 /dev/name/local/clearsweep-focusd /dev/name/local/clearsweep-superd; do
-    if [ -e "$p" ]; then
-        echo "scan-test-one.sh: $p already exists; is another ClearSweep process running?" >&2
-        exit 1
-    fi
-done
 rm -rf "$out"
 mkdir -p "$out/log"
-rm -f "/dev/shmem$PINGS"
-
-# wait_for <path> <pid> <tenths of a second>: wait until <path> exists, while <pid> runs.
-wait_for() {
-    n=0
-    while [ ! -e "$1" ]; do
-        n=$((n + 1))
-        if [ "$n" -gt "$3" ] || ! kill -0 "$2" 2>/dev/null; then
-            return 1
-        fi
-        sleep 0.1
-    done
-    return 0
-}
-
-# stop_prog <pid> <name>: SIGTERM, wait, check the exit code is 0.
-stop_prog() {
-    kill "$1" 2>/dev/null
-    wait "$1"
-    rc=$?
-    if [ "$rc" -ne 0 ]; then
-        echo "scan-test-one.sh: $2 exited with $rc" >&2
-        fail=$((fail + 1))
-    fi
-}
+. ./loop.sh
 
 # next_pos: the progress file's next_pos, or 0 if there is none yet.
 next_pos() {
@@ -55,31 +25,7 @@ next_pos() {
     echo "${v:-0}"
 }
 
-./superd -c "$conf" -f "$frames" -l "$stacks" -s "$STORE" -x ./camd -o "$out/log" -r "$RI" \
-    -p "$PINGS" > "$out/superd.out" 2>&1 &
-superd=$!
-if ! wait_for "/dev/shmem$PINGS" "$superd" 600; then
-    echo "scan-test-one.sh: superd did not create its counters" >&2
-    cat "$out/superd.out" >&2
-    kill "$superd" 2>/dev/null; wait
-    exit 1
-fi
-./staged -c "$conf" -f "$frames" -o "$out/log" -r "$RI" -p "$PINGS" > "$out/staged.out" 2>&1 &
-staged=$!
-if ! wait_for /dev/cam0 "$superd" 600; then
-    echo "scan-test-one.sh: camd did not appear" >&2
-    cat "$out/superd.out" "$out/staged.out" >&2
-    kill "$superd" 2>/dev/null; sleep 3; kill "$staged" 2>/dev/null; wait
-    exit 1
-fi
-./focusd -c "$conf" -s "$STORE" -o "$out/log" -r "$RI" -p "$PINGS" > "$out/focusd.out" 2>&1 &
-focusd=$!
-if ! wait_for /dev/name/local/clearsweep-focusd "$focusd" 200; then
-    echo "scan-test-one.sh: focusd did not start" >&2
-    cat "$out/focusd.out" >&2
-    kill "$focusd" "$superd" 2>/dev/null; sleep 3; kill "$staged" 2>/dev/null; wait
-    exit 1
-fi
+loop_start || exit 1
 
 if [ "$mode" = fault ]; then
     if ! ./csctl fault -c "$conf" -f "$frames" > "$out/csctl.out" 2>&1; then
@@ -130,9 +76,7 @@ else
     fi
 fi
 
-stop_prog "$focusd" focusd
-stop_prog "$superd" superd
-stop_prog "$staged" staged
+loop_stop
 rm -f "/dev/shmem$PINGS"
 if [ "$fail" -ne 0 ]; then
     echo "scan-test-one.sh: $fail failure(s)" >&2

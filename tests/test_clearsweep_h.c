@@ -64,5 +64,18 @@ int main(void)
     CHECK(offsetof(struct cs_superd_counters, restarts) == 8);
     CHECK(offsetof(struct cs_superd_counters, ping_wait_max_ns) == 16);
     CHECK(offsetof(struct cs_superd_counters, camd_pid) == 24);
+
+    // The stats ring.
+    CHECK(strcmp(CS_STATS_NAME, "/clearsweep-stats") == 0);
+    uint64_t smagic = CS_STATS_MAGIC;
+    CHECK(memcmp(&smagic, "CCSTATS1", 8) == 0);
+    CHECK(offsetof(struct cs_stats_header, slot_count) == 12);
+    CHECK(offsetof(struct cs_stats_header, write_count) == 24);
+    CHECK(offsetof(struct cs_stats_slot, e) == 8);
+    CHECK(offsetof(struct cs_stats_entry, sweep_id) == 8);
+    CHECK(offsetof(struct cs_stats_entry, z_est_um) == 32);
+    CHECK(offsetof(struct cs_stats_entry, peak_z_um) == 48);
+    CHECK(offsetof(struct cs_stats_entry, status) == 64);
+    CHECK(offsetof(struct cs_stats_entry, frames_missed) == 72);
     return TEST_DONE();
 }
