@@ -27,7 +27,7 @@ require_guest_up
 gdir=$GUEST_WORK_DIR/scan-test
 files=("$qbuild/bin/staged" "$qbuild/bin/superd" "$qbuild/bin/camd" "$qbuild/bin/focusd"
        "$qbuild/bin/scand" "$qbuild/bin/csctl" "$qbuild/run-info.txt"
-       "$REPO_DIR/tools/qnx/scan-test-one.sh")
+       "$REPO_DIR/tools/qnx/scan-test-one.sh" "$REPO_DIR/tools/qnx/loop.sh")
 for s in $SCANS; do
     files+=("$REPO_DIR/tools/qnx/scan-test-$s.conf")
 done

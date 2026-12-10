@@ -326,6 +326,23 @@ focusd-time-rerun:
 scan-test:
 	tools/scan_test.sh $(BUILD)/scan-test $(FRAMES)
 
+# ---- The live dashboard (after make qnx and make run-info)
+.PHONY: demo demo-stop httpd-test
+FAULT ?=
+
+# Starts the guest if needed, then the loop, httpd and one 20-tile scan; FAULT=crash arms one camd
+# crash at scan position 10. The page is at 127.0.0.1:GUEST_HTTP_PORT (8080 unless set).
+demo:
+	@case '$(FAULT)' in ''|crash) ;; *) echo "make demo: FAULT must be crash or empty" >&2; exit 2;; esac
+	tools/demo.sh start $(FAULT) $(FRAMES)
+
+demo-stop:
+	tools/demo.sh stop
+
+# Starts the demo, checks every endpoint from the host (a 409 during a sweep, the refusals), stops.
+httpd-test:
+	tools/httpd_test.sh $(FRAMES)
+
 # ---- AI load and the unattended run matrix
 # configs/: one config per run of measurements 2 to 5, every key checked against the programs'.
 configs:

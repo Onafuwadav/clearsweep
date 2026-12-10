@@ -44,9 +44,9 @@ args=(
     -smp "$GUEST_VCPUS" "${cpu_args[@]}"
     -m "${GUEST_RAM_MB}M"
     -drive "file=$out/disk-qemu.vmdk,if=ide,id=drv0"
-    # User-mode networking needs no root on the host (bridging would); only SSH is forwarded,
-    # to 127.0.0.1:$GUEST_SSH_PORT.
-    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$GUEST_SSH_PORT-:22"
+    # User-mode networking needs no root on the host (bridging would); only SSH and httpd are
+    # forwarded, to 127.0.0.1:$GUEST_SSH_PORT and 127.0.0.1:$GUEST_HTTP_PORT.
+    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$GUEST_SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$GUEST_HTTP_PORT-:8080"
     -device "virtio-net-pci,netdev=net0,mac=$mac"
     -object rng-random,filename=/dev/urandom,id=rng0
     -device virtio-rng-pci,rng=rng0
@@ -80,4 +80,4 @@ until guest_ssh true 2>/dev/null; do
     fi
     sleep 1
 done
-echo "Guest up after $(( SECONDS - start )) s: QEMU pid $pid, SSH on 127.0.0.1:$GUEST_SSH_PORT, KVM $kvm"
+echo "Guest up after $(( SECONDS - start )) s: QEMU pid $pid, SSH on 127.0.0.1:$GUEST_SSH_PORT, httpd's port on 127.0.0.1:$GUEST_HTTP_PORT, KVM $kvm"
