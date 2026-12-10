@@ -65,7 +65,8 @@ static const char *ename(int e)
     switch (e) {
     case EOK: return "EOK";      case EBUSY: return "EBUSY";   case EINVAL: return "EINVAL";
     case ERANGE: return "ERANGE"; case ENOTTY: return "ENOTTY"; case EINTR: return "EINTR";
-    case ETIMEDOUT: return "ETIMEDOUT"; case EACCES: return "EACCES"; default: return "other";
+    case ETIMEDOUT: return "ETIMEDOUT"; case EACCES: return "EACCES"; case EPERM: return "EPERM";
+    default: return "other";
     }
 }
 
@@ -278,6 +279,12 @@ static void test_paths_and_start(pid_t pid)
     CHECK(rc == ENOTTY, "MOVE on /dev/focus_sim refused: %s (expected ENOTTY)", ename(rc));
     rc = cmd_pos_at(fd_sim, now_ns() + S, &o);
     CHECK(rc == ERANGE, "POS_AT 1 s in the future refused: %s (expected ERANGE)", ename(rc));
+    // O_ACCMODE opens with neither read nor write, as stat() does; such a handle may not command.
+    int fd_none = open(CS_PATH_FOCUS, O_ACCMODE);
+    rc = fd_none == -1 ? errno : devctl(fd_none, CS_DCMD_GET_POS, &p, sizeof p, NULL);
+    if (fd_none != -1) close(fd_none);
+    CHECK(fd_none != -1 && rc == EPERM, "GET_POS on a handle opened without read or write "
+          "refused: %s (expected EPERM)", ename(rc));
 
     struct stat st;
     CHECK(stat(CS_PATH_FOCUS, &st) == 0 && (st.st_mode & 0777) == 0600 &&

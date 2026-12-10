@@ -45,11 +45,12 @@ guest_lock() {
     export CLEARSWEEP_GUEST_LOCK_HELD=$$
 }
 
-# Print QEMU's process ID if the guest's QEMU is running; return 1 if not.
+# guest_pid [pidfile]: print QEMU's process ID if the guest's QEMU (or that pidfile's) is running;
+# return 1 if not.
 guest_pid() {
-    local pid
-    [ -f "$GUEST_PIDFILE" ] || return 1
-    pid=$(cat "$GUEST_PIDFILE" 2>/dev/null) || return 1
+    local pid pidfile=${1:-$GUEST_PIDFILE}
+    [ -f "$pidfile" ] || return 1
+    pid=$(cat "$pidfile" 2>/dev/null) || return 1
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
     # Make sure the process ID still belongs to QEMU, not to a later process that reused it.
     case "$(cat "/proc/$pid/comm" 2>/dev/null)" in

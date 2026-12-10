@@ -46,7 +46,8 @@ BAD_VMDKS = {
 class GuestScriptTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.env = dict(os.environ, GUEST_DIR=self.tmp.name)
+        # The main checkout is a temporary folder too, so a running measurement guest is not seen.
+        self.env = dict(os.environ, GUEST_DIR=self.tmp.name, MAIN_DIR=self.tmp.name)
         self.env.pop("CLEARSWEEP_GUEST_LOCK_HELD", None)
 
     def tearDown(self):
@@ -310,3 +311,74 @@ class GuestScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecpolGuestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.main = os.path.join(self.tmp.name, "qnx-guest")
+        self.secpol = os.path.join(self.tmp.name, "qnx-guest-secpol")
+        self.env = dict(os.environ, MAIN_DIR=self.tmp.name, GUEST_DIR=self.secpol)
+        for k in ("CLEARSWEEP_GUEST_LOCK_HELD", "GUEST_SSH_PORT", "GUEST_HTTP_PORT", "SECPOL_MODE",
+                  "SECPOL_POLICY"):
+            self.env.pop(k, None)
+        self.sleeper = None
+
+    def tearDown(self):
+        if self.sleeper:
+            self.sleeper.kill()
+            self.sleeper.wait()
+        self.tmp.cleanup()
+
+    def ports(self, guest_dir):
+        env = dict(self.env, GUEST_DIR=guest_dir)
+        show = f'. "{QNX}/config.sh"; echo "$GUEST_SSH_PORT $GUEST_HTTP_PORT"'
+        r = subprocess.run(["bash", "-c", show], env=env, capture_output=True, text=True,
+                           timeout=10)
+        return r.stdout.split()
+
+    def test_each_guest_has_its_own_ports(self):
+        self.assertEqual(self.ports(self.main), ["10022", "8080"])
+        self.assertEqual(self.ports(self.secpol), ["10023", "8081"])
+        # A relative path names the same folder.
+        rel = os.path.relpath(self.secpol)
+        self.assertEqual(self.ports(rel), ["10023", "8081"])
+
+    def test_secpol_guest_refuses_to_start_beside_the_main_guest(self):
+        # A stand-in for the main guest's QEMU: a process whose name starts with "qemu".
+        fake = os.path.join(self.tmp.name, "qemu-fake")
+        with open("/bin/sleep", "rb") as src, open(fake, "wb") as dst:
+            dst.write(src.read())
+        os.chmod(fake, 0o755)
+        self.sleeper = subprocess.Popen([fake, "30"])
+        os.makedirs(self.main)
+        with open(os.path.join(self.main, "qemu.pid"), "w") as f:
+            f.write(f"{self.sleeper.pid}\n")
+        marker = os.path.join(self.tmp.name, "qemu-ran")
+        fake_qemu = os.path.join(self.tmp.name, "fake-qemu")
+        with open(fake_qemu, "w") as f:
+            f.write(f"#!/bin/sh\ntouch '{marker}'\n")
+        os.chmod(fake_qemu, 0o755)
+        self.env["QEMU_BIN"] = fake_qemu
+        r = subprocess.run([os.path.join(QNX, "start-guest.sh")], env=self.env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the measurement guest", r.stderr)
+        self.assertIn(str(self.sleeper.pid), r.stderr)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_main_guest_is_never_built_with_a_policy(self):
+        env = dict(self.env, GUEST_DIR=self.main, SECPOL_MODE="open",
+                   SECPOL_POLICY=os.path.join(REPO, "secpol", "clearsweep.policy"))
+        r = subprocess.run([os.path.join(QNX, "build-image.sh")], env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("never built with a policy", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.main, "image")))
+
+    def test_build_image_checks_the_policy_mode(self):
+        env = dict(self.env, SECPOL_MODE="develop")
+        r = subprocess.run([os.path.join(QNX, "build-image.sh")], env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("open or secure", r.stderr)

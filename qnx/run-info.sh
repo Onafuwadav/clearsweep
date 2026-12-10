@@ -19,10 +19,11 @@ qemu_version=$("/proc/$pid/exe" --version | head -n 1)
 # QEMU's arguments, one per array entry (/proc/<pid>/cmdline separates them with NUL bytes).
 mapfile -d '' qargs < "/proc/$pid/cmdline"
 qemu_args="${qargs[*]}"
-# The guest folder is written as "qnx-guest" (its link's name in the main checkout), under
-# either of its names; anything else under the home folder as "~".
-qemu_args=${qemu_args//"$(cd "$GUEST_DIR" && pwd -P)"/qnx-guest}
-qemu_args=${qemu_args//"$GUEST_DIR"/qnx-guest}
+# The guest folder is written by its name in the main checkout ("qnx-guest", or
+# "qnx-guest-secpol"), under either of its paths; anything else under the home folder as "~".
+guest_name=$(basename "$GUEST_DIR")
+qemu_args=${qemu_args//"$(cd "$GUEST_DIR" && pwd -P)"/$guest_name}
+qemu_args=${qemu_args//"$GUEST_DIR"/$guest_name}
 qemu_args=${qemu_args//"$HOME"/\~}
 
 kvm=off

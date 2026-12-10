@@ -5,6 +5,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
+#include <secpol/secpol.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -157,6 +158,9 @@ static long log_n, log_dropped;
 // Set by main() for the main loop.
 static int chid, self_coid, xy_pulse_code, stop_pulse_code;
 static iofunc_attr_t attr_focus, attr_sim;
+// The policy's clearsweep_stage permissions a client's type needs to open /dev/focus (move) or
+// /dev/focus_sim (true_z) for read or write.
+static secpol_permission_t *perm_move, *perm_true_z;
 static volatile int stop_requested;
 
 static int64_t now_ns(void)
@@ -300,7 +304,22 @@ static int do_move_xy(resmgr_context_t *ctp, int64_t now, int tile, struct cs_mo
     return _RESMGR_NOREPLY;
 }
 
-// The devctl handler for both paths: checks size and padding, runs the command, replies.
+// The open handler for both paths: a read or write open needs the path's permission for the
+// client's type, then opens as usual. EPERM if the policy refuses it.
+static int io_open(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *handle, void *extra)
+{
+    // stat() opens with neither access and gets no devctl, so only access needs the check.
+    if (msg->connect.ioflag & (_IO_FLAG_RD | _IO_FLAG_WR)) {
+        const secpol_permission_t *perm = handle == &attr_sim ? perm_true_z : perm_move;
+        // ctp->info carries the client's security type; staged's own type names the object.
+        // With no policy loaded this allows root clients only.
+        if (secpol_check_permission(&ctp->info, secpol_type_id(), perm) != 0)
+            return EPERM;
+    }
+    return iofunc_open_default(ctp, msg, handle, extra);
+}
+
+// The devctl handler for both paths: checks access, size and padding, runs the command, replies.
 static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 {
     int status = iofunc_devctl_default(ctp, msg, ocb);
@@ -309,6 +328,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 
     // RESMGR_OCB_T is void here; ours are the default OCBs
     const iofunc_ocb_t *o = ocb;
+    // A handle opened without read or write skipped io_open's check, so it may not command.
+    if (!(o->ioflag & (_IO_FLAG_RD | _IO_FLAG_WR)))
+        return EPERM;
     int sim = (o->attr == &attr_sim);
     int dcmd = msg->i.dcmd;
     // Bytes of client data actually received after the header.
@@ -595,6 +617,12 @@ int main(int argc, char **argv)
         return fail_msg("motion_stage_init refused the settings"), 1;
     tile_push(INT64_MIN, 0);
 
+    // Handles to the policy's custom permissions; without a policy they fall back to root only.
+    perm_move = secpol_get_permission(NULL, "clearsweep_stage", "move", 0);
+    perm_true_z = secpol_get_permission(NULL, "clearsweep_stage", "true_z", 0);
+    if (!perm_move || !perm_true_z)
+        return fail_msg("secpol_get_permission: %s", strerror(errno)), 1;
+
     // No _NTO_CHF_FIXED_PRIORITY, so priority inheritance stays on; _NTO_CHF_UNBLOCK tells us with
     // a pulse when a held client wants to give up, which the resource-manager library needs.
     chid = ChannelCreate(_NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT);
@@ -607,13 +635,14 @@ int main(int argc, char **argv)
     static resmgr_connect_funcs_t connect_funcs;
     static resmgr_io_funcs_t io_funcs;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &connect_funcs, _RESMGR_IO_NFUNCS, &io_funcs);
+    connect_funcs.open = io_open;
     io_funcs.devctl = io_devctl;
     io_funcs.unblock = io_unblock;
     resmgr_attr_t rattr;
     memset(&rattr, 0, sizeof rattr);
     rattr.nparts_max = 1;
     rattr.msg_max_size = 2048;
-    // Root only (mode 0600) until access is restricted another way.
+    // Root only (mode 0600); a policy limits each path to its client types on top.
     iofunc_attr_init(&attr_focus, S_IFCHR | 0600, NULL, NULL);
     iofunc_attr_init(&attr_sim, S_IFCHR | 0600, NULL, NULL);
     if (resmgr_attach(dpp, &rattr, CS_PATH_FOCUS, _FTYPE_ANY, 0, &connect_funcs, &io_funcs,

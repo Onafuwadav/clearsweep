@@ -10,6 +10,11 @@ if pid=$(guest_pid); then
     exit 0
 fi
 
+# Any other guest beside the measurement guest would take its CPU time and disturb its timings.
+if [ "$GUEST_DIR" != "$MAIN_GUEST_DIR" ] && main_pid=$(guest_pid "$MAIN_GUEST_DIR/qemu.pid"); then
+    die "the measurement guest ($(show_path "$MAIN_GUEST_DIR")) is running (QEMU pid $main_pid); stop it first with: make guest-stop"
+fi
+
 out=$GUEST_IMAGE_DIR/output
 for f in "$out/ifs.bin" "$out/disk-qemu.vmdk" "$GUEST_IMAGE_DIR/local/options"; do
     [ -f "$f" ] || die "missing $(show_path "$f"); build the image first with: make image"
@@ -40,7 +45,7 @@ fi
 
 args=(
     "$QEMU_BIN"
-    -name clearsweep
+    -name "clearsweep-$(basename "$GUEST_DIR")"
     -smp "$GUEST_VCPUS" "${cpu_args[@]}"
     -m "${GUEST_RAM_MB}M"
     -drive "file=$out/disk-qemu.vmdk,if=ide,id=drv0"

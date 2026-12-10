@@ -1,0 +1,693 @@
+# ClearSweep's security policy for the QEMU guest: the rules the guest's own services need to boot
+# and accept SSH, then who may register, open and command each ClearSweep path.
+
+# ==== The guest's own services, as secpolgenerate recorded them at boot and over SSH ====
+# Rules the guest's own services need to boot and run under the policy, taken from secpolgenerate.
+
+# Reserved for processes with no type; declared because a rule below names it
+type default;
+
+# the serial console's shell
+type console_t;
+
+# devb-eide, the disk driver
+type devb_t;
+
+# devb-eide, the disk driver, after start-up
+type devb_t__run;
+
+# devc-pty, the pseudo-terminals SSH sessions use
+type devc_pty_t;
+
+# devc-pty, the pseudo-terminals SSH sessions use, after start-up
+type devc_pty_t__run;
+
+# devc-ser8250, the serial ports
+type devc_t;
+
+# devc-ser8250, the serial ports, after start-up
+type devc_t__run;
+
+# dhcpcd, which gets the guest's network address
+type dhcpcd_t;
+
+# dumper, which writes core files
+type dumper_t;
+
+# dumper, which writes core files, after start-up
+type dumper_t__run;
+
+# fsevmgr, the filesystem event manager
+type fsevmgr_t;
+
+# fsevmgr, the filesystem event manager, after start-up
+type fsevmgr_t__run;
+
+# io-sock, the network stack
+type io_sock_t;
+
+# io-sock, the network stack, after start-up
+type io_sock_t__run;
+
+# io-usb-otg, the USB stack
+type io_usb_t;
+
+# mqueue, the POSIX message-queue server
+type mqueue_t;
+
+# mqueue, the POSIX message-queue server, after start-up
+type mqueue_t__run;
+
+# pci-server, the PCI bus server
+type pci_server_t;
+
+# pipe, the pipe and FIFO server
+type pipe_t;
+
+# pipe, the pipe and FIFO server, after start-up
+type pipe_t__run;
+
+# qconn, the IDE's target agent
+type qconn_t;
+
+# random, the /dev/random server
+type random_t;
+
+# random, the /dev/random server, after start-up
+type random_t__run;
+
+# slogger2, the system logger
+type slogger_t;
+
+# slogger2, the system logger, after start-up
+type slogger_t__run;
+
+# sshd, the SSH server the host scripts log in through
+type sshd_t;
+
+# sshd's unprivileged pre-login process
+type sshd_t__privsep;
+
+# root's SSH shell, which runs the ClearSweep scripts
+type user_root_t;
+
+# The custom ability iofunc/chown, which a service below uses
+ability iofunc/chown allow { root };
+
+# The custom ability iofunc/dup, which a service below uses
+ability iofunc/dup allow { root };
+
+# The custom ability vfs/mount-blk, which a service below uses
+ability vfs/mount-blk allow { root };
+
+# The custom ability vfs/pregrow, which a service below uses
+ability vfs/pregrow allow { root };
+
+# The custom ability vfs/relearn, which a service below uses
+ability vfs/relearn allow { root };
+
+# The custom ability vfs/stats-clear, which a service below uses
+ability vfs/stats-clear allow { root };
+
+# The custom ability vfs/fs-control, which a service below uses
+ability vfs/fs-control allow { root };
+
+# The custom ability network/privport, which a service below uses
+ability network/privport allow { root };
+
+# The custom ability network/rawsocket, which a service below uses
+ability network/rawsocket allow { root };
+
+# The custom ability network/reuseport, which a service below uses
+ability network/reuseport allow { root };
+
+# The custom ability network/ipsec, which a service below uses
+ability network/ipsec allow { root };
+
+# The custom ability network/admin, which a service below uses
+ability network/admin allow { root };
+
+# The custom ability network/jailroot, which a service below uses
+ability network/jailroot allow { root nonroot };
+
+# the serial console's shell: abilities it used as root
+allow console_t self:ability {
+    prot_exec
+    pgrp
+    map_fixed
+};
+
+# processes started with no type (the boot script): the process-manager link the boot script makes
+allow_link default {
+    /proc/boot/libsecpol.so.1
+};
+
+# devb-eide, the disk driver: the paths it registers
+allow_attach devb_t {
+    mount:/
+    /dev/hd0
+    /dev/hd0t177
+    /dev/hd0t178
+    /dev/hd0t179
+    /boot
+    /system
+    /data
+};
+
+# devb-eide, the disk driver: abilities it used, as root or not
+allow devb_t self:ability {
+    nonroot
+    pathspace
+    rsrcdbmgr
+    prot_exec
+    map_fixed
+};
+
+# devb-eide, the disk driver: abilities it used as root
+allow devb_t self:ability {
+    setuid:20
+    setgid:20
+    mem_lock
+    interrupt:14-15
+    io:1
+    public_channel
+    channel_connect:slogger_t,pci_server_t,fsevmgr_t
+    settypeid:devb_t__run
+};
+
+# devb-eide, the disk driver: the type it switches to once started
+derive_type devb_t run devb_t__run;
+
+# devb-eide, the disk driver, after start-up: the paths it registers
+allow_attach devb_t__run {
+    /boot
+    /system
+    /data
+};
+
+# devb-eide, the disk driver, after start-up: abilities it used, as root or not
+allow devb_t__run self:ability {
+    nonroot
+    pathspace
+    rsrcdbmgr
+    prot_exec
+    map_fixed
+};
+
+# devb-eide, the disk driver, after start-up: abilities it used as root
+allow devb_t__run self:ability {
+    setuid:20
+    setgid:20
+};
+
+# devc-pty, the pseudo-terminals SSH sessions use: the paths it registers
+allow_attach devc_pty_t {
+    /dev/ttyp0
+    /dev/ptyp0
+    /dev/ttyp1
+    /dev/ptyp1
+    /dev/ttyp2
+    /dev/ptyp2
+    /dev/ttyp3
+    /dev/ptyp3
+    /dev/ttyp4
+    /dev/ptyp4
+    /dev/ttyp5
+    /dev/ptyp5
+    /dev/ttyp6
+    /dev/ptyp6
+    /dev/ttyp7
+    /dev/ptyp7
+};
+
+# devc-pty, the pseudo-terminals SSH sessions use: abilities it used, as root or not
+allow devc_pty_t self:ability {
+    nonroot
+    setuid:37
+    setgid:37
+    pathspace
+    rsrcdbmgr
+    prot_exec
+    map_fixed
+    public_channel
+    channel_connect:slogger_t
+    settypeid:devc_pty_t__run
+};
+
+# devc-pty, the pseudo-terminals SSH sessions use: the type it switches to once started
+derive_type devc_pty_t run devc_pty_t__run;
+
+# devc-ser8250, the serial ports: the paths it registers
+allow_attach devc_t {
+    /dev/ser1
+    /dev/ser2
+};
+
+# devc-ser8250, the serial ports: abilities it used, as root or not
+allow devc_t self:ability {
+    nonroot
+    pathspace
+    rsrcdbmgr
+    prot_exec
+    interrupt:3-4
+    io:0
+    map_fixed
+    public_channel
+    settypeid:devc_t__run
+};
+
+# devc-ser8250, the serial ports: the type it switches to once started
+derive_type devc_t run devc_t__run;
+
+# dhcpcd, which gets the guest's network address: abilities it used, as root or not
+allow dhcpcd_t self:ability {
+    nonroot
+    spawn
+    fork
+    prot_exec
+    pgrp
+    map_fixed
+    channel_connect:slogger_t,devb_t,random_t,pipe_t,io_sock_t
+    network/privport
+    network/rawsocket
+    network/admin
+    network/jailroot
+};
+
+# dhcpcd, which gets the guest's network address: abilities it used as root
+allow dhcpcd_t self:ability {
+    setuid:38
+    channel_connect:io_sock_t
+};
+
+# dumper, which writes core files: the paths it registers
+allow_attach dumper_t {
+    dumper+:/proc/dumper
+};
+
+# dumper, which writes core files: abilities it used, as root or not
+allow dumper_t self:ability {
+    nonroot
+    pathspace
+    mem_lock
+    prot_exec
+    dumper
+    map_fixed
+    public_channel
+    channel_connect:slogger_t,devb_t
+    settypeid:dumper_t__run
+};
+
+# dumper, which writes core files: the type it switches to once started
+derive_type dumper_t run dumper_t__run;
+
+# fsevmgr, the filesystem event manager: the paths it registers
+allow_attach fsevmgr_t {
+    /dev/fsmgr
+    /dev/fsnotify
+};
+
+# fsevmgr, the filesystem event manager: abilities it used, as root or not
+allow fsevmgr_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    map_fixed
+    public_channel
+    channel_connect:slogger_t,devb_t
+    settypeid:fsevmgr_t__run
+};
+
+# fsevmgr, the filesystem event manager: the type it switches to once started
+derive_type fsevmgr_t run fsevmgr_t__run;
+
+# fsevmgr, the filesystem event manager, after start-up: abilities it used, as root or not
+allow fsevmgr_t__run self:ability {
+    nonroot
+    channel_connect:devb_t
+};
+
+# io-sock, the network stack: the paths it registers
+allow_attach io_sock_t {
+    socket+:/dev/socket/1
+    socket+:/dev/socket/2
+    socket+:/dev/socket/28
+    socket+:/dev/socket/17
+    socket+:/dev/socket/38
+    socket+:/dev/socket/27
+    /dev/tun
+    /dev/tap
+    /dev/vmnet
+    mount:/
+    /dev/io-sock
+    /dev/bpf
+    /dev/netmap
+    /dev/pfil
+    /dev/pf
+};
+
+# io-sock, the network stack: abilities it used, as root or not
+allow io_sock_t self:ability {
+    nonroot
+    getid
+    pathspace
+    rlimit:14
+    mem_phys:4273541120-4273545215
+    mem_lock
+    prot_exec
+    interrupt:256-258
+    io:0
+    map_fixed
+    public_channel
+    able_create
+    xprocess_query:33
+    channel_connect:slogger_t,pci_server_t,devb_t,random_t,io_usb_t
+    settypeid:io_sock_t__run
+};
+
+# io-sock, the network stack: the type it switches to once started
+derive_type io_sock_t run io_sock_t__run;
+
+# io-sock, the network stack, after start-up: abilities it used, as root or not
+allow io_sock_t__run self:ability {
+    nonroot
+    getid
+    channel_connect:devb_t,io_usb_t
+};
+
+# io-usb-otg, the USB stack: the paths it registers
+allow_attach io_usb_t {
+    mount+:/dev/usb/io-usb-otg
+    mount+:/dev/usb/ctrl
+    mount+:/dev/usb/devu-uhci.so
+    mount+:/dev/usb/devu-hcd-ehci.so
+    mount+:/dev/usb/devu-hcd-xhci.so
+};
+
+# io-usb-otg, the USB stack: abilities it used, as root or not
+allow io_usb_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    io:0
+    map_fixed
+    public_channel
+    xprocess_query:44
+    channel_connect:slogger_t,devb_t
+    xprocess_mem_read:33
+};
+
+# mqueue, the POSIX message-queue server: the paths it registers
+allow_attach mqueue_t {
+    mqueue:/
+    /dev/mqueue
+};
+
+# mqueue, the POSIX message-queue server: abilities it used, as root or not
+allow mqueue_t self:ability {
+    nonroot
+    pathspace
+    confset:19-20,32
+    prot_exec
+    map_fixed
+    public_channel
+    settypeid:mqueue_t__run
+};
+
+# mqueue, the POSIX message-queue server: the type it switches to once started
+derive_type mqueue_t run mqueue_t__run;
+
+# pci-server, the PCI bus server: the paths it registers
+allow_attach pci_server_t {
+    all+:/dev/pci/server_id_1
+};
+
+# pci-server, the PCI bus server: abilities it used, as root or not
+allow pci_server_t self:ability {
+    nonroot
+    pathspace
+    rsrcdbmgr
+    mem_phys:0-4095,2147483648-2147487743,3758096384-3758100479,4026531840-4026535935,4273541120-4273545215
+    mem_peer:33
+    mem_lock
+    prot_exec
+    io:0
+    map_fixed
+    public_channel
+    xprocess_query:34
+    channel_connect:slogger_t
+};
+
+# pipe, the pipe and FIFO server: the paths it registers
+allow_attach pipe_t {
+    pipe:/
+    /dev/pipe
+};
+
+# pipe, the pipe and FIFO server: abilities it used, as root or not
+allow pipe_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    map_fixed
+    public_channel
+    settypeid:pipe_t__run
+};
+
+# pipe, the pipe and FIFO server: the type it switches to once started
+derive_type pipe_t run pipe_t__run;
+
+# qconn, the IDE's target agent: the paths it registers
+allow_attach qconn_t {
+    /dev/profiler
+};
+
+# qconn, the IDE's target agent: abilities it used, as root or not
+allow qconn_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    map_fixed
+    public_channel
+    channel_connect:devb_t,io_sock_t
+    xprocess_debug:29
+    xprocess_mem_read:29
+    network/jailroot
+};
+
+# random, the /dev/random server: the paths it registers
+allow_attach random_t {
+    /dev/random
+    /dev/urandom
+};
+
+# random, the /dev/random server: abilities it used, as root or not
+allow random_t self:ability {
+    nonroot
+    srandom
+    channel_connect:devb_t
+    settypeid:random_t__run
+};
+
+# random, the /dev/random server: abilities it used as root
+allow random_t self:ability {
+    setuid:22
+    setgid:22
+    pathspace
+    mem_lock
+    prot_exec
+    map_fixed
+    public_channel
+    channel_connect:slogger_t
+};
+
+# random, the /dev/random server: the type it switches to once started
+derive_type random_t run random_t__run;
+
+# random, the /dev/random server, after start-up: abilities it used, as root or not
+allow random_t__run self:ability {
+    nonroot
+    srandom
+};
+
+# slogger2, the system logger: the paths it registers
+allow_attach slogger_t {
+    /dev/slog
+    /dev/slog2/notify
+    /dev/slog2/stdout
+    /dev/slog2/stderr
+    /dev/console
+};
+
+# slogger2, the system logger: abilities it used, as root or not
+allow slogger_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    map_fixed
+    public_channel
+    xprocess_query:0,37-38,47
+    channel_connect:random_t
+    settypeid:slogger_t__run
+};
+
+# slogger2, the system logger: the type it switches to once started
+derive_type slogger_t run slogger_t__run;
+
+# slogger2, the system logger, after start-up: abilities it used, as root or not
+allow slogger_t__run self:ability {
+    nonroot
+    xprocess_query:0,37-38,47
+    channel_connect:random_t
+};
+
+# sshd, the SSH server the host scripts log in through: abilities it used, as root or not
+allow sshd_t self:ability {
+    nonroot
+    spawn
+    fork
+    prot_exec
+    pgrp
+    map_fixed
+    chroot:0
+    channel_connect:slogger_t,devb_t,random_t,pipe_t,io_sock_t
+    settypeid:sshd_t__privsep,user_root_t
+    network/privport
+    network/jailroot
+};
+
+# sshd: what it gains by switching type, as the compiler requires
+allow sshd_t self:ability {
+    gain_priv:setuid,setgid
+};
+
+# sshd, the SSH server the host scripts log in through: the type it switches to once started
+derive_type sshd_t privsep sshd_t__privsep;
+
+# sshd's unprivileged pre-login process: abilities it used, as root or not
+allow sshd_t__privsep self:ability {
+    nonroot
+    setuid:15
+    setgid:15
+};
+
+# root's SSH shell, which runs the ClearSweep scripts: abilities it used, as root or not
+allow user_root_t self:ability {
+    nonroot
+    setuid:0
+    setgid:0
+    fork
+    channel_connect:devb_t,io_sock_t
+    network/jailroot
+};
+
+# root's SSH shell, which runs the ClearSweep scripts: abilities it used as root
+allow user_root_t self:ability {
+    setgid:0
+    spawn
+    prot_exec
+    pgrp
+    map_fixed
+    xprocess_query:20-22,24-25,29-30,33-34,37-38,43-44,47-48
+    channel_connect:slogger_t,devb_t,pipe_t,io_sock_t
+    iofunc/chown
+    iofunc/dup
+};
+
+# ==== ClearSweep ====
+
+# ---- Types: one per process, set at launch by on -T, or by superd's spawn for camd
+# The stage simulator, serving /dev/focus and /dev/focus_sim
+type staged_t;
+# The camera simulator, serving /dev/cam0
+type camd_t;
+# The focus controller
+type focusd_t;
+# The scan runner
+type scand_t;
+# The camera supervisor
+type superd_t;
+# The stand-in AI load
+type inspectd_t;
+# The dashboard's HTTP server
+type httpd_t;
+# The command-line tool (faults, scan start)
+type csctl_t;
+
+# ---- The permissions staged checks for the client's type when a path is opened for access
+# move: commands on /dev/focus; true_z: POS_AT on /dev/focus_sim
+class clearsweep_stage { move true_z };
+
+# ---- Registering paths
+# staged serves the stage's moves
+allow_attach staged_t /dev/focus;
+# staged serves true z, on the same channel as the moves
+allow_attach staged_t /dev/focus_sim;
+# Only the camera process may serve the camera
+allow_attach camd_t /dev/cam0;
+# focusd's name for AUTOFOCUS requests, registered by name_attach()
+allow_attach focusd_t /dev/name/local/clearsweep-focusd;
+# superd's name for WAIT_CAMERA_OK, registered by name_attach()
+allow_attach superd_t /dev/name/local/clearsweep-superd;
+
+# ---- Opening the stage's paths: staged_t's channel serves both, so these name the path
+# Only focusd (sweeps) and scand (tile moves) may move the stage
+allow { focusd_t scand_t } staged_t:clearsweep_stage move;
+# Only camd may read true z, to pick each frame's image
+allow camd_t staged_t:clearsweep_stage true_z;
+
+# ---- Connecting to channels: a channel has its creator's type, and channel_connect lists the
+# channel types a process may connect to. inspectd, httpd and csctl may not reach staged_t's.
+# focusd: moves on /dev/focus, frames from /dev/cam0
+allow focusd_t self:ability {
+    channel_connect:staged_t,camd_t
+};
+# scand: tile moves on /dev/focus, AUTOFOCUS to focusd, WAIT_CAMERA_OK to superd
+allow scand_t self:ability {
+    channel_connect:staged_t,focusd_t,superd_t
+};
+# camd: true z from /dev/focus_sim
+allow camd_t self:ability {
+    channel_connect:staged_t
+};
+# superd: waits for /dev/focus_sim with stat() before starting camd, pings camd; starts camd as
+# camd_t
+allow superd_t self:ability {
+    channel_connect:staged_t,camd_t
+    settypeid:camd_t
+};
+# inspectd: frames from /dev/cam0
+allow inspectd_t self:ability {
+    channel_connect:camd_t
+};
+# httpd: POST /autofocus to focusd, and its sockets (io-sock, pipe) for the dashboard
+allow httpd_t self:ability {
+    channel_connect:focusd_t,pipe_t,io_sock_t
+    network/jailroot
+};
+# csctl: faults on /dev/cam0; csctl start runs scand as scand_t
+allow csctl_t self:ability {
+    channel_connect:camd_t
+    settypeid:scand_t
+};
+
+# ---- Types at spawn
+# superd's secpol_posix_spawnattr_settypeid(..., "camd", 0) starts camd as camd_t
+derive_type superd_t camd camd_t;
+# csctl start's scand runs as scand_t, not as csctl_t
+default_spawn_type csctl_t scand_t;
+
+# ---- Root's SSH shell, which runs the launch scripts
+# It starts each process with on -T, and waits for /dev/cam0 and /dev/focus_sim with stat()
+allow user_root_t self:ability {
+    channel_connect:staged_t,camd_t
+    settypeid:staged_t,camd_t,focusd_t,scand_t,superd_t,inspectd_t,httpd_t,csctl_t
+};
+# The process-manager ability it gains by switching to a ClearSweep type, as the compiler requires
+allow user_root_t self:ability {
+    gain_priv:pathspace
+};
+# The stage permissions it gains by switching to focusd_t, scand_t or camd_t
+allow user_root_t self:ability {
+    gain_priv:clearsweep_stage:move:staged_t,clearsweep_stage:true_z:staged_t
+};

@@ -28,18 +28,19 @@ next_pos() {
 loop_start || exit 1
 
 if [ "$mode" = fault ]; then
-    if ! ./csctl fault -c "$conf" -f "$frames" > "$out/csctl.out" 2>&1; then
+    if ! $(as_type csctl) ./csctl fault -c "$conf" -f "$frames" > "$out/csctl.out" 2>&1; then
         echo "scan-test-one.sh: csctl fault failed" >&2
         cat "$out/csctl.out" >&2
         fail=$((fail + 1))
-    elif ! ./scand -c "$conf" -f "$frames" -P "$out/progress.txt" -o "$out/log" -r "$RI" \
-            -p "$PINGS" > "$out/scand.out" 2>&1; then
+    elif ! $(as_type scand) ./scand -c "$conf" -f "$frames" -P "$out/progress.txt" -o "$out/log" \
+            -r "$RI" -p "$PINGS" > "$out/scand.out" 2>&1; then
         echo "scan-test-one.sh: scand failed" >&2
         tail -5 "$out/scand.out" >&2
         fail=$((fail + 1))
     fi
 else
-    if ! ./csctl start -c "$conf" -f "$frames" -P "$out/progress.txt" -o "$out/log" -r "$RI" \
+    if ! $(as_type csctl) ./csctl start -c "$conf" -f "$frames" -P "$out/progress.txt" \
+            -o "$out/log" -r "$RI" \
             -p "$PINGS" -x ./scand -L "$out/scand-1.out" > "$out/csctl.out" 2>&1; then
         echo "scan-test-one.sh: csctl start failed" >&2
         cat "$out/csctl.out" >&2
@@ -60,14 +61,14 @@ else
             sleep 0.5
             next_pos > "$out/killed-next-pos.txt"
             echo "scan-test-one.sh: scand killed with SIGKILL; progress says next_pos $(next_pos)"
-            if ! ./scand -c "$conf" -f "$frames" -P "$out/progress.txt" -o "$out/log" -r "$RI" \
-                    -p "$PINGS" > "$out/scand-2.out" 2>&1; then
+            if ! $(as_type scand) ./scand -c "$conf" -f "$frames" -P "$out/progress.txt" \
+                    -o "$out/log" -r "$RI" -p "$PINGS" > "$out/scand-2.out" 2>&1; then
                 echo "scan-test-one.sh: scand (started again) failed" >&2
                 tail -5 "$out/scand-2.out" >&2
                 fail=$((fail + 1))
             fi
-            if ! ./scand -c "$conf" -f "$frames" -P "$out/progress.txt" -o "$out/log" -r "$RI" \
-                    -p "$PINGS" > "$out/scand-again.out" 2>&1; then
+            if ! $(as_type scand) ./scand -c "$conf" -f "$frames" -P "$out/progress.txt" \
+                    -o "$out/log" -r "$RI" -p "$PINGS" > "$out/scand-again.out" 2>&1; then
                 echo "scan-test-one.sh: scand on the complete scan failed" >&2
                 cat "$out/scand-again.out" >&2
                 fail=$((fail + 1))

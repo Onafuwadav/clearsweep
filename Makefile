@@ -23,6 +23,8 @@ TEST_BIN := $(patsubst tests/%.c,$(BUILD)/tests/%,$(TEST_SRC))
 .PHONY: focusd-time focusd-time-summary focusd-time-rerun
 .PHONY: scan-test
 .PHONY: configs matrix matrix-dry matrix-collect
+.PHONY: image-secpol secpol-start secpol-stop secpol-run-info secpol-demo secpol-httpd
+.PHONY: secpol-dashboard secpol-dashboard-stop secpol-record secpol-test secpol-check
 
 all: $(LIB_OBJ) $(TEST_BIN) $(BUILD)/libfocus.so
 
@@ -183,8 +185,12 @@ QBUILD  := $(BUILD)/qnx
 # QNX functions.
 QCFLAGS := -Vgcc_ntox86_64 -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror -O2 -g -Iinclude
 QLDLIBS := -lm
-# Extra libraries for one program: httpd's sockets are in libsocket.
-QLDLIBS_httpd := -lsocket
+# Extra libraries for one program: httpd's sockets are in libsocket; libsecpol has the
+# security-policy calls staged, superd and secpol_probe make.
+QLDLIBS_httpd  := -lsocket
+QLDLIBS_staged := -lsecpol
+QLDLIBS_superd := -lsecpol
+QLDLIBS_secpol_probe := -lsecpol
 
 # lib/ is built once more for QNX, into one archive that every QNX program links against.
 Q_LIB_OBJ := $(patsubst %.c,$(QBUILD)/%.o,$(LIB_SRC))
@@ -228,7 +234,7 @@ $(QBUILD)/tests/qnx/%: $(QBUILD)/tests/qnx/%.o $(Q_LIB)
 	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
 
 $(QBUILD)/tools/qnx/%: $(QBUILD)/tools/qnx/%.o $(Q_LIB)
-	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS)
+	$(QCC) $(QCFLAGS) $< $(Q_LIB) -o $@ $(QLDLIBS) $(QLDLIBS_$*)
 
 # .SECONDEXPANSION lets a program's prerequisites name its own folder's .c files. (No `%` may
 # appear inside the function calls: in a pattern rule make would replace it with the stem.)
@@ -368,6 +374,62 @@ matrix-dry:
 matrix-collect:
 	@[ -n "$(BATCH)" ] || { echo "make matrix-collect: give BATCH=<name>"; exit 1; }
 	tools/matrix.sh collect $(BATCH) $(BUILD)/matrix/$(BATCH)
+
+# ---- Security policy, on its own guest: qnx-guest-secpol/ in the main checkout, SSH on 10023 and
+# httpd on 8081, so it never clashes with the measurement guest, which it refuses to run beside.
+SECPOL_ENV    := GUEST_DIR=$(shell realpath -s -m --relative-to=$(CURDIR) $(MAIN_DIR)/qnx-guest-secpol) \
+                 GUEST_SSH_PORT=10023 GUEST_HTTP_PORT=8081
+SECPOL_POLICY := secpol/clearsweep.policy
+SECPOL_OUT    := $(BUILD)/secpol
+MODE ?=
+
+# Builds the secpol guest with the policy: MODE=open records what is missing, MODE=secure enforces.
+# Refuses if its disk exists (rebuilding wipes /data); FORCE=1 rebuilds anyway.
+image-secpol:
+	@case '$(MODE)' in open|secure) ;; *) echo "make image-secpol: give MODE=open or MODE=secure" >&2; exit 2;; esac
+	@$(SECPOL_ENV) SECPOL_MODE=$(MODE) SECPOL_POLICY=$(SECPOL_POLICY) FORCE='$(FORCE)' qnx/build-image.sh
+
+# Starts or stops the secpol guest; it refuses to start while the measurement guest runs.
+secpol-start:
+	@$(SECPOL_ENV) qnx/start-guest.sh
+
+secpol-stop:
+	@$(SECPOL_ENV) qnx/stop-guest.sh
+
+# build/qnx/run-info.txt from the secpol guest; make run-info writes it again for the other guest.
+secpol-run-info: $(BUILD)/tests/check_run_info
+	@$(SECPOL_ENV) qnx/run-info.sh $(QBUILD)/run-info.txt
+	$(BUILD)/tests/check_run_info $(QBUILD)/run-info.txt
+
+# The scan test (faults, resume, drift) on the secpol guest, into build/secpol/scan-test/.
+secpol-demo: secpol-run-info
+	@$(SECPOL_ENV) tools/scan_test.sh $(SECPOL_OUT)/scan-test $(FRAMES)
+
+# The dashboard demo with httpd on the secpol guest, checked from the host and stopped.
+secpol-httpd: secpol-run-info
+	@$(SECPOL_ENV) tools/httpd_test.sh $(FRAMES)
+
+# The dashboard demo on the secpol guest, left running (page on 127.0.0.1:8081).
+secpol-dashboard: secpol-run-info
+	@case '$(FAULT)' in ''|crash) ;; *) echo "make secpol-dashboard: FAULT must be crash or empty" >&2; exit 2;; esac
+	@$(SECPOL_ENV) tools/demo.sh start $(FAULT) $(FRAMES)
+
+secpol-dashboard-stop:
+	@$(SECPOL_ENV) tools/demo.sh stop
+
+# secpolgenerate's record from the open-mode guest into build/secpol/record/; fails if a rule is
+# missing.
+secpol-record:
+	@$(SECPOL_ENV) tools/secpol_record.sh $(SECPOL_OUT)/record
+
+# Each refusal the policy makes, on the secure-mode guest (after make qnx).
+secpol-test:
+	@$(SECPOL_ENV) tools/secpol_test.sh $(FRAMES)
+
+# Compiles the policy on the host with the SDP's secpolcompile, to check it.
+secpol-check:
+	@mkdir -p $(SECPOL_OUT)
+	@bash -c '. qnx/common.sh && load_sdp_env && secpolcompile -o $(SECPOL_OUT)/clearsweep.bin $(SECPOL_POLICY)' && echo "secpol-check: $(SECPOL_POLICY) compiles"
 
 # Read the header lists gcc wrote (none exist before the first build, which is fine).
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
