@@ -30,6 +30,24 @@ def statements(text):
     return out
 
 
+# The subject types of an allow subject, written as one name or a brace list { a b }.
+def subjects(subj):
+    return set(subj.strip("{} ").split())
+
+
+# Types given channel_connect to staged_t by an ability rule, in either subject form.
+def stage_reachers(stmts):
+    reach = set()
+    for _, s in stmts:
+        m = re.match(r"allow (\{[^}]*\}|\w+) self ?: ?ability \{(.*)\};", s)
+        if not m:
+            continue
+        for lst in re.findall(r"channel_connect:([\w,]+)", m.group(2)):
+            if "staged_t" in lst.split(","):
+                reach |= subjects(m.group(1))
+    return reach
+
+
 class PolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -62,24 +80,31 @@ class PolicyTests(unittest.TestCase):
         for _, s in self.stmts:
             m = re.match(r"allow (\{[^}]*\}|\w+) staged_t ?: ?clearsweep_stage (\{[^}]*\}|\w+);", s)
             if m and perm in m.group(2).strip("{} ").split():
-                who.update(m.group(1).strip("{} ").split())
+                who |= subjects(m.group(1))
         return who
 
     def test_only_focusd_and_scand_move_and_only_camd_reads_true_z(self):
         self.assertEqual(self.stage_perm("move"), {"focusd_t", "scand_t"})
         self.assertEqual(self.stage_perm("true_z"), {"camd_t"})
 
-    def test_inspectd_httpd_and_csctl_cannot_reach_the_stage(self):
-        reach = set()
-        for _, s in self.stmts:
-            m = re.match(r"allow (\w+) self:ability \{(.*)\};", s)
-            if not m:
-                continue
-            for lst in re.findall(r"channel_connect:([\w,]+)", m.group(2)):
-                if "staged_t" in lst.split(","):
-                    reach.add(m.group(1))
+    # Fails the test if a type other than staged's own clients may connect to staged.
+    def check_stage_reach(self, stmts):
+        reach = stage_reachers(stmts)
         self.assertEqual(reach & {"inspectd_t", "httpd_t", "csctl_t"}, set())
         self.assertEqual(reach, {"focusd_t", "scand_t", "camd_t", "superd_t", "user_root_t"})
+
+    def test_inspectd_httpd_and_csctl_cannot_reach_the_stage(self):
+        self.check_stage_reach(self.stmts)
+
+    # A brace-list subject must be read too, or such a rule would pass the check unseen.
+    def test_brace_list_subject_reaching_the_stage_fails_the_check(self):
+        bad = self.text + (
+            "\n# test only\n"
+            "allow { httpd_t inspectd_t } self:ability { channel_connect:staged_t };\n"
+        )
+        with self.assertRaises(AssertionError):
+            self.check_stage_reach(statements(bad))
+        self.assertTrue({"httpd_t", "inspectd_t"} <= stage_reachers(statements(bad)))
 
 
 if __name__ == "__main__":

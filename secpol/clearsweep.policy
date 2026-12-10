@@ -2,6 +2,7 @@
 # and accept SSH, then who may register, open and command each ClearSweep path.
 
 # ==== The guest's own services, as secpolgenerate recorded them at boot and over SSH ====
+# Rules the guest's own services need to boot and run under the policy, taken from secpolgenerate.
 
 # Reserved for processes with no type; declared because a rule below names it
 type default;

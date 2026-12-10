@@ -10,10 +10,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-// Exit codes the host script reads
+// Exit codes, for a caller that checks them; the host script reads the printed line instead.
+// Setup failure is its own code so it is never taken for a refusal.
 #define EXIT_ALLOWED 0
 #define EXIT_REFUSED 1
 #define EXIT_USAGE   2
+#define EXIT_SETUP   3
 
 static int usage(void)
 {
@@ -59,7 +61,7 @@ int main(int argc, char **argv)
         dispatch_t *dpp = dispatch_create();
         if (!dpp) {
             fprintf(stderr, "secpol_probe: dispatch_create: %s\n", strerror(errno));
-            return EXIT_USAGE;
+            return EXIT_SETUP;
         }
         static resmgr_connect_funcs_t connect_funcs;
         static resmgr_io_funcs_t io_funcs;

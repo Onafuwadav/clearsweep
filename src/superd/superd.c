@@ -426,11 +426,13 @@ static pid_t start_camd(void)
     // camd is our child, so its death reaches waitid(); it gets an empty signal mask, not ours.
     if (rc == 0) rc = posix_spawnattr_setsigmask(&attr, &none);
     if (rc == 0) rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
+    // settypeid's docs give no errno values, so a stale one is cleared and never reported.
+    errno = 0;
     // Under a policy, camd runs as the type the policy derives from ours and "camd"; with no
     // policy loaded this does nothing, so the spawn is as before.
     if (rc == 0 && secpol_posix_spawnattr_settypeid(NULL, &attr, "camd", 0) == -1) {
         posix_spawnattr_destroy(&attr);
-        fail_msg("secpol_posix_spawnattr_settypeid camd: no type for camd in the policy");
+        fail_msg("secpol_posix_spawnattr_settypeid camd: %s", strerror(errno));
         return -1;
     }
     if (rc == 0) rc = posix_spawn(&pid, camd_prog, NULL, &attr, args, environ);
