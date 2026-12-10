@@ -644,7 +644,7 @@ int main(int argc, char **argv)
     if (pthread_sigmask(SIG_BLOCK, &stop_sigs, NULL) != 0)
         return fail_msg("pthread_sigmask failed"), 1;
 
-    // A core-file limit of 0: the dumper would otherwise write the 530 MB store to /data on each
+    // A core-file limit of 0: the dumper would otherwise write the whole store to /data on each
     // crash fault, delaying the death's report.
     struct rlimit no_core = { 0, 0 };
     if (setrlimit(RLIMIT_CORE, &no_core) == -1)
