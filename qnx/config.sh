@@ -18,7 +18,11 @@ unset _cs_cfg_dir _cs_common
 # The dataset folder (raw/ and frames/) and the guest's folder: links named data and qnx-guest
 # in the main checkout. Neither is ever committed.
 DATA_DIR=${DATA_DIR:-$MAIN_DIR/data}
-GUEST_DIR=${GUEST_DIR:-$MAIN_DIR/qnx-guest}
+# The measurement guest's folder, and the security-policy guest's, which never runs beside it.
+# Both and GUEST_DIR are made absolute without following links, so each compares as text.
+MAIN_GUEST_DIR=$(realpath -s -m "$MAIN_DIR/qnx-guest")
+SECPOL_GUEST_DIR=$(realpath -s -m "$MAIN_DIR/qnx-guest-secpol")
+GUEST_DIR=$(realpath -s -m "${GUEST_DIR:-$MAIN_GUEST_DIR}")
 GUEST_IMAGE_DIR=$GUEST_DIR/image          # mkqnximage's own folder (local/ and output/)
 GUEST_SSH_KEY=$GUEST_DIR/ssh/id_ed25519   # key made for this guest only; root logs in with it
 GUEST_PIDFILE=$GUEST_DIR/qemu.pid         # QEMU writes its process ID here, and removes it on exit
@@ -37,9 +41,13 @@ GUEST_DATA_MB=${GUEST_DATA_MB:-1800}
 # Number of files and folders /data can hold (mkqnximage's default is 3000).
 GUEST_DATA_INODES=${GUEST_DATA_INODES:-20000}
 
-# The guest's SSH port is forwarded to this port on the host, on 127.0.0.1 only.
+# The guest's SSH port is forwarded to this port on the host, on 127.0.0.1 only; httpd's port in
+# the guest (8080) to GUEST_HTTP_PORT. The secpol guest has its own pair, so the two never clash.
+if [ "$(basename "$GUEST_DIR")" = "$(basename "$SECPOL_GUEST_DIR")" ]; then
+    GUEST_SSH_PORT=${GUEST_SSH_PORT:-10023}
+    GUEST_HTTP_PORT=${GUEST_HTTP_PORT:-8081}
+fi
 GUEST_SSH_PORT=${GUEST_SSH_PORT:-10022}
-# httpd's port in the guest (8080) is forwarded to this port on the host, on 127.0.0.1 only.
 GUEST_HTTP_PORT=${GUEST_HTTP_PORT:-8080}
 # How long start-guest.sh waits for SSH to answer before it gives up, in seconds.
 GUEST_BOOT_WAIT_S=${GUEST_BOOT_WAIT_S:-180}

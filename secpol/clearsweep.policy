@@ -1,0 +1,51 @@
+# ClearSweep's security policy for the QEMU guest: who may register, open and command each path.
+
+# ==== ClearSweep ====
+
+# ---- Types: one per process, set at launch by on -T, or by superd's spawn for camd
+type staged_t;
+type camd_t;
+type focusd_t;
+type scand_t;
+type superd_t;
+type inspectd_t;
+type httpd_t;
+type csctl_t;
+
+# ---- The permissions staged checks for the client's type when a path is opened for access
+# move: commands on /dev/focus; true_z: POS_AT on /dev/focus_sim
+class clearsweep_stage { move true_z };
+
+# ---- Registering paths
+# staged serves the stage's moves
+allow_attach staged_t /dev/focus;
+# staged serves true z, on the same channel as the moves
+allow_attach staged_t /dev/focus_sim;
+# Only the camera process may serve the camera
+allow_attach camd_t /dev/cam0;
+# focusd's name for AUTOFOCUS requests, registered by name_attach()
+allow_attach focusd_t /dev/name/local/clearsweep-focusd;
+# superd's name for WAIT_CAMERA_OK, registered by name_attach()
+allow_attach superd_t /dev/name/local/clearsweep-superd;
+
+# ---- Reaching the stage: inspectd, httpd and csctl have no rule, so they cannot connect at all
+# focusd and scand command it, camd asks for true z, superd waits for it with stat()
+allow { focusd_t scand_t camd_t superd_t } staged_t:channel connect;
+# Only focusd (sweeps) and scand (tile moves) may move the stage
+allow { focusd_t scand_t } staged_t:clearsweep_stage move;
+# Only camd may read true z, to pick each frame's image
+allow camd_t staged_t:clearsweep_stage true_z;
+
+# ---- The other channels
+# focusd's and inspectd's frames, superd's pings, csctl's faults
+allow { focusd_t inspectd_t superd_t csctl_t } camd_t:channel connect;
+# AUTOFOCUS from scand's tiles and from httpd's POST /autofocus
+allow { scand_t httpd_t } focusd_t:channel connect;
+# WAIT_CAMERA_OK from scand
+allow scand_t superd_t:channel connect;
+
+# ---- Types at spawn
+# superd's secpol_posix_spawnattr_settypeid(..., "camd", 0) starts camd as camd_t
+derive_type superd_t camd camd_t;
+# csctl start's scand runs as scand_t, not as csctl_t
+default_spawn_type csctl_t scand_t;

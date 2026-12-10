@@ -33,8 +33,8 @@ start)
     rm -rf "$out"
     mkdir -p "$out/log"
     loop_start || exit 1
-    ./httpd -d dashboard -P "$out/progress.txt" -L "$out/log" -p "$PINGS" > "$out/httpd.out" \
-        2>&1 < /dev/null &
+    $(as_type httpd) ./httpd -d dashboard -P "$out/progress.txt" -L "$out/log" \
+        -p "$PINGS" > "$out/httpd.out" 2>&1 < /dev/null &
     httpd=$!
     n=0
     while ! grep -q '^httpd: ready' "$out/httpd.out" 2>/dev/null; do
@@ -49,14 +49,16 @@ start)
     done
     if [ "$fail" -eq 0 ] && [ "$fault" = crash ]; then
         # The scan test's crash: camd aborts mid-sweep on scan position 10; superd restarts it.
-        if ! ./csctl fault crash -t 10 -f "$frames" > "$out/csctl-fault.out" 2>&1; then
+        if ! $(as_type csctl) ./csctl fault crash -t 10 -f "$frames" > "$out/csctl-fault.out" \
+                2>&1; then
             echo "demo-one.sh: csctl fault crash failed" >&2
             cat "$out/csctl-fault.out" >&2
             fail=$((fail + 1))
         fi
     fi
     if [ "$fail" -eq 0 ]; then
-        if ./csctl start -c "$conf" -f "$frames" -P "$out/progress.txt" -o "$out/log" -r "$RI" \
+        if $(as_type csctl) ./csctl start -c "$conf" -f "$frames" -P "$out/progress.txt" \
+                -o "$out/log" -r "$RI" \
                 -p "$PINGS" -x ./scand -L "$out/scand.out" > "$out/csctl.out" 2>&1; then
             scand=$(sed -n 's/^csctl: started scand (pid \([0-9]*\)).*/\1/p' "$out/csctl.out")
         else

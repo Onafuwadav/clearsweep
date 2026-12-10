@@ -1,4 +1,11 @@
-# loop.sh, in the guest: starts and stops superd (with camd), staged and focusd; sourced, never run.
+# loop.sh, in the guest: starts and stops superd (with camd), staged and focusd, each as its own
+# security type under a policy; sourced, never run.
+
+# as_type <name>: prints "on -T <name>_t" when the guest runs a security policy, so the process
+# starts as its own type; prints nothing otherwise. Used unquoted before the command.
+as_type() {
+    [ -e /proc/boot/secpol.bin ] && echo "on -T ${1}_t"
+}
 
 # wait_for <path> <pid> <tenths of a second>: wait until <path> exists, while <pid> runs.
 wait_for() {
@@ -49,8 +56,8 @@ loop_start() {
         fi
     done
     rm -f "/dev/shmem$PINGS"
-    ./superd -c "$conf" -f "$frames" -l "$stacks" -s "$STORE" -x ./camd -o "$out/log" -r "$RI" \
-        -p "$PINGS" > "$out/superd.out" 2>&1 < /dev/null &
+    $(as_type superd) ./superd -c "$conf" -f "$frames" -l "$stacks" -s "$STORE" -x ./camd \
+        -o "$out/log" -r "$RI" -p "$PINGS" > "$out/superd.out" 2>&1 < /dev/null &
     superd=$!
     if ! wait_for "/dev/shmem$PINGS" "$superd" 600; then
         echo "loop.sh: superd did not create its counters" >&2
@@ -58,8 +65,8 @@ loop_start() {
         kill "$superd" 2>/dev/null; wait
         return 1
     fi
-    ./staged -c "$conf" -f "$frames" -o "$out/log" -r "$RI" -p "$PINGS" > "$out/staged.out" \
-        2>&1 < /dev/null &
+    $(as_type staged) ./staged -c "$conf" -f "$frames" -o "$out/log" -r "$RI" \
+        -p "$PINGS" > "$out/staged.out" 2>&1 < /dev/null &
     staged=$!
     if ! wait_for /dev/cam0 "$superd" 600; then
         echo "loop.sh: camd did not appear" >&2
@@ -67,8 +74,8 @@ loop_start() {
         kill "$superd" 2>/dev/null; sleep 3; kill "$staged" 2>/dev/null; wait
         return 1
     fi
-    ./focusd -c "$conf" -s "$STORE" -o "$out/log" -r "$RI" -p "$PINGS" > "$out/focusd.out" \
-        2>&1 < /dev/null &
+    $(as_type focusd) ./focusd -c "$conf" -s "$STORE" -o "$out/log" -r "$RI" \
+        -p "$PINGS" > "$out/focusd.out" 2>&1 < /dev/null &
     focusd=$!
     if ! wait_for /dev/name/local/clearsweep-focusd "$focusd" 200; then
         echo "loop.sh: focusd did not start" >&2
