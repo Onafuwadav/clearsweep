@@ -66,11 +66,13 @@ def post_af(port, body):
 
 
 # Takes guest.sh and the demo's folder in the guest; returns httpd's pid, its children as
-# (pid, name) and its open fd and socket counts, all read with pidin, or None if that failed.
+# (pid, name, sockets) and its open fd and socket counts, read with pidin; None if that failed.
 def probe(guest, gdir):
     cmd = ("cd '%s' && . ./run/pids && echo \"httpd $httpd\" && "
-           "pidin -F '%%a %%e %%N' | awk -v p=\"$httpd\" '$2 == p {print \"child\", $1, $3}' && "
-           "pidin -p \"$httpd\" fds | awk '/^\\t/ {n++} /TCP/ {t++} "
+           "pidin -F '%%a %%e %%N' | awk -v p=\"$httpd\" '$2 == p {print $1, $3}' | "
+           "while read c name; do pidin -p \"$c\" fds | "
+           "awk -v c=\"$c\" -v name=\"$name\" '/TCP/ {t++} END {print \"child\", c, name, t + 0}'; "
+           "done && pidin -p \"$httpd\" fds | awk '/^\\t/ {n++} /TCP/ {t++} "
            "END {print \"fds\", n + 0, \"sockets\", t + 0}'" % gdir)
     r = subprocess.run([guest, cmd], capture_output=True, text=True, timeout=60)
     info = {"children": []}
@@ -78,8 +80,8 @@ def probe(guest, gdir):
         f = line.split()
         if f[:1] == ["httpd"] and len(f) == 2:
             info["pid"] = f[1]
-        elif f[:1] == ["child"] and len(f) >= 2:
-            info["children"].append((f[1], " ".join(f[2:])))
+        elif f[:1] == ["child"] and len(f) >= 3:
+            info["children"].append((f[1], " ".join(f[2:-1]), int(f[-1])))
         elif f[:1] == ["fds"] and len(f) == 4:
             info["fds"], info["sockets"] = int(f[1]), int(f[3])
     if r.returncode != 0 or "pid" not in info or "fds" not in info:
@@ -271,6 +273,8 @@ def main():
     during = probe(args.guest, args.dir)
     check(during is not None and len(during["children"]) == 1,
           "while it runs, httpd has exactly one helper: %s" % (during and during["children"]))
+    check(during is not None and all(k[2] == 0 for k in during["children"]),
+          "the helper holds no socket (pid, name, sockets): %s" % (during and during["children"]))
     r = c.getresponse()
     first = r.read()
     c.close()
