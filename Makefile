@@ -183,8 +183,11 @@ QBUILD  := $(BUILD)/qnx
 # QNX functions.
 QCFLAGS := -Vgcc_ntox86_64 -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror -O2 -g -Iinclude
 QLDLIBS := -lm
-# Extra libraries for one program: httpd's sockets are in libsocket.
-QLDLIBS_httpd := -lsocket
+# Extra libraries for one program: httpd's sockets are in libsocket; libsecpol has the
+# security-policy calls staged and superd make.
+QLDLIBS_httpd  := -lsocket
+QLDLIBS_staged := -lsecpol
+QLDLIBS_superd := -lsecpol
 
 # lib/ is built once more for QNX, into one archive that every QNX program links against.
 Q_LIB_OBJ := $(patsubst %.c,$(QBUILD)/%.o,$(LIB_SRC))
