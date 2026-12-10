@@ -520,7 +520,8 @@ static void start_autofocus(struct client *c, const char *body, size_t len)
     }
     if (af_pid != -1) {
         // One at a time from here; focusd itself refuses a second one BUSY too.
-        reply(c, 409, "application/json", "{\"status\":\"busy\",\"from\":\"httpd\"}", 33);
+        static const char busy[] = "{\"status\":\"busy\",\"from\":\"httpd\"}";
+        reply(c, 409, "application/json", busy, sizeof busy - 1);
         return;
     }
     int p[2];

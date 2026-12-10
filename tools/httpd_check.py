@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# httpd_check.py --port <n>: checks the running demo's httpd from the host; prints each check.
+# httpd_check.py --port <n> --guest <guest.sh> --dir <demo folder>: checks the demo's httpd.
 import argparse
 import http.client
 import json
 import socket
+import subprocess
 import sys
 import time
 
@@ -64,6 +65,41 @@ def post_af(port, body):
     return r.status, data
 
 
+# Takes guest.sh and the demo's folder in the guest; returns httpd's pid, its children as
+# (pid, name) and its open fd and socket counts, all read with pidin, or None if that failed.
+def probe(guest, gdir):
+    cmd = ("cd '%s' && . ./run/pids && echo \"httpd $httpd\" && "
+           "pidin -F '%%a %%e %%N' | awk -v p=\"$httpd\" '$2 == p {print \"child\", $1, $3}' && "
+           "pidin -p \"$httpd\" fds | awk '/^\\t/ {n++} /TCP/ {t++} "
+           "END {print \"fds\", n + 0, \"sockets\", t + 0}'" % gdir)
+    r = subprocess.run([guest, cmd], capture_output=True, text=True, timeout=60)
+    info = {"children": []}
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if f[:1] == ["httpd"] and len(f) == 2:
+            info["pid"] = f[1]
+        elif f[:1] == ["child"] and len(f) >= 2:
+            info["children"].append((f[1], " ".join(f[2:])))
+        elif f[:1] == ["fds"] and len(f) == 4:
+            info["fds"], info["sockets"] = int(f[1]), int(f[3])
+    if r.returncode != 0 or "pid" not in info or "fds" not in info:
+        print("  probe failed (exit %d): %s %s" % (r.returncode, r.stdout, r.stderr))
+        return None
+    return info
+
+
+# Waits until the scan has passed its last tile; returns False if it has not within limit_s.
+def wait_scan_done(port, limit_s):
+    t_end = time.monotonic() + limit_s
+    while time.monotonic() < t_end:
+        _, _, body = get(port, "/status")
+        scan = json.loads(body).get("scan") or {}
+        if scan.get("next_pos", 0) > scan.get("tiles", 1 << 30):
+            return True
+        time.sleep(2)
+    return False
+
+
 class Stream:
     # One /stream connection read event by event.
     def __init__(self, port):
@@ -87,13 +123,18 @@ class Stream:
                 return name, data
 
     def close(self):
+        # The response holds the socket open too
+        self.r.close()
         self.c.close()
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, required=True)
-    port = ap.parse_args().port
+    ap.add_argument("--guest", required=True, help="qnx/guest.sh")
+    ap.add_argument("--dir", required=True, help="the demo's folder in the guest")
+    args = ap.parse_args()
+    port = args.port
 
     print("== GET /")
     code, ctype, body = get(port, "/")
@@ -206,6 +247,49 @@ def main():
     for c in idle:
         c.close()
     check(code == 503, "a fifth connection while 4 are open: %d (expected 503)" % code)
+
+    print("== POST /autofocus while the scan is idle")
+    check(wait_scan_done(port, 300), "the scan has passed its last tile")
+    # A short range keeps each idle sweep brief.
+    idle_af = json.dumps({"method": "clearsweep", "centre_um": -90.0, "range_um": 1.0})
+    before = probe(args.guest, args.dir)
+    check(before is not None and not before["children"] and before["sockets"] == 1,
+          "before: httpd has no child and only its listening socket: %s" % before)
+
+    c = http.client.HTTPConnection(HOST, port, timeout=90)
+    c.request("POST", "/autofocus", body=idle_af, headers={"Content-Type": "application/json"})
+    time.sleep(0.3)
+    code, text = raw(port, b"POST /autofocus HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s"
+                     % (len(idle_af), idle_af.encode()))
+    body = text.split("\r\n\r\n", 1)[-1]
+    try:
+        busy = json.loads(body)
+    except ValueError:
+        busy = None
+    check(code == 409 and busy == {"status": "busy", "from": "httpd"},
+          "a second POST while the first runs: %d, body %r parses as JSON" % (code, body))
+    during = probe(args.guest, args.dir)
+    check(during is not None and len(during["children"]) == 1,
+          "while it runs, httpd has exactly one helper: %s" % (during and during["children"]))
+    r = c.getresponse()
+    first = r.read()
+    c.close()
+    check(r.status == 200, "the first POST's reply: %d %s" % (r.status, first.decode()))
+
+    codes = []
+    for _ in range(20):
+        code, _ = post_af(port, idle_af)
+        codes.append(code)
+    check(codes == [200] * 20, "20 POSTs one after another, each a new helper: %s" % codes)
+    time.sleep(1)
+    after = probe(args.guest, args.dir)
+    check(after is not None and not after["children"],
+          "after: no helper and no zombie left: %s" % (after and after["children"]))
+    check(after is not None and before is not None and after["fds"] == before["fds"] and
+          after["sockets"] == before["sockets"] == 1,
+          "httpd's open fds and sockets as before: %s, before %s" %
+          (after and (after["fds"], after["sockets"]),
+           before and (before["fds"], before["sockets"])))
 
     failed = results.count(False)
     print("httpd_check: %d passed, %d failed" % (results.count(True), failed))
