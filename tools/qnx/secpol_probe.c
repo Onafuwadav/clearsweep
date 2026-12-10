@@ -40,8 +40,10 @@ int main(int argc, char **argv)
     if (argc != 3)
         return usage();
     const char *op = argv[1], *path = argv[2];
-    // The type on -T gave this process; NULL when no policy is loaded.
-    const char *type = secpol_get_type_name(NULL, secpol_type_id());
+    // The type on -T gave this process, looked up in the policy file; a NULL handle fails the
+    // lookup, so the file is opened. No name when no policy is loaded.
+    secpol_file_t *pol = secpol_open(NULL, 0);
+    const char *type = pol ? secpol_get_type_name(pol, secpol_type_id()) : NULL;
     if (!type)
         type = "(no policy)";
 
