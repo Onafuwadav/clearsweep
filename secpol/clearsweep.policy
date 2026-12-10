@@ -596,13 +596,21 @@ allow user_root_t self:ability {
 # ==== ClearSweep ====
 
 # ---- Types: one per process, set at launch by on -T, or by superd's spawn for camd
+# The stage simulator, serving /dev/focus and /dev/focus_sim
 type staged_t;
+# The camera simulator, serving /dev/cam0
 type camd_t;
+# The focus controller
 type focusd_t;
+# The scan runner
 type scand_t;
+# The camera supervisor
 type superd_t;
+# The stand-in AI load
 type inspectd_t;
+# The dashboard's HTTP server
 type httpd_t;
+# The command-line tool (faults, scan start)
 type csctl_t;
 
 # ---- The permissions staged checks for the client's type when a path is opened for access
