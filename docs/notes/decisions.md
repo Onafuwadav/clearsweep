@@ -224,5 +224,17 @@ file; only the project owner changes it.
   - The analysis counts a stopped scan as a result of its config, never drops it, and says
     plainly when the retries used up the limit before `superd`'s hang detection could act.
 
+- **Live dashboard with a stats ring.** `focusd` writes each frame and sweep end into a shared
+  memory ring that `httpd` reads without ever blocking it; the dashboard draws the focus curve
+  live. `include/clearsweep.h` gains the ring's layout. The extra time per frame is measured and
+  reported.
+- **Secpol is built in full, on a separate guest.** Policy completed in open mode from what
+  `secpolgenerate` records, then run in secure mode; the measurement guest is never rebuilt.
+  How `/dev/focus_sim` is limited to `camd` is chosen from the QNX docs and approved before it is
+  coded.
+- **Measurements are rerun on the final code.** After `httpd` and secpol are merged, measurements
+  2 to 5 and the host reruns are run again, so the submitted code is the code the results came
+  from. The first batch stays as a backup until the rerun passes its checks.
+
 ## Open
 - None.
