@@ -8,8 +8,8 @@ frames=$1
 
 "$REPO_DIR/tools/demo.sh" start "$frames"
 failed=0
-python3 "$REPO_DIR/tools/httpd_check.py" --port "$GUEST_HTTP_PORT" --guest "$QNX_SCRIPT_DIR/guest.sh" \
-    --dir "$GUEST_WORK_DIR/demo" || failed=$((failed + 1))
+python3 "$REPO_DIR/tools/httpd_check.py" --port "$GUEST_HTTP_PORT" \
+    --guest "$QNX_SCRIPT_DIR/guest.sh" --dir "$GUEST_WORK_DIR/demo" || failed=$((failed + 1))
 if ! "$REPO_DIR/tools/demo.sh" stop; then
     echo "tools/httpd_test.sh: the demo did not stop cleanly" >&2
     failed=$((failed + 1))
