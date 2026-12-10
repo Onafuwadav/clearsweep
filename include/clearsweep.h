@@ -431,7 +431,7 @@ _Static_assert(sizeof(struct cs_superd_counters) == 32, "cs_superd_counters layo
 // The bytes "CCSTATS1"
 #define CS_STATS_MAGIC   UINT64_C(0x3153544154534343)
 #define CS_STATS_VERSION 1
-// A power of two; a whole zea sweep is about 300 frame records
+// A power of two, several of the longest sweeps' frame records
 #define CS_STATS_SLOTS   1024
 
 #define CS_STATS_KIND_FRAME     1
