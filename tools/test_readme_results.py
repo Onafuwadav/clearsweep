@@ -163,5 +163,56 @@ class TestMarkers(Base):
         self.assertIn("differs", out)
 
 
+# Empty values in a copy of the made-up results: shown as "–", or refused with a clear message.
+class TestEmptyValues(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        write_results(self.root)
+        self.summary = self.root / "results/analysis/summary.csv"
+        self.readme = self.root / "README.md"
+        self.readme.write_text(BEFORE + readme_results.START + "\n" + readme_results.END + AFTER)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    # summary.csv with the value of every pooled row of this statistic (and condition) emptied
+    def blank(self, statistic, cond_start=""):
+        lines = []
+        for ln in self.summary.read_text().splitlines():
+            f = ln.split(",")
+            if len(f) == 6 and f[2] == "all" and f[3] == statistic and f[1].startswith(cond_start):
+                f[4] = ""
+            lines.append(",".join(f))
+        self.summary.write_text("\n".join(lines) + "\n")
+
+    def write(self):
+        return run_main("write", "--readme", str(self.readme), "--root", str(self.root))
+
+    def test_empty_time_shows_a_dash(self):
+        self.blank("tile_total_median_ms", "clearsweep; backlash on")
+        rc, out = self.write()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ClearSweep – ms (take-up moves –, sweep –", self.readme.read_text())
+
+    def test_empty_count_is_refused_without_a_traceback(self):
+        self.blank("tiles_lost", "fault crash")
+        before = self.readme.read_text()
+        rc, out = self.write()
+        self.assertEqual(rc, 1)
+        self.assertIn("STOPPED", out)
+        self.assertIn("empty tiles_lost for m5 'fault crash'", out)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(self.readme.read_text(), before)
+
+    def test_not_a_number_is_refused_without_a_traceback(self):
+        self.summary.write_text(self.summary.read_text().replace(
+            ",all,repeats,5,", ",all,repeats,five,", 1))
+        rc, out = self.write()
+        self.assertEqual(rc, 1)
+        self.assertIn("is not a number", out)
+        self.assertNotIn("Traceback", out)
+
+
 if __name__ == "__main__":
     unittest.main()

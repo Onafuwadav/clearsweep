@@ -165,6 +165,8 @@ freeze-same:
 .PHONY: freeze-same analysis-results analysis-results-check
 ANALYSIS_FILES := summary.csv tables.md claims.md
 PLOTS_DIR      := docs/images/results
+# Every plot analyse.py writes, from its own list; '=' so it is read only when a target needs it.
+ANALYSIS_PLOTS = $(shell python3 -c "import sys; sys.path.insert(0, 'tools'); import analyse; print(' '.join(analyse.PLOT_FILES))")
 
 # From a clean worktree, so the stamp names the code; nothing is copied unless analyse.py passed.
 analysis-results: unfreeze
@@ -172,9 +174,13 @@ analysis-results: unfreeze
 	@rm -rf $(BUILD)/analysis-results
 	python3 tools/analyse.py --results $(UNFROZEN) --frames $(FRAMES) --reference $(REFERENCE) \
 	    --out $(BUILD)/analysis-results
+	@missing=""; for f in $(ANALYSIS_FILES) $(ANALYSIS_PLOTS); do \
+	    [ -f $(BUILD)/analysis-results/$$f ] || missing="$$missing $$f"; done; \
+	if [ -n "$$missing" ]; then echo "analysis-results: STOPPED, analyse.py did not write:$$missing;" \
+	    "nothing under results/analysis/ or $(PLOTS_DIR)/ was changed"; exit 1; fi
 	@mkdir -p results/analysis $(PLOTS_DIR) && rm -f $(PLOTS_DIR)/*.png
 	cp $(addprefix $(BUILD)/analysis-results/,$(ANALYSIS_FILES)) results/analysis/
-	cp $(BUILD)/analysis-results/*.png $(PLOTS_DIR)/
+	cp $(addprefix $(BUILD)/analysis-results/,$(ANALYSIS_PLOTS)) $(PLOTS_DIR)/
 	@echo "analysis-results: wrote results/analysis/ and $(PLOTS_DIR)/"
 
 # Fixed input and no timing: a rerun into build/analysis-check/ must equal the committed files

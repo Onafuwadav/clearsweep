@@ -148,14 +148,30 @@ def one(pooled, m, prefix):
     return found[0]
 
 
-# "a, b and c"
+# Text items -> one string, commas between them and "and" before the last: "a, b and c".
 def joined(items):
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
-# A share in %, from two value texts.
+# Two value texts or numbers -> part / total in % with one decimal; "–" if either is empty or
+# the total is 0, so an empty value is shown, never computed with.
 def share(part, total):
+    if "–" in (part, total) or float(total) == 0:
+        return "–"
     return f"{float(part) / float(total) * 100:.1f}%"
+
+
+# Value texts -> their sum as a number, or "–" if any is empty.
+def total_of(*values):
+    return "–" if "–" in values else sum(float(v) for v in values)
+
+
+# A value text that a sentence counts with, measurement, condition, statistic -> int; ReadmeError
+# naming the statistic if summary.csv left it empty.
+def count(v, m, cond, name):
+    if v in ("–", ""):
+        raise ReadmeError(f"{ANALYSIS}/summary.csv has an empty {name} for {m} '{cond}'")
+    return int(float(v))
 
 
 # A percentage's value text -> one decimal and "%", or "–" if empty.
@@ -226,9 +242,8 @@ def section_priority(pooled, stopped, bench, tables, claims):
     body += md_table(["Condition", "sweeps", "dropped", "share"], oos)
     st_rows = []
     for (m, c, seed), s in sorted(stopped.items(), key=lambda kv: (kv[0][1], int(kv[0][2]))):
-        note = analyse.stopped_note({"restarts": int(s["restarts"]),
-                                     "ping_missed": int(s["ping_missed"]),
-                                     "camd_killed": int(s["camd_killed"])})
+        note = analyse.stopped_note({k: count(s.get(k, ""), m, c, f"stopped_{k}")
+                                     for k in ("restarts", "ping_missed", "camd_killed")})
         st_rows.append([c, s["repeat"], seed, s["scan_pos"], s["tiles_completed"],
                         f"{s['faults_at_pos']} in {s['faults_at_pos_span_ms']} ms",
                         s["faults_in_scan"], s["ping_missed"], s["restarts"],
@@ -296,8 +311,10 @@ def section_m4(pooled, tables, claims):
 # Section 4: m5's recovery from faults.
 def section_m5(pooled, tables, claims):
     conds = {k: one(pooled, "m5", f"fault {k}") for k in FAULT_NAMES}
-    lost = sum(int(stat(pooled, "m5", c, "tiles_lost")) for c in conds.values())
-    runs = sum(int(stat(pooled, "m5", c, "repeats")) for c in conds.values())
+    lost = sum(count(stat(pooled, "m5", c, "tiles_lost"), "m5", c, "tiles_lost")
+               for c in conds.values())
+    runs = sum(count(stat(pooled, "m5", c, "repeats"), "m5", c, "repeats")
+               for c in conds.values())
     sentence = ("Median time from fault to resume "
                 + joined([f"{stat(pooled, 'm5', c, 'time_to_resume_median_ms')} ms after "
                           f"{FAULT_NAMES[k]}" for k, c in conds.items()])
@@ -323,12 +340,14 @@ def section_tiles(pooled, tables):
     for m in methods:
         c = one(pooled, "m2", f"{m}, backlash on")
         g = {k: stat(pooled, "m2", c, f"tile_{k}_median_ms") for k in steps}
-        takeup = float(g["takeup_down"]) + float(g["takeup_up"])
-        final = float(g["final_down"]) + float(g["final_up"])
+        takeup = total_of(g["takeup_down"], g["takeup_up"])
+        final = total_of(g["final_down"], g["final_up"])
         parts.append(f"{METHOD_NAMES[m]} {g['total']} ms (take-up moves "
                      f"{share(takeup, g['total'])}, sweep {share(g['sweep'], g['total'])}, final "
                      f"approach {share(final, g['total'])}, XY move {share(g['xy'], g['total'])})")
-    sentence = "Median time per tile with backlash on: " + "; ".join(parts) + "."
+    sentence = ("Median time per tile, including the move to the next tile, with backlash on: "
+                + "; ".join(parts) + ". Each share is the median of that step over the median "
+                "tile, so the shares need not add up to 100%.")
     rows = []
     for c in conds_of(pooled, "m2"):
         g = {k: stat(pooled, "m2", c, f"tile_{k}_median_ms") for k in steps}
@@ -351,7 +370,8 @@ def section_focusd(texts):
                          f"{s['p95_s']:.3f}", f"{s['max_s']:.3f}", s["median_frames"]])
             parts.append(f"{s['median_s']:.3f} s for {METHOD_NAMES.get(m, m)}")
             counts.add(s["sweeps"])
-    sentence = "Median time per tile " + joined(parts)
+    sentence = ("focusd's median time per tile, from request to reply, without the move to the "
+                "next tile: " + joined(parts))
     sentence += (f", {counts.pop()} tiles each." if len(counts) == 1 else ".")
     body = ["One request per method per tile, from focusd's request to its reply (the XY move is "
             "not in it); percentiles by nearest rank:", ""]
@@ -463,6 +483,10 @@ def main(argv=None):
         return 0
     except (ReadmeError, check_results.DocError) as e:
         print(f"readme_results.py: STOPPED: {e}", file=sys.stderr)
+        return 1
+    except ValueError as e:
+        print(f"readme_results.py: STOPPED: a value under results/ is not a number ({e})",
+              file=sys.stderr)
         return 1
 
 
