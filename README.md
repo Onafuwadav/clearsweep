@@ -384,7 +384,7 @@ Full tables: [measurement 5](results/analysis/tables.md#measurement-5-recovery-f
 </details>
 
 <details>
-<summary><b>Where the time per tile goes</b>: Median time per tile with backlash on: ClearSweep 6102.751 ms (take-up moves 38.3%, sweep 8.2%, final approach 38.5%, XY move 16.4%); Flow B 6099.179 ms (take-up moves 38.3%, sweep 8.2%, final approach 38.6%, XY move 16.4%); stop-and-go 7270.076 ms (take-up moves 32.0%, sweep 23.0%, final approach 32.6%, XY move 13.8%).</summary>
+<summary><b>Where the time per tile goes</b>: Median time per tile, including the move to the next tile, with backlash on: ClearSweep 6102.751 ms (take-up moves 38.3%, sweep 8.2%, final approach 38.5%, XY move 16.4%); Flow B 6099.179 ms (take-up moves 38.3%, sweep 8.2%, final approach 38.6%, XY move 16.4%); stop-and-go 7270.076 ms (take-up moves 32.0%, sweep 23.0%, final approach 32.6%, XY move 13.8%). Each share is the median of that step over the median tile, so the shares need not add up to 100%.</summary>
 
 Median ms per tile and its share of the median total, all repeats pooled; tiles = sweeps that ended ok. Each step's definition is in the full table's note.
 
@@ -402,7 +402,7 @@ Full tables: [time per tile](results/analysis/tables.md#measurement-2-where-the-
 </details>
 
 <details>
-<summary><b>focusd's time per tile per method</b>: Median time per tile 5.267 s for ClearSweep, 5.282 s for Flow B, 5.293 s for Flow B with ramps dropped and 6.438 s for stop-and-go, 10 tiles each.</summary>
+<summary><b>focusd's time per tile per method</b>: focusd's median time per tile, from request to reply, without the move to the next tile: 5.267 s for ClearSweep, 5.282 s for Flow B, 5.293 s for Flow B with ramps dropped and 6.438 s for stop-and-go, 10 tiles each.</summary>
 
 One request per method per tile, from focusd's request to its reply (the XY move is not in it); percentiles by nearest rank:
 
