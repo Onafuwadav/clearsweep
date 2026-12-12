@@ -62,8 +62,8 @@
 <details>
   <summary>Dashboard screenshot</summary>
 
-  <img src="images/dashboard10.png" alt="Dashboard during a camera fault">
-  <img src="images/dashboard14.png" alt="Dashboard after camera restart">
+  <img src="docs/images/dashboard10.png" alt="Dashboard during a camera fault">
+  <img src="docs/images/dashboard14.png" alt="Dashboard after camera restart">
  </details>
 
 ## The problem
@@ -87,7 +87,7 @@
 ## How it works
 <details>
   <summary>Architecture Diagram</summary>
-  <img src="images/Clearsweep.png" alt="ClearSweep architecture diagram">
+  <img src="docs/images/Clearsweep.png" alt="ClearSweep architecture diagram">
  </details>
 
 
