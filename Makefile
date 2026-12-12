@@ -49,6 +49,8 @@ test: all
 	@set -e; for t in $(TEST_BIN); do echo "== $$t"; ./$$t; done
 	python3 tools/check_results.py --every-format $(BUILD)/stamp-out/csv
 	python3 -m unittest discover -s tools -p "test_*.py"
+	@if [ -d results/analysis ]; then $(MAKE) --no-print-directory readme-check; \
+	else echo "readme-check: SKIPPED, results/analysis/ does not exist yet (make analysis-results)"; fi
 
 # Every CSV under RESULTS (default results) against the published formats.
 check-results:
@@ -126,6 +128,88 @@ analysis-test:
 	python3 tools/analyse.py --results $(BUILD)/analysis-test/results \
 	    --frames $(BUILD)/analysis-test/frames \
 	    --reference $(BUILD)/analysis-test/reference-focus.csv --out $(BUILD)/analysis-test/out
+
+# ---- The frozen measurement batches: results/matrix/final.tar.xz and MANIFEST.txt
+.PHONY: freeze unfreeze freeze-check
+# The main checkout's build/matrix/, relative to this folder, where make matrix collects batches.
+MATRIX_DIR ?= $(shell realpath -s -m --relative-to=$(CURDIR) $(MAIN_DIR)/build/matrix)
+FROZEN     := results/matrix/final.tar.xz
+UNFROZEN   := $(BUILD)/results-matrix
+
+# The final batches (and the stopped m3 scans) into one archive; refuses, writing nothing under
+# results/, unless every config is there once, every CSV checks and all share one commit.
+freeze:
+	python3 tools/freeze.py freeze --done $(MATRIX_DIR)/final --done $(MATRIX_DIR)/finalb \
+	    --stopped $(MATRIX_DIR)/final-failed --configs configs --work $(BUILD)/freeze \
+	    --out results/matrix
+
+unfreeze:
+	python3 tools/freeze.py unfreeze --archive $(FROZEN) --out $(UNFROZEN)
+
+# Unpacks into build/freeze-check/ and recomputes the manifest, which must equal the committed one.
+freeze-check:
+	python3 tools/freeze.py check --archive $(FROZEN) --manifest results/matrix/MANIFEST.txt \
+	    --work $(BUILD)/freeze-check
+
+# Builds the archive again from the batches into build/freeze-same/; it must equal the committed
+# one byte for byte (needs the batches in the main checkout's build/matrix/).
+freeze-same:
+	python3 tools/freeze.py freeze --done $(MATRIX_DIR)/final --done $(MATRIX_DIR)/finalb \
+	    --stopped $(MATRIX_DIR)/final-failed --configs configs --work $(BUILD)/freeze \
+	    --out $(BUILD)/freeze-same
+	cmp $(BUILD)/freeze-same/final.tar.xz $(FROZEN)
+	cmp $(BUILD)/freeze-same/MANIFEST.txt results/matrix/MANIFEST.txt
+	@echo "freeze-same: the rebuilt archive and manifest equal the committed ones"
+
+# ---- The committed analysis: results/analysis/ and docs/images/results/, from the unpacked archive
+.PHONY: freeze-same analysis-results analysis-results-check
+ANALYSIS_FILES := summary.csv tables.md claims.md
+PLOTS_DIR      := docs/images/results
+
+# From a clean worktree, so the stamp names the code; nothing is copied unless analyse.py passed.
+analysis-results: unfreeze
+	@[ -z "$$(git status --porcelain)" ] || { echo "analysis-results: commit first; the worktree has changes"; exit 1; }
+	@rm -rf $(BUILD)/analysis-results
+	python3 tools/analyse.py --results $(UNFROZEN) --frames $(FRAMES) --reference $(REFERENCE) \
+	    --out $(BUILD)/analysis-results
+	@mkdir -p results/analysis $(PLOTS_DIR) && rm -f $(PLOTS_DIR)/*.png
+	cp $(addprefix $(BUILD)/analysis-results/,$(ANALYSIS_FILES)) results/analysis/
+	cp $(BUILD)/analysis-results/*.png $(PLOTS_DIR)/
+	@echo "analysis-results: wrote results/analysis/ and $(PLOTS_DIR)/"
+
+# Fixed input and no timing: a rerun into build/analysis-check/ must equal the committed files
+# except their git_commit lines, and the plots byte for byte.
+analysis-results-check: unfreeze
+	@rm -rf $(BUILD)/analysis-check
+	python3 tools/analyse.py --results $(UNFROZEN) --frames $(FRAMES) --reference $(REFERENCE) \
+	    --out $(BUILD)/analysis-check
+	@set -e; bad=0; for f in $(ANALYSIS_FILES); do \
+	    grep -v '^git_commit:' results/analysis/$$f > $(BUILD)/analysis-check/committed-$$f.txt || true; \
+	    grep -v '^git_commit:' $(BUILD)/analysis-check/$$f > $(BUILD)/analysis-check/rerun-$$f.txt || true; \
+	    if diff -u $(BUILD)/analysis-check/committed-$$f.txt $(BUILD)/analysis-check/rerun-$$f.txt \
+	        > $(BUILD)/analysis-check/diff-$$f.txt; then \
+	        echo "analysis-results-check: $$f matches ($$(wc -l < $(BUILD)/analysis-check/rerun-$$f.txt) lines, git_commit line ignored)"; \
+	    else echo "analysis-results-check: $$f DIFFERS; first differences:"; \
+	        head -n 20 $(BUILD)/analysis-check/diff-$$f.txt; bad=1; fi; \
+	done; \
+	for p in $(BUILD)/analysis-check/*.png; do n=$$(basename $$p); \
+	    if cmp -s $$p $(PLOTS_DIR)/$$n; then echo "analysis-results-check: $$n matches"; \
+	    else echo "analysis-results-check: $$n DIFFERS from $(PLOTS_DIR)/$$n"; bad=1; fi; \
+	done; \
+	[ "$$(ls $(PLOTS_DIR)/*.png | wc -l)" = "$$(ls $(BUILD)/analysis-check/*.png | wc -l)" ] || \
+	    { echo "analysis-results-check: $(PLOTS_DIR)/ holds a different number of plots"; bad=1; }; \
+	exit $$bad
+
+# ---- The README's results block, built from results/ by tools/readme_results.py
+.PHONY: readme readme-check
+# Replaces only the text between README.md's results markers; refuses on bad markers.
+readme:
+	python3 tools/readme_results.py write --readme README.md
+
+# Builds the block again into build/readme/ and fails, showing the first difference, if the
+# README's block differs (a hand edit, or results changed without make readme).
+readme-check:
+	@python3 tools/readme_results.py check --readme README.md --out $(BUILD)/readme/block.md
 
 # ---- Measurement 6, offline half (host only): m6-sheets (blind sheets), m6-offline (build/m6/)
 M6_FILES := m6-offline.csv m6-offline.md m6-rule.md m6-guard.csv m6-fit.csv reference-focus.csv
