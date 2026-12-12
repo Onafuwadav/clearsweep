@@ -161,7 +161,11 @@ def m2_run(root, name, method, backlash, base, repeat, specs, flat=False):
         ms, nframes, tile, err = sp[:4]
         status = sp[4] if len(sp) > 4 else "ok"
         oos = sp[5] if len(sp) > 5 else 0
-        final_t0 = 7 * 10**9 + i
+        t_req = i * 10**9
+        # z targets around the reference: take-up down and up, the sweep (one sweep move, or
+        # stop-and-go's steps), then the final approach down and up to the reference
+        zs = [-3, -2] + ([-1, 0, 1, 2] if method == "stopgo" else [2]) + [-3, 0]
+        final_t0 = t_req + len(zs) * 10**6
         # An out-of-stack frame lies 0.3 um above the tile's last plane: beyond the tolerance
         # of half a plane spacing (0.25 um on these tiles), so it counts.
         true = round(max(STACKS[tile][3]) * 0.05 + 0.3, 6) if oos else None
@@ -171,13 +175,21 @@ def m2_run(root, name, method, backlash, base, repeat, specs, flat=False):
         s[0]["t_reply_ns"] = s[0]["t_request_ns"] + int(round(ms * 1e6))
         sweeps.append(s)
         if status == "ok":
+            moves.append({"t0_ns": t_req - 10**8, "kind": "move_xy", "tile": tile})
+            for k, dz in enumerate(zs[:-1], 1):
+                kind = "sweep" if method != "stopgo" and k == 3 else "move"
+                moves.append({"t0_ns": t_req + k * 10**6, "kind": kind, "tile": tile,
+                              "z_target_um": REF[tile] + dz, "true_z_end_um": REF[tile] + dz})
             moves.append({"t0_ns": final_t0, "kind": "move", "tile": tile,
                           "z_target_um": REF[tile], "true_z_end_um": round(REF[tile] + err, 6)})
         tiles.append({"scan_pos": i, "tile": tile, "attempt": 1, "reason": "first",
                       "sweep_id": i, "t_start_ns": 0, "t_end_ns": 1, "status": status,
                       "peak_z_um": REF[tile] if status == "ok" else None,
                       "tile_result": "done" if status == "ok" else "flagged", "pings": 0})
-    settings = {"scand.method": method, "staged.backlash_um": backlash}
+    # speeds high enough that every planned move fits in the 1 ms between commands
+    settings = {"scand.method": method, "staged.backlash_um": backlash,
+                "staged.speed_um_s": 10**6, "staged.accel_um_s2": 0,
+                "focusd.sweep_speed_um_s": 10**6}
     write_run(root, "m2", name, settings, base, repeat,
               tables_of(sweeps, {"staged-move": ("staged-move", moves),
                                  "scand-tile": ("scand-tile", tiles)}), flat=flat)
@@ -893,6 +905,198 @@ class TestOutput(Base):
         self.assertIn("Runs not used", (self.out / "tables.md").read_text())
 
 
+# A stand-in run for the per-run functions: rows by format, settings and a label.
+def fake_run(tables, settings=None, stopped=False):
+    r = analyse.Run.__new__(analyse.Run)
+    r.config_file, r.seed, r.stopped = "fake-r1.conf", 7, stopped
+    r.settings = settings or {}
+    r.tables = tables
+    return r
+
+
+S = 10**9
+MS = 10**6
+# staged's motion values of the time-per-tile tests: µm/s, µm/s^2, µm/s
+TILE_SETTINGS = {"staged.speed_um_s": "10", "staged.accel_um_s2": "100",
+                 "focusd.sweep_speed_um_s": "10", "run.repeat": "1"}
+
+
+def mv(t0, kind, z=None):
+    return {"t0_ns": str(t0), "kind": kind, "tile": "1",
+            "z_target_um": "" if z is None else f"{z:.6f}", "true_z_end_um": ""}
+
+
+def fsweep(sid, t_req, t_rep, final_t0, status="ok"):
+    return {"sweep_id": str(sid), "t_request_ns": str(t_req), "t_reply_ns": str(t_rep),
+            "status": status, "final_move_t0_ns": str(final_t0) if status == "ok" else ""}
+
+
+class TestTimePerTile(unittest.TestCase):
+    # Worked by hand at 10 µm/s and 100 µm/s^2: a move of d µm >= 1 µm takes 0.2 + (d - 1) / 10 s;
+    # shorter, 2 sqrt(d / 100) s. The previous target, -80 µm, comes from a move before the tile.
+    def test_continuous_tile(self):
+        moves = [mv(0, "move", -80), mv(10 * S, "move_xy"),
+                 mv(11001 * MS, "move", -90), mv(12102 * MS, "move", -80),
+                 mv(13203 * MS, "sweep", -76), mv(13705 * MS, "move", -88),
+                 mv(15006 * MS, "move", -78)]
+        run = fake_run({"staged-move": moves,
+                        "focusd-sweep": [fsweep(1, 11000500000, 16107 * MS, 15006 * MS)]},
+                       TILE_SETTINGS)
+        rows, left = analyse.tile_times(run)
+        self.assertEqual(left, 0)
+        want = {"xy": 1000.5, "takeup_down": 1100, "takeup_up": 1100, "sweep": 500,
+                "final_down": 1300, "final_up": 1100, "total": 6107,
+                "rest": 6107 - (1000.5 + 1100 + 1100 + 500 + 1300 + 1100)}
+        for k, v in want.items():
+            self.assertAlmostEqual(rows[0][k], v, places=6, msg=k)
+
+    # Stop-and-go: three 0.5 µm steps; the sweep runs from the take-up up's planned end (12.102 s
+    # + 1.1 s) to the final approach down's start (13.9 s).
+    def test_stop_and_go_tile(self):
+        moves = [mv(0, "move", -80), mv(10 * S, "move_xy"),
+                 mv(11001 * MS, "move", -90), mv(12102 * MS, "move", -80),
+                 mv(13300 * MS, "move", -79.5), mv(13500 * MS, "move", -79),
+                 mv(13700 * MS, "move", -78.5), mv(13900 * MS, "move", -90),
+                 mv(15200 * MS, "move", -80)]
+        run = fake_run({"staged-move": moves,
+                        "focusd-sweep": [fsweep(1, 11 * S, 16310 * MS, 15200 * MS),
+                                         fsweep(2, 17 * S, 18 * S, 0, status="edge")]},
+                       TILE_SETTINGS)
+        rows, left = analyse.tile_times(run)
+        self.assertEqual(left, 1)
+        want = {"xy": 1000, "takeup_down": 1100, "takeup_up": 1100, "sweep": 698,
+                "final_down": 1250, "final_up": 1100, "total": 6310,
+                "rest": 6310 - (1000 + 1100 + 1100 + 698 + 1250 + 1100)}
+        for k, v in want.items():
+            self.assertAlmostEqual(rows[0][k], v, places=6, msg=k)
+
+    # The scan's first move has no earlier target, so it runs to the next move's start.
+    def test_first_move_runs_to_the_next_start(self):
+        moves = [mv(10 * S, "move_xy"), mv(11001 * MS, "move", -90),
+                 mv(12500 * MS, "move", -80), mv(13601 * MS, "sweep", -76),
+                 mv(14103 * MS, "move", -88), mv(15404 * MS, "move", -78)]
+        run = fake_run({"staged-move": moves,
+                        "focusd-sweep": [fsweep(1, 11 * S, 16505 * MS, 15404 * MS)]},
+                       TILE_SETTINGS)
+        rows, _ = analyse.tile_times(run)
+        self.assertAlmostEqual(rows[0]["takeup_down"], 1499, places=6)
+
+    def test_planned_times(self):
+        self.assertEqual(analyse.planned_ns(0, 10, 10, 100), 1100 * MS)
+        self.assertEqual(analyse.planned_ns(0, 0.5, 10, 100), 141421356)
+        self.assertEqual(analyse.planned_ns(5, 0, 10, 0), 500 * MS)
+
+    def test_unknown_pattern_stops(self):
+        moves = [mv(0, "move", -80), mv(10 * S, "move_xy"), mv(11001 * MS, "move", -90),
+                 mv(12102 * MS, "sweep", -76), mv(13000 * MS, "move", -80)]
+        run = fake_run({"staged-move": moves,
+                        "focusd-sweep": [fsweep(1, 11 * S, 15 * S, 13000 * MS)]}, TILE_SETTINGS)
+        with self.assertRaisesRegex(analyse.AnalysisError, "neither"):
+            analyse.tile_times(run)
+
+    # A next command before staged's planned end means the model here is not staged's.
+    def test_plan_longer_than_the_gap_stops(self):
+        moves = [mv(0, "move", -80), mv(10 * S, "move_xy"),
+                 mv(11001 * MS, "move", -90), mv(11500 * MS, "move", -80),
+                 mv(12601 * MS, "sweep", -76), mv(13103 * MS, "move", -88),
+                 mv(14404 * MS, "move", -78)]
+        run = fake_run({"staged-move": moves,
+                        "focusd-sweep": [fsweep(1, 11 * S, 15505 * MS, 14404 * MS)]},
+                       TILE_SETTINGS)
+        with self.assertRaisesRegex(analyse.AnalysisError, "does not match staged"):
+            analyse.tile_times(run)
+
+    def test_missing_setting_stops(self):
+        run = fake_run({"staged-move": [], "focusd-sweep": []}, {"staged.speed_um_s": "10"})
+        with self.assertRaisesRegex(analyse.AnalysisError, "staged.accel_um_s2"):
+            analyse.tile_times(run)
+
+
+def flog(t, process, event, pos="", value=""):
+    return {"t_ns": str(t), "process": process, "event": event, "scan_pos": str(pos),
+            "detail": "", "value": str(value)}
+
+
+class TestStoppedScans(Base):
+    # Made-up fault logs: faults at positions 2 and 4, then six at 5 over 300 ms; superd quiet.
+    def test_row_from_fault_logs(self):
+        scand = [flog(10 * MS, "scand", "camera_fault", 2), flog(20 * MS, "scand", "scan_resumed", 2),
+                 flog(30 * MS, "scand", "camera_fault", 4)]
+        scand += [flog(100 * MS + k * 60 * MS, "scand", "camera_fault", 5) for k in range(6)]
+        superd = [flog(1, "superd", "camd_started"), flog(2, "superd", "camd_ok"),
+                  flog(900 * MS, "superd", "pings_total", value=12),
+                  flog(901 * MS, "superd", "ping_wait_max", value=133500000),
+                  flog(902 * MS, "superd", "restarts_total", value=0)]
+        tiles = [{"scan_pos": str(p), "tile_result": res} for p, res in
+                 ((1, "done"), (2, "retry"), (2, "done"), (3, "flagged"), (4, "retry"),
+                  (4, "done"), (5, "retry"))]
+        run = fake_run({"fault-log": scand + superd, "scand-tile": tiles}, {"run.repeat": "1"},
+                       stopped=True)
+        r = analyse.stopped_row(run)
+        self.assertEqual((r["scan_pos"], r["tiles_completed"], r["faults_at_pos"],
+                          r["faults_in_scan"], r["restarts"], r["ping_missed"]), (5, 4, 6, 8, 0, 0))
+        self.assertAlmostEqual(r["faults_at_pos_span_ms"], 300.0)
+        self.assertAlmostEqual(r["ping_wait_max_ms"], 133.5)
+        self.assertIn("before superd's hang detection acted", analyse.stopped_note(r))
+        r["ping_missed"] = 1
+        self.assertEqual(analyse.stopped_note(r), "")
+
+    def test_no_camera_fault_stops(self):
+        run = fake_run({"fault-log": [], "scand-tile": []}, {}, stopped=True)
+        with self.assertRaisesRegex(analyse.AnalysisError, "no camera_fault"):
+            analyse.stopped_row(run)
+
+    # A run under stopped/ keeps its data, is marked in the m3 table and gets a stopped-scan row.
+    def test_stopped_run_is_kept_and_marked(self):
+        s = sweep(1, [fr(5, z=50.5, naive=50.5, true=50.5, fit=1),
+                      fr(7, z=50.5, naive=50.5, true=50.5)], 0, peak=50.5)
+        faults = {"fault-log-scand": ("fault-log", [flog(10 + k, "scand", "camera_fault", 1)
+                                                     for k in range(6)])}
+        write_run(self.results / analyse.STOPPED_DIR, "m3", "m3-4T-off",
+                  {"inspectd.load_t": 4, "camd.inheritance": "off"}, 3000, 1,
+                  tables_of([s], faults))
+        conditions, _ = self.analyse()
+        self.assertTrue(conditions["m3"][0].runs[0].stopped)
+        text = (self.out / "tables.md").read_text()
+        self.assertIn("| 3001 (stopped) |", text)
+        self.assertIn("**all 1 pooled**, stopped 1/1", text)
+        self.assertIn("## Measurement 3: stopped scans", text)
+        self.assertIn("| m3-4T-off-r1 | 1 | 3001 | 1 | 0 | 6 |", text)
+        summary = (self.out / "summary.csv").read_text()
+        self.assertIn(",all,repeats_stopped,1,", summary)
+        self.assertIn(",3001,stopped_scan_pos,1,", summary)
+
+
+class TestNewOutputs(Base):
+    def test_claims_and_new_tables(self):
+        write_claim_data(self.results)
+        self.analyse()
+        claims = (self.out / "claims.md").read_text().splitlines()
+        self.assertEqual(claims[0], f"git_commit: {FAKE_COMMIT}")
+        self.assertEqual(sum(1 for l in claims if l.startswith("**Claim (")), 5)
+        text = (self.out / "tables.md").read_text()
+        self.assertIn(f"## {analyse.TILE_HEADING}", text)
+        self.assertIn("Sweeps dropped from peak error for being out of stack", text)
+        self.assertIn("No stopped scans in the input.", text)
+        # the frames are named by their index's hash, never by a folder path
+        self.assertNotIn("frames folder", text)
+        self.assertIn("frames index: sha256 ", text)
+
+    def test_plots_same_bytes_twice(self):
+        try:
+            # noqa: F401
+            import matplotlib
+        except ImportError:
+            self.skipTest("matplotlib not installed")
+        write_claim_data(self.results)
+        self.analyse()
+        first = {n: (self.out / n).read_bytes() for n in analyse.PLOT_FILES}
+        self.analyse()
+        for n in analyse.PLOT_FILES:
+            self.assertEqual(first[n], (self.out / n).read_bytes(), n)
+            self.assertNotIn(b"matplotlib", first[n], n)
+
+
 class TestRefusals(Base):
     # Run main(); return (exit code, stderr text).
     def stop_message(self):
@@ -1047,12 +1251,20 @@ class TestRefusals(Base):
         self.assertIn(str(bad), err.getvalue())
         self.assertFalse(self.out.exists())
 
+    # The committed results/analysis/ may exist; it must come through unchanged.
     def test_refuses_out_in_results(self):
         write_claim_data(self.results)
+        target = analyse.REPO / "results" / "analysis"
+
+        def snapshot():
+            return {p: p.read_bytes() for p in target.rglob("*") if p.is_file()} \
+                if target.exists() else None
+
+        before = snapshot()
         with self.assertRaisesRegex(analyse.AnalysisError, "never writes there"):
-            analyse.run(self.results, analyse.REPO / "results" / "analysis", self.frames,
-                        commit=FAKE_COMMIT, reference=self.reference)
-        self.assertFalse((analyse.REPO / "results" / "analysis").exists())
+            analyse.run(self.results, target, self.frames, commit=FAKE_COMMIT,
+                        reference=self.reference)
+        self.assertEqual(snapshot(), before)
 
     def test_missing_condition_key_stops(self):
         write_run(self.results, "m3", "m3", {"inspectd.load_t": 1}, 10, 1,

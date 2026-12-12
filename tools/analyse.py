@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Stamped CSVs of measurements 2 to 5 -> summary.csv, tables.md, plots and claim lines.
 import argparse
+import hashlib
 import os
 import re
 import sys
@@ -56,9 +57,12 @@ MEASUREMENT_LINE = re.compile(r"^#\s*(m[2-5])\s*:")
 # restarts; every other file name appears once per run.
 TIME_NAMED = re.compile(r"^(camd-frame|fault-log-camd)-[0-9]+\.csv$")
 
-PLOT_FILES = ["m3-missed-vs-load.png", "m3-wait-histogram-2T.png", "m4-z-error.png",
+# A top-level folder of the results holding scans stopped early; their data counts for their config.
+STOPPED_DIR = "stopped"
+
+PLOT_FILES = ["m2-time-per-tile.png", "m3-missed-vs-load.png", "m3-wait-histogram-2T.png", "m4-z-error.png",
               "m5-time-to-resume.png"]
-OUT_FILES = ["summary.csv", "tables.md"] + PLOT_FILES
+OUT_FILES = ["summary.csv", "tables.md", "claims.md"] + PLOT_FILES
 
 
 # Input that cannot be analysed; main prints it, writes nothing and exits 1.
@@ -126,8 +130,13 @@ class Run:
         self.files = []
         # format -> list of row dicts, all files of that format
         self.tables = {}
+        # True for a scan stopped early, read from the results folder's stopped/
+        self.stopped = first["stopped"]
 
     def add(self, f):
+        if f["stopped"] != self.stopped:
+            raise AnalysisError(f"run {run_label(self)}: some files are under stopped/ and some "
+                                f"are not, for example {f['path']}")
         self.files.append(f)
         self.tables.setdefault(f["stamp"]["format"], []).extend(f["rows"])
 
@@ -156,9 +165,11 @@ def load_runs(results_dir):
             # host-analysis files with their own header, not run output
             continue
         try:
-            files.append(read_stamped(path))
+            f = read_stamped(path)
         except (ValueError, KeyError, IndexError) as e:
             raise AnalysisError(f"{path}: cannot be read ({type(e).__name__}: {e})") from None
+        f["stopped"] = path.relative_to(results_dir).parts[0] == STOPPED_DIR
+        files.append(f)
     runs, seen, named, dupes, reruns = {}, {}, {}, [], []
     for f in files:
         key = (f["stamp"]["config_file"], f["stamp"]["seed"], tuple(f["config"]))
@@ -751,6 +762,200 @@ def build_conditions(runs, refs):
     return out, unused
 
 
+# ================================================================ stopped scans
+
+# A stopped run -> one row: where it stopped, tiles completed, camera faults, superd's record.
+# AnalysisError if scand logged no camera fault, so nothing says why it stopped.
+def stopped_row(run):
+    events = sorted(run.rows("fault-log"), key=lambda r: int(r["t_ns"]))
+    faults = [e for e in events if e["process"] == "scand" and e["event"] == "camera_fault"]
+    if not faults:
+        raise AnalysisError(f"run {run_label(run)} is under {STOPPED_DIR}/ but scand's fault log "
+                            "has no camera_fault row")
+    pos = int(faults[-1]["scan_pos"])
+    at_pos = [e for e in faults if int(e["scan_pos"]) == pos]
+    superd = [e for e in events if e["process"] == "superd"]
+
+    # the last value superd wrote at shutdown for this event, or None if it never did
+    def last_value(event):
+        vals = [int(e["value"]) for e in superd if e["event"] == event]
+        return vals[-1] if vals else None
+
+    wait_max = last_value("ping_wait_max")
+    done = {int(t["scan_pos"]) for t in run.rows("scand-tile")
+            if t["tile_result"] in ("done", "flagged")}
+    return {
+        "config": run.config_file.removesuffix(".conf"),
+        "repeat": run.settings.get("run.repeat", ""),
+        "seed": run.seed,
+        "scan_pos": pos,
+        "tiles_completed": len(done),
+        "faults_at_pos": len(at_pos),
+        "faults_in_scan": len(faults),
+        "faults_at_pos_span_ms": (int(at_pos[-1]["t_ns"]) - int(at_pos[0]["t_ns"])) / 1e6,
+        "ping_missed": sum(1 for e in superd if e["event"] == "ping_missed"),
+        "camd_killed": sum(1 for e in superd if e["event"] == "camd_killed"),
+        "restarts": last_value("restarts_total"),
+        "ping_wait_max_ms": None if wait_max is None else wait_max / 1e6,
+    }
+
+
+# A stopped-scan row -> the plain statement its numbers support, or "" if none.
+def stopped_note(r):
+    if r["restarts"] == 0 and r["ping_missed"] == 0 and r["camd_killed"] == 0:
+        return ("the retries used up scand's fault limit before superd's hang detection acted: "
+                "superd recorded no missed ping, no kill and no restart")
+    return ""
+
+
+# conditions -> stopped-scan rows of every measurement, with its condition, in config order.
+def stopped_rows(conditions):
+    found = [(m, c, r) for m, conds in conditions.items() for c in conds for r in c.runs
+             if r.stopped]
+    out = []
+    for m, c, r in sorted(found, key=lambda x: (x[2].config_file, x[2].seed)):
+        out.append({**stopped_row(r), "measurement": m, "condition": c.label()})
+    return out
+
+
+# ================================================================ time per tile (measurement 2)
+
+TILE_STEPS = ["xy", "takeup_down", "takeup_up", "sweep", "final_down", "final_up", "rest"]
+TILE_STEP_TITLES = {"xy": "XY move", "takeup_down": "take-up down", "takeup_up": "take-up up",
+                    "sweep": "sweep", "final_down": "final approach down",
+                    "final_up": "final approach up", "rest": "the rest", "total": "total"}
+# Rounding allowance between this planned end and staged's logged next start, ns.
+PLAN_SLACK_NS = 1000
+
+
+# Distance z0 -> z1 (µm) at speed (µm/s) and accel (µm/s^2, 0 = no ramp) -> planned move time, ns:
+# a trapezoid, or a triangle when too short to reach full speed; staged plans the same.
+def planned_ns(z0, z1, speed, accel):
+    dist = abs(z1 - z0)
+    if dist == 0:
+        return 0
+    if accel == 0:
+        t_s = dist / speed
+    elif speed * speed / accel <= dist:
+        t_s = 2 * speed / accel + (dist - speed * speed / accel) / speed
+    else:
+        t_s = 2 * (dist / accel) ** 0.5
+    return int(round(t_s * 1e9))
+
+
+# One run's setting as a float; AnalysisError if the config does not write it.
+def setting(run, key):
+    if key not in run.settings:
+        raise AnalysisError(f"run {run_label(run)} does not set {key} in its config, which the "
+                            "time per tile needs")
+    return float(run.settings[key])
+
+
+# An m2 run -> (per ok sweep {step: ms, "total": ms}, sweeps left out). Steps run from the XY move
+# to focusd's reply; AnalysisError if the moves do not fit a sweep's pattern or staged's plan.
+def tile_times(run):
+    speed = setting(run, "staged.speed_um_s")
+    accel = setting(run, "staged.accel_um_s2")
+    sweep_speed = setting(run, "focusd.sweep_speed_um_s")
+    moves = sorted(run.rows("staged-move"), key=lambda m: int(m["t0_ns"]))
+    out, left_out = [], 0
+    for s in sorted(run.rows("focusd-sweep"), key=lambda s: int(s["t_request_ns"])):
+        if s["status"] != "ok":
+            left_out += 1
+            continue
+        t_req, t_rep = int(s["t_request_ns"]), int(s["t_reply_ns"])
+        where = f"run {run_label(run)}, sweep {s['sweep_id']}"
+        xy = [m for m in moves if m["kind"] == "move_xy" and int(m["t0_ns"]) <= t_req]
+        if not xy:
+            raise AnalysisError(f"{where}: no move_xy row before the request")
+        t_xy = int(xy[-1]["t0_ns"])
+        z = [m for m in moves if m["kind"] != "move_xy" and t_req <= int(m["t0_ns"]) <= t_rep]
+        before = [m for m in moves if m["kind"] != "move_xy" and int(m["t0_ns"]) < t_req]
+        kinds = [m["kind"] for m in z]
+        continuous = kinds == ["move", "move", "sweep", "move", "move"]
+        stopgo = "sweep" not in kinds and len(z) >= 5
+        if not (continuous or stopgo):
+            raise AnalysisError(f"{where}: staged's moves in the sweep are {kinds}, neither two "
+                                "take-up moves, a sweep and two approach moves nor stop-and-go's "
+                                "take-up, steps and approach")
+        if int(z[-1]["t0_ns"]) != int(s["final_move_t0_ns"]):
+            raise AnalysisError(f"{where}: the last move does not start at final_move_t0_ns")
+        plan = []
+        for i, m in enumerate(z):
+            z0 = float(z[i - 1]["z_target_um"]) if i else (
+                float(before[-1]["z_target_um"]) if before else None)
+            v = sweep_speed if m["kind"] == "sweep" else speed
+            t0 = int(m["t0_ns"])
+            nxt = int(z[i + 1]["t0_ns"]) if i + 1 < len(z) else t_rep
+            if z0 is None:
+                # the scan's first move: its start height is not logged, so it runs to the next start
+                plan.append(nxt - t0)
+                continue
+            p = planned_ns(z0, float(m["z_target_um"]), v, accel)
+            if t0 + p > nxt + PLAN_SLACK_NS:
+                raise AnalysisError(f"{where}: move at t0 {t0} would end after the next start by "
+                                    "staged's plan; the motion model here does not match staged's")
+            plan.append(p)
+        t = {"xy": t_req - t_xy, "takeup_down": plan[0], "takeup_up": plan[1],
+             "final_down": plan[-2], "final_up": plan[-1], "total": t_rep - t_xy}
+        if continuous:
+            t["sweep"] = plan[2]
+        else:
+            t["sweep"] = int(z[-2]["t0_ns"]) - (int(z[1]["t0_ns"]) + plan[1])
+        t["rest"] = t["total"] - sum(t[k] for k in TILE_STEPS if k != "rest")
+        out.append({k: v / 1e6 for k, v in t.items()})
+    return out, left_out
+
+
+# m2 conditions -> per condition {"tiles", "left_out", step or "total": median ms}, repeats pooled.
+def tile_summary(conds):
+    out = []
+    for c in conds:
+        rows, left = [], 0
+        for run in c.runs:
+            r, n = tile_times(run)
+            rows += r
+            left += n
+        med = {k: median([r[k] for r in rows]) for k in TILE_STEPS + ["total"]}
+        out.append((c, {"tiles": len(rows), "left_out": left, **med}))
+    return out
+
+
+TILE_TEXT = (
+    "Where the time per tile goes, from staged-move with focusd-sweep, for every sweep that ended "
+    "ok (the others are counted, not split). A tile runs from the move_xy command to focusd's "
+    "reply. XY move = from the move_xy command to focusd receiving AUTOFOCUS (staged holds the "
+    "reply until the stage arrives; scand's message is in it). Take-up down, take-up up, final "
+    "approach down and final approach up = each move's planned motion time from its commanded "
+    "start, distance from the previous target, speed (staged.speed_um_s) and acceleration "
+    "(staged.accel_um_s2), the trapezoid staged plans; the scan's first move, whose start height "
+    "is not logged, runs to the next move's start. Sweep = for a continuous sweep its planned "
+    "motion at focusd.sweep_speed_um_s; for stop-and-go, from the end of the take-up up to the "
+    "start of the final approach down, so every step, settle and capture together. The rest = "
+    "the total minus all of these: focusd's own work and messages between moves. Each cell is "
+    "the median over the condition's tiles, all repeats pooled, and its share of the median "
+    "total; medians of the parts need not add up to the median total.")
+
+
+TILE_HEADING = "Measurement 2: where the time per tile goes"
+
+
+# tables.md lines for the time per tile.
+def tile_lines(summary):
+    cols = TILE_STEPS + ["total"]
+    out = [TILE_TEXT, "",
+           "| Condition | tiles | sweeps not ok, left out | "
+           + " | ".join(f"{TILE_STEP_TITLES[k]} (ms, share)" for k in cols) + " |",
+           "| --- | --- | --- | " + " | ".join("---" for _ in cols) + " |"]
+    for c, s in summary:
+        cells = []
+        for k in cols:
+            share = (s[k] / s["total"] * 100) if s[k] is not None and s["total"] else None
+            cells.append(f"{fmt3(s[k])} ({'–' if share is None else f'{share:.1f}%'})")
+        out.append(f"| {c.label()} | {s['tiles']} | {s['left_out']} | " + " | ".join(cells) + " |")
+    return out + [""]
+
+
 # ================================================================ claim rules
 
 # One claim rule's outcome: MET, NOT MET or REFUSED, with the numbers it compared.
@@ -867,7 +1072,11 @@ def claim_m3(conds):
         parts.append(f"{fmt3(load)} x T: off {fmt_list(a)} vs on {fmt_list(b)} ms "
                      f"({'off all above' if yes else 'overlap or on above'})")
     nums = "; ".join(parts) + f". Load levels with off all above on: {above} of {len(pairs)}."
-    return Claim("m3", rule, "MET" if above >= 2 else "NOT MET", nums)
+    stopped = [f"{c.label()}{stopped_mark(c)}" for _, off, on in pairs for c in (off, on)
+               if stopped_mark(c)]
+    note = (f"Stopped scans count with what they recorded: {'; '.join(stopped)}."
+            if stopped else "")
+    return Claim("m3", rule, "MET" if above >= 2 else "NOT MET", nums, note)
 
 
 # -> [(load, cost ms or None, note)]: median over repeats, paired by run.repeat, of (p95 wait
@@ -997,6 +1206,14 @@ def shown(path):
     return os.path.relpath(path)
 
 
+# The frames folder's index.txt -> its sha256, which names the frames without the folder's path.
+def index_sha256(frames_dir):
+    try:
+        return hashlib.sha256(Path(frames_dir, "index.txt").read_bytes()).hexdigest()
+    except OSError as e:
+        raise AnalysisError(f"cannot read {frames_dir}/index.txt: {e}") from None
+
+
 # The lines every output starts with (without a comment marker).
 def header_lines(commit, files, results_dir, frames_dir, reference_path):
     test = sum(1 for f in files if any(TEST_LABEL in c for c in f["config"]))
@@ -1006,7 +1223,7 @@ def header_lines(commit, files, results_dir, frames_dir, reference_path):
         lines.append(f"WARNING: {test} of {len(files)} input files are labelled '{TEST_LABEL}' "
                      "in their config: these numbers are not measurements")
     lines += [f"results folder: {shown(results_dir)}",
-              f"frames folder: {shown(frames_dir)}",
+              f"frames index: sha256 {index_sha256(frames_dir)} of index.txt",
               f"reference file: {shown(reference_path)}"
               + ("" if os.path.isfile(reference_path) else " (not found)"),
               f"input files: {len(files)}"]
@@ -1014,6 +1231,16 @@ def header_lines(commit, files, results_dir, frames_dir, reference_path):
         lines.append(f"input: {os.path.relpath(f['path'], results_dir)} (format {f['stamp']['format']}, git_commit "
                      f"{f['stamp']['git_commit']})")
     return lines
+
+
+# claims.md: the header's commit line, then every claim line.
+def claims_lines(head, claims):
+    out = [head[0], "", "# ClearSweep claim lines", "",
+           "Written by tools/analyse.py from the same input as tables.md, one line per claim rule.",
+           ""]
+    for cl in claims:
+        out += [cl.line(), ""]
+    return out
 
 
 # The tables.md paragraph on the reference focus.
@@ -1031,7 +1258,7 @@ def reference_text(refs):
 
 # summary.csv: one row per measurement, condition, repeat (seed, or 'all' when pooled) and
 # statistic; then m3's cost with inheritance on.
-def summary_lines(head, conditions):
+def summary_lines(head, conditions, tiles, stopped):
     lines = [f"# {h}" for h in head]
     lines.append("measurement,condition,repeat_seed,statistic,value,unit")
 
@@ -1046,11 +1273,36 @@ def summary_lines(head, conditions):
                     row(m, c.label(), run.seed, name, v, unit)
             for name, (v, unit) in c.pooled.items():
                 row(m, c.label(), "all", name, v, unit)
+            row(m, c.label(), "all", "repeats", len(c.runs), "")
+            row(m, c.label(), "all", "repeats_stopped", sum(1 for r in c.runs if r.stopped), "")
+        if m == "m2":
+            for c, t in tiles:
+                row(m, c.label(), "all", "tile_tiles", t["tiles"], "")
+                row(m, c.label(), "all", "tile_sweeps_left_out", t["left_out"], "")
+                for k in TILE_STEPS + ["total"]:
+                    row(m, c.label(), "all", f"tile_{k}_median_ms", t[k], "ms")
         if m == "m3" and conds:
             for load, cost, _ in m3_costs(conds):
                 row(m, f"inspectd {fmt3(load)} x T", "all", "cost_with_inheritance_on_p95_ms",
                     cost, "ms")
+            for c, _, _, share in m3_out_of_stack(conds):
+                row(m, c.label(), "all", "sweeps_dropped_from_peak_error_out_of_stack_pct", share,
+                    "%")
+    for r in stopped:
+        for k in STOPPED_STATS:
+            row(r["measurement"], r["condition"], r["seed"], f"stopped_{k}", r[k], "")
     return lines
+
+
+# The stopped-scan values summary.csv carries, each as statistic "stopped_<name>".
+STOPPED_STATS = ["repeat", "scan_pos", "tiles_completed", "faults_at_pos", "faults_at_pos_span_ms",
+                 "faults_in_scan", "ping_missed", "camd_killed", "restarts", "ping_wait_max_ms"]
+
+
+# ", stopped n/m" for a condition with stopped repeats, else "".
+def stopped_mark(c):
+    n = sum(1 for r in c.runs if r.stopped)
+    return f", stopped {n}/{len(c.runs)}" if n else ""
 
 
 # A markdown table: one row per repeat of each condition, then the condition's pooled row
@@ -1060,9 +1312,10 @@ def md_table(conds, cols):
              "| --- | --- | " + " | ".join("---" for _ in cols) + " |"]
     for c in conds:
         for run, st in zip(c.runs, c.stats):
-            lines.append(f"| {c.label()} | {run.seed} | "
+            seed = f"{run.seed} (stopped)" if run.stopped else str(run.seed)
+            lines.append(f"| {c.label()} | {seed} | "
                          + " | ".join(fmt3(st[s][0]) for _, s in cols) + " |")
-        lines.append(f"| {c.label()} | **all {len(c.runs)} pooled** | "
+        lines.append(f"| {c.label()} | **all {len(c.runs)} pooled**{stopped_mark(c)} | "
                      + " | ".join(fmt3(c.pooled[s][0]) for _, s in cols) + " |")
         if not c.repeats_ok():
             lines.append(f"| {c.label()} | – | {len(c.runs)} repeats; the plan needs "
@@ -1085,6 +1338,53 @@ def m3_extra_lines(conds):
         out += [f"- {c.label()}, {run_label(run)}: {n} captures" for c, run, n in low]
     else:
         out.append(f"Every repeat has at least {MIN_CAPTURES:,} captures.")
+    out += ["", "Sweeps dropped from peak error for being out of stack, per condition, all repeats "
+            "pooled (the out-of-stack rule above). They stay in every other statistic.", "",
+            "| Condition | sweeps | dropped from peak error, out of stack | share |",
+            "| --- | --- | --- | --- |"]
+    for c, n, dropped, share in m3_out_of_stack(conds):
+        out.append(f"| {c.label()}{stopped_mark(c)} | {n} | {dropped} | "
+                   f"{'–' if share is None else f'{share:.1f}%'} |")
+    return out + [""]
+
+
+# m3 conditions -> [(condition, sweeps, dropped from peak error, share in % or None)], pooled.
+def m3_out_of_stack(conds):
+    out = []
+    for c in conds:
+        n = c.pooled["sweeps"][0]
+        d = c.pooled["sweeps_dropped_from_peak_error_out_of_stack"][0]
+        out.append((c, n, d, d / n * 100 if n else None))
+    return out
+
+
+STOPPED_HEADING = "Measurement 3: stopped scans"
+STOPPED_TEXT = (
+    "Stopped scans: runs kept under stopped/ in the results, which ended early when scand's "
+    "camera-fault limit was used up. Their data counts for their config in every table above; "
+    "they are never dropped. Stopped at = the scan position of scand's last camera_fault row; "
+    "tiles completed = scan positions with a done or flagged scand-tile row; camera faults = "
+    "scand's camera_fault rows (focusd returned CAMERA_FAULT), at that position and in the whole "
+    "scan, with the time from the first to the last at that position; missed pings, kills and "
+    "restarts = superd's ping_missed and camd_killed rows and its restarts_total; longest ping "
+    "wait = superd's ping_wait_max.")
+
+
+# tables.md lines for the stopped scans.
+def stopped_lines(rows):
+    out = [f"## {STOPPED_HEADING}", "", STOPPED_TEXT, ""]
+    if not rows:
+        return out + ["No stopped scans in the input.", ""]
+    out += ["| Config | Repeat | Seed | Stopped at scan position | Tiles completed | Camera "
+            "faults at that position | Their span (ms) | Camera faults in the scan | superd missed "
+            "pings | superd kills | superd restarts | superd longest ping wait (ms) | Note |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for r in rows:
+        out.append(f"| {r['config']} | {r['repeat']} | {r['seed']} | {r['scan_pos']} | "
+                   f"{r['tiles_completed']} | {r['faults_at_pos']} | "
+                   f"{fmt3(r['faults_at_pos_span_ms'])} | {r['faults_in_scan']} | "
+                   f"{r['ping_missed']} | {r['camd_killed']} | {fmt3(r['restarts'])} | "
+                   f"{fmt3(r['ping_wait_max_ms'])} | {stopped_note(r) or '–'} |")
     return out + [""]
 
 
@@ -1096,7 +1396,7 @@ OUT_OF_STACK_TEXT = (
     "below, and measurement 4's usable frames, use this rule.")
 
 
-def tables_lines(head, conditions, claims, unused, refs, plots_note):
+def tables_lines(head, conditions, claims, unused, refs, plots_note, tiles, stopped):
     by = {}
     for cl in claims:
         by.setdefault(cl.measurement, []).append(cl)
@@ -1183,13 +1483,18 @@ def tables_lines(head, conditions, claims, unused, refs, plots_note):
             out += ["No runs of this measurement in the input.", ""]
         for cl in by.get(m, []):
             out += [cl.line(), ""]
+        if m == "m2":
+            out += [f"## {TILE_HEADING}", ""] + tile_lines(tiles)
+        if m == "m3":
+            out += stopped_lines(stopped)
     return out
 
 
 # ================================================================ plots
 
-# Write the four plots that have data. Returns a note for tables.md.
-def make_plots(conditions, out_dir, commit):
+# conditions, out folder, time-per-tile summary -> the plots that have data, written to out_dir.
+# Returns a note for tables.md.
+def make_plots(conditions, out_dir, tiles):
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -1199,7 +1504,8 @@ def make_plots(conditions, out_dir, commit):
                "(install it with: sudo apt install python3-matplotlib).")
         print(f"analyse.py: {msg}", file=sys.stderr)
         return msg
-    meta = {"Description": f"tools/analyse.py, git_commit {commit}"}
+    # no software version or date in the file, so a rerun on the same input writes the same bytes
+    meta = {"Software": None}
     colours = {"on": "#2a6fb0", "off": "#d0612b"}
     written = []
 
@@ -1242,6 +1548,24 @@ def make_plots(conditions, out_dir, commit):
             ax.set_title("Measurement 3: wait per capture at 2 × T, all repeats")
             ax.legend(frameon=False)
             save(fig, "m3-wait-histogram-2T.png")
+
+    if tiles:
+        fig, ax = plt.subplots(figsize=(7, 0.5 * len(tiles) + 1.8))
+        colours_steps = ["#8c8c8c", "#2a6fb0", "#6fa8dc", "#d0612b", "#3d9970", "#8fd19e",
+                         "#e0c341"]
+        for i, (c, t) in enumerate(tiles):
+            left = 0.0
+            for k, col in zip(TILE_STEPS, colours_steps):
+                w = (t[k] or 0) / 1000
+                ax.barh(i, w, left=left, color=col, label=TILE_STEP_TITLES[k] if i == 0 else None)
+                left += w
+        ax.set_yticks(range(len(tiles)))
+        ax.set_yticklabels([c.label() for c, _ in tiles], fontsize=7)
+        ax.invert_yaxis()
+        ax.set_xlabel("median time per tile (s), all repeats pooled")
+        ax.set_title("Measurement 2: where the time per tile goes")
+        ax.legend(frameon=False, fontsize=7, ncol=4, loc="upper center", bbox_to_anchor=(0.5, -0.25))
+        save(fig, "m2-time-per-tile.png")
 
     if conditions["m4"]:
         conds = conditions["m4"]
@@ -1335,16 +1659,19 @@ def analyse_and_write(results_dir, out_dir, frames_dir, commit, reference):
             commit = neighbour_check.git_commit()
         except neighbour_check.CheckError as e:
             raise AnalysisError(str(e)) from None
+    tiles = tile_summary(conditions["m2"])
+    stopped = stopped_rows(conditions)
     head = header_lines(commit, files, results_dir, frames_dir, str(reference))
-    summary = summary_lines(head, conditions)
+    summary = summary_lines(head, conditions, tiles, stopped)
 
     os.makedirs(out_dir, exist_ok=True)
     # no stale output from an earlier run
     remove_outputs(out_dir)
-    plots_note = make_plots(conditions, out_dir, commit)
+    plots_note = make_plots(conditions, out_dir, tiles)
     write_text(os.path.join(out_dir, "summary.csv"), summary)
     write_text(os.path.join(out_dir, "tables.md"),
-               tables_lines(head, conditions, claims, unused, refs, plots_note))
+               tables_lines(head, conditions, claims, unused, refs, plots_note, tiles, stopped))
+    write_text(os.path.join(out_dir, "claims.md"), claims_lines(head, claims))
     return conditions, claims
 
 
@@ -1365,7 +1692,7 @@ def main(argv=None):
         return 1
     for cl in claims:
         print(f"{cl.measurement}: {cl.outcome}")
-    print(f"analyse.py: wrote {a.out}/summary.csv and tables.md")
+    print(f"analyse.py: wrote {a.out}/summary.csv, tables.md and claims.md")
     return 0
 
 
