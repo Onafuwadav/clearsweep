@@ -1251,12 +1251,20 @@ class TestRefusals(Base):
         self.assertIn(str(bad), err.getvalue())
         self.assertFalse(self.out.exists())
 
+    # The committed results/analysis/ may exist; it must come through unchanged.
     def test_refuses_out_in_results(self):
         write_claim_data(self.results)
+        target = analyse.REPO / "results" / "analysis"
+
+        def snapshot():
+            return {p: p.read_bytes() for p in target.rglob("*") if p.is_file()} \
+                if target.exists() else None
+
+        before = snapshot()
         with self.assertRaisesRegex(analyse.AnalysisError, "never writes there"):
-            analyse.run(self.results, analyse.REPO / "results" / "analysis", self.frames,
-                        commit=FAKE_COMMIT, reference=self.reference)
-        self.assertFalse((analyse.REPO / "results" / "analysis").exists())
+            analyse.run(self.results, target, self.frames, commit=FAKE_COMMIT,
+                        reference=self.reference)
+        self.assertEqual(snapshot(), before)
 
     def test_missing_condition_key_stops(self):
         write_run(self.results, "m3", "m3", {"inspectd.load_t": 1}, 10, 1,

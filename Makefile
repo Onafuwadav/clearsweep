@@ -184,8 +184,8 @@ analysis-results-check: unfreeze
 	python3 tools/analyse.py --results $(UNFROZEN) --frames $(FRAMES) --reference $(REFERENCE) \
 	    --out $(BUILD)/analysis-check
 	@set -e; bad=0; for f in $(ANALYSIS_FILES); do \
-	    grep -v '^git_commit:' results/analysis/$$f > $(BUILD)/analysis-check/committed-$$f.txt || true; \
-	    grep -v '^git_commit:' $(BUILD)/analysis-check/$$f > $(BUILD)/analysis-check/rerun-$$f.txt || true; \
+	    grep -v -E '^(# )?git_commit:' results/analysis/$$f > $(BUILD)/analysis-check/committed-$$f.txt || true; \
+	    grep -v -E '^(# )?git_commit:' $(BUILD)/analysis-check/$$f > $(BUILD)/analysis-check/rerun-$$f.txt || true; \
 	    if diff -u $(BUILD)/analysis-check/committed-$$f.txt $(BUILD)/analysis-check/rerun-$$f.txt \
 	        > $(BUILD)/analysis-check/diff-$$f.txt; then \
 	        echo "analysis-results-check: $$f matches ($$(wc -l < $(BUILD)/analysis-check/rerun-$$f.txt) lines, git_commit line ignored)"; \

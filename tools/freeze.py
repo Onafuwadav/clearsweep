@@ -52,9 +52,8 @@ def config_of(folder, known):
     return name
 
 
-# done batch folders (each holding runs/), stopped batch folders, configs folder -> plan:
-# {"members": [(archive path, file path)], "batches": [(name, kind, n)], "commit": str}.
-# Raises FreezeError on any refusal; nothing is written.
+# done batches (each holding runs/), stopped batches, configs folder -> {"members", "batches",
+# "commit", "csvs"}. Raises FreezeError on any refusal; nothing is written.
 def plan(done, stopped, configs_dir):
     known = {p.stem for p in Path(configs_dir).glob("*.conf")}
     if not known:

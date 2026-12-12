@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# Committed results (analysis, bench, focusd-time, manifest) -> the README's results block; writes
-# it between the README's two markers, or checks that the README holds exactly that block.
+# Committed results -> the README's results block, written between its two markers or checked there.
 import argparse
 import re
 import sys
