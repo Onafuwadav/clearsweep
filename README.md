@@ -458,6 +458,7 @@ make demo FAULT=crash    # Same demo, with a camera crash at tile 10
 make demo-stop           # End demo
 make guest-stop          # End QNX guest
 ```
+New to QNX? [codelab/README.md](codelab/README.md) is a half-hour tutorial on message passing, priority inversion, inheritance and deadlines, run in the guest with `make codelab-all` and no dataset.
 
 Measurements and analysis:
 ```bash

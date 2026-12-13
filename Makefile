@@ -439,6 +439,28 @@ demo-stop:
 httpd-test:
 	tools/httpd_test.sh $(FRAMES)
 
+# ---- The codelab: one small QNX program per step in codelab/, apart from bench/; needs no frames
+.PHONY: codelab codelab-step codelab-all
+# Every codelab/*.c is one program: codelab/message.c -> build/qnx/codelab/message.
+Q_CODELAB_BIN := $(patsubst %.c,$(QBUILD)/%,$(wildcard codelab/*.c))
+.SECONDARY: $(addsuffix .o,$(Q_CODELAB_BIN))
+N ?=
+
+# Cross-compiles the codelab programs.
+codelab: $(Q_CODELAB_BIN)
+
+$(QBUILD)/codelab/%: $(QBUILD)/codelab/%.o
+	$(QCC) $(QCFLAGS) $< -o $@ $(QLDLIBS)
+
+# Step N (1 to 5) in the guest, which is started if needed; prints the step's verdict.
+codelab-step: codelab
+	@case '$(N)' in 1|2|3|4|5) ;; *) echo "make codelab-step: give N=1 to 5" >&2; exit 2;; esac
+	codelab/run.sh $(N)
+
+# Steps 1 to 5 in order, then one verdict line per step; fails if any step is not as expected.
+codelab-all: codelab
+	codelab/run.sh 1 2 3 4 5
+
 # ---- AI load and the unattended run matrix
 # configs/: one config per run of measurements 2 to 5, every key checked against the programs'.
 configs:
