@@ -36,7 +36,7 @@ static const enum focus_metric metrics[] = {
 };
 #define M6_N_METRICS ((int)(sizeof metrics / sizeof metrics[0]))
 
-// About 90 KB each: kept off the stack
+// The config is about 90 KB: these are kept off the stack
 static struct config cfg;
 static struct stamp_run_info ri;
 // Each call's time, ns, by metric then frame
@@ -55,8 +55,8 @@ static int64_t now_ns(void)
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
-// Takes the store's shared-memory name; maps it read-only and checks it. Returns 0, or -1 with a
-// message.
+// Takes the store's shared-memory name; maps it read-only and checks it; returns 0.
+// Returns -1, with a message, if it cannot be opened or mapped or store_check() refuses it.
 static int map_store(const char *name)
 {
     int fd = shm_open(name, O_RDONLY, 0);
@@ -87,7 +87,8 @@ static int map_store(const char *name)
     return 0;
 }
 
-// Takes the ping counter's shared-memory name; maps its 8 bytes read-only. Returns 0, or -1.
+// Takes the ping counter's shared-memory name; maps its 8 bytes read-only; returns 0.
+// Returns -1, with a message, if it cannot be opened or mapped.
 static int map_ping_counter(const char *name)
 {
     int fd = shm_open(name, O_RDONLY, 0);
@@ -105,8 +106,8 @@ static int map_ping_counter(const char *name)
     return 0;
 }
 
-// Takes the checked store's header; checks the timed slots are whole stacks of focusd-sized
-// frames and prints which tiles they hold. Returns 0, or -1 with a message.
+// Takes the checked store's header; prints which tiles the timed slots hold; returns 0.
+// Returns -1, with a message, if they are too few, not focusd-sized, or end inside a stack.
 static int check_frames(const struct cs_store_header *h)
 {
     if (h->frame_count < M6_FRAMES) {
@@ -168,8 +169,8 @@ static int time_metric(int k)
     return failed;
 }
 
-// Takes the output path; writes the stamped CSV through a .tmp file renamed into place, so a
-// failed write leaves no file. Returns 0, or -1 with a message.
+// Takes the output path; writes the stamped CSV through a .tmp file renamed into place; returns 0.
+// Returns -1, with a message and no file left, if any write, close or the rename fails.
 static int write_csv(const char *path)
 {
     char tmp[1100], err[STAMP_ERR_LEN] = "";

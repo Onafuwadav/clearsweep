@@ -47,6 +47,14 @@ def write_results(root):
     cfg = [f"# focusd-time: {ta.TEST_LINE}", "run.base_seed = 1", "run.repeat = 0"]
     (ft / "focusd-sweep.csv").write_text(
         ta.stamped("focusd-sweep", "ft.conf", cfg, 1, rows, writer="focusd"))
+    m6 = root / "results/m6-qnx"
+    m6.mkdir(parents=True)
+    # brenner 1..5 ms, the others 2x brenner
+    rows = [{"metric": m, "frame": i, "ns": (i + 1) * 10**6 * (1 if m == "brenner" else 2)}
+            for m in ("brenner", "tenengrad", "normvar", "laplacian") for i in range(5)]
+    cfg = [f"# m6-qnx: {ta.TEST_LINE}", "run.base_seed = 1", "run.repeat = 0"]
+    (m6 / "m6-qnx-time.csv").write_text(
+        ta.stamped("m6-qnx-time", "m6.conf", cfg, 1, rows, writer="m6_time"))
     (root / "results/matrix").mkdir(parents=True)
     (root / "results/matrix/MANIFEST.txt").write_text(
         f"# test manifest\ngit_commit: {ta.FAKE_COMMIT}\nbatches: test (done, 1 configs)\n")
@@ -89,7 +97,17 @@ class TestBlock(Base):
         self.assertEqual(titles, ["Priority inheritance", "Time to focus and final focus error",
                                   "z per frame", "Recovery from faults",
                                   "Where the time per tile goes",
-                                  "focusd's time per tile per method"])
+                                  "focusd's time per tile per method",
+                                  "Focus metric cost on QNX"])
+
+    # Medians by nearest rank of 1..5 ms and 2..10 ms; QEMU guest named.
+    def test_m6_qnx_section(self):
+        self.assertIn("3.000 ms for Brenner, 6.000 ms for Tenengrad, 6.000 ms for normalised "
+                      "variance and 6.000 ms for OpenFlexure's Laplacian, 5 frames each.",
+                      self.block)
+        self.assertIn("| OpenFlexure's Laplacian | 5 | 6.000 | 10.000 | 10.000 |", self.block)
+        self.assertIn("QEMU guest", self.block)
+        self.assertIn("Source: `results/m6-qnx/`", self.block)
 
     def test_names_source_and_generator(self):
         self.assertIn(f"commit `{ta.FAKE_COMMIT}`", self.block)
