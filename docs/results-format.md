@@ -439,6 +439,21 @@ Written by the priority micro-benchmark's client: one row per request.
 | `err` | – | the error name (for example `ETIMEDOUT`); empty if `ok` | benchmark: which error |
 | `server_prio` | – | the priority the server reports it ran at while doing the request's work; empty unless `ok` | benchmark: inheritance happened (the client's 50) or not (the server's own 10) |
 
+### Format `m6-qnx-time`
+
+Written by `m6_time` (`tools/qnx/m6_time.c`), measurement 6's QNX half: one row per metric per
+frame. It runs at `focusd`'s priority and core, on frames from `superd`'s frame store, after an
+untimed warm-up; its config file's comment lines (copied into the stamp) say which frames. Each
+metric is timed on all its frames before the next metric starts. `superd` only loads the store
+and does not supervise (no pings), so the closing `# pings:` line comes from a stand-in counter
+and is `0`.
+
+| Column | Unit | Meaning | Measurement |
+| --- | --- | --- | --- |
+| `metric` | – | `brenner`, `tenengrad`, `normvar` or `laplacian` (OpenFlexure's Laplacian) | 6: per metric |
+| `frame` | – | the frame store slot the metric was run on, from 0 | 6: timing over 1,000 frames |
+| `ns` | ns | that one metric call's time, from `CLOCK_MONOTONIC` read just before and just after it | 6: median ms per frame |
+
 ## What each measurement needs
 
 Each quantity in the plan's measurement rows 2 to 5, and where it comes from.

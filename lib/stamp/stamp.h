@@ -56,6 +56,9 @@
 #define STAMP_BENCH_REQUEST  "bench-request"
 #define STAMP_COLS_BENCH_REQUEST "seq,t_send_ns,t_reply_ns,outcome,err,server_prio"
 
+#define STAMP_M6_QNX_TIME    "m6-qnx-time"
+#define STAMP_COLS_M6_QNX_TIME "metric,frame,ns"
+
 // Every format name, NULL-terminated, in the order above.
 extern const char *const stamp_formats[];
 

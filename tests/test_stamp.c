@@ -105,7 +105,8 @@ static void test_columns(void)
     int n = 0;
     while (stamp_formats[n] != NULL)
         n++;
-    CHECK(n == 8);
+    CHECK(n == 9);
+    CHECK(strcmp(stamp_columns("m6-qnx-time"), "metric,frame,ns") == 0);
 }
 
 // The exact stamp for good.conf, worked out by hand from the stamp format.

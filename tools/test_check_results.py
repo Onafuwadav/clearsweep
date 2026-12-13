@@ -86,7 +86,7 @@ class LoadFormats(unittest.TestCase):
         formats = cr.load_formats()
         self.assertEqual(sorted(formats), sorted([
             "focusd-frame", "focusd-sweep", "scand-tile", "fault-log", "camd-frame",
-            "staged-move", "inspectd-burst", "bench-request"]))
+            "staged-move", "inspectd-burst", "bench-request", "m6-qnx-time"]))
         self.assertEqual(formats["fault-log"],
                          ["t_ns", "process", "event", "scan_pos", "detail", "value"])
         # The fault-log events table comes after the column table and is not read as columns.
@@ -246,6 +246,18 @@ class CheckText(unittest.TestCase):
         self.assertRejected(self.replace_stamp("format", "fault-log"),
                             "column line does not match format 'fault-log'")
 
+    # m6_time's format: a good file with real-looking rows passes; columns or rows off fail.
+    def test_m6_qnx_time(self):
+        text = add_rows(good_text("m6-qnx-time"), "brenner,0,2071233\nnormvar,999,1104370\n")
+        self.assertEqual(self.problems(text), [])
+        self.assertRejected(text.replace("metric,frame,ns", "metric,slot,ns"),
+                            "missing frame; not in the doc: slot")
+        self.assertRejected(text.replace("metric,frame,ns", "metric,ns,frame"),
+                            "columns in the wrong order")
+        self.assertRejected(add_rows(text, "brenner,1,2,3\n"), "row has 4 fields")
+        self.assertRejected(text.replace("# pings: 3", "# pings: none"),
+                            "only allowed in format 'bench-request'")
+
     def replace_config(self, old, new):
         text = good_text()
         self.assertIn(old, text)
@@ -283,7 +295,7 @@ class Folder(unittest.TestCase):
     def test_fixtures_pass(self):
         r = self.run_script("--every-format", str(FIXTURES))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("8 CSV files checked", r.stdout)
+        self.assertIn("9 CSV files checked", r.stdout)
         self.assertIn(", 0 problems", r.stdout)
 
     def test_bad_file_in_subfolder_fails(self):
