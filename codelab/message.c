@@ -71,7 +71,7 @@ int main(void)
         struct request req = { .n = n };
         struct reply rep = { 0, -1 };
         int64_t t0 = bench_now_ns();
-        // Sends req and blocks until the server replies: send, receive and reply in one call.
+        // Sends req, then blocks (SEND-, then REPLY-blocked) until the server replies into rep.
         long st = MsgSend(coid, &req, sizeof req, &rep, sizeof rep);
         int64_t t1 = bench_now_ns();
         if (st == -1) {

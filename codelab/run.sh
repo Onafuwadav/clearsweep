@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run.sh <step 1-5>...: starts the guest if needed, copies the codelab programs in, runs each step.
-# Prints each step's output, then one verdict line per step; exits 1 if any step was not as expected.
+# Prints each step's output, then one verdict line per step; exits 1 if any was not as expected.
 set -euo pipefail
 . "$(dirname "$0")/../qnx/common.sh"
 
@@ -60,5 +60,6 @@ done
 
 echo
 printf '%s\n' "${summary[@]}"
-echo "codelab: $(( $# - failed )) of $# step(s) as expected; the guest is left running (make guest-stop)"
+echo "codelab: $(( $# - failed )) of $# step(s) as expected; the guest is left running" \
+     "(make guest-stop)"
 [ "$failed" -eq 0 ]
