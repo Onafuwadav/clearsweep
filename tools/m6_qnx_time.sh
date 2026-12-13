@@ -51,11 +51,13 @@ else
     failed=$((failed + 1))
 fi
 
-if [ "$failed" -eq 0 ] && ! python3 "$REPO_DIR/tools/check_results.py" "$stage"; then
+# Run from the repo with relative paths, so their output names no machine folder.
+if [ "$failed" -eq 0 ] && ! (cd "$REPO_DIR" && python3 tools/check_results.py build/m6-qnx-stage); then
     echo "tools/m6_qnx_time.sh: the CSV failed tools/check_results.py" >&2
     failed=$((failed + 1))
 fi
-if [ "$failed" -eq 0 ] && ! python3 "$REPO_DIR/tools/m6_qnx_summary.py" "$stage" >/dev/null; then
+if [ "$failed" -eq 0 ] &&
+        ! (cd "$REPO_DIR" && python3 tools/m6_qnx_summary.py build/m6-qnx-stage >/dev/null); then
     echo "tools/m6_qnx_time.sh: the CSV failed tools/m6_qnx_summary.py's row checks" >&2
     failed=$((failed + 1))
 fi
