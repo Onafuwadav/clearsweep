@@ -14,6 +14,8 @@ import bench_summary
 import check_results
 # noqa: E402
 import focusd_time_summary
+# noqa: E402
+import m6_qnx_summary
 
 DESCRIPTION = "Build the README's results block from the committed results, write it, or check it."
 
@@ -26,6 +28,8 @@ METHOD_NAMES = {"clearsweep": "ClearSweep", "flowb": "Flow B",
 FAULT_NAMES = {"crash": "a crash", "hang_before": "a hang before receive",
                "hang_holding": "a hang while holding a request"}
 M3_LOADS = ["0.5", "1", "2", "4"]
+METRIC_NAMES = {"brenner": "Brenner", "tenengrad": "Tenengrad", "normvar": "normalised variance",
+                "laplacian": "OpenFlexure's Laplacian"}
 
 
 # Missing or unreadable input, or bad README markers; main prints it and exits 1.
@@ -383,6 +387,34 @@ def section_focusd(texts):
                   ""]
 
 
+# Section 7: each C metric's ms per frame on QNX, from results/m6-qnx; ReadmeError if a file
+# fails m6_qnx_summary's row checks.
+def section_m6_qnx(texts):
+    rows, parts, counts = [], [], set()
+    for name, text in texts:
+        try:
+            times = m6_qnx_summary.times_of(text)
+        except m6_qnx_summary.RowError as e:
+            raise ReadmeError(f"results/m6-qnx/{name}: {e}") from None
+        for m, s in m6_qnx_summary.summarise(times).items():
+            rows.append([METRIC_NAMES[m], s["frames"], f"{s['median_ms']:.3f}",
+                         f"{s['p95_ms']:.3f}", f"{s['max_ms']:.3f}"])
+            parts.append(f"{s['median_ms']:.3f} ms for {METRIC_NAMES[m]}")
+            counts.add(s["frames"])
+    sentence = ("median time per frame of each C focus metric, measured in C on QNX on the QEMU "
+                "guest: " + joined(parts))
+    sentence += (f", {counts.pop()} frames each." if len(counts) == 1 else ".")
+    body = ["One call of one metric on one frame, timed with `CLOCK_MONOTONIC` at focusd's "
+            "priority (50, `SCHED_FIFO`) and core, after an untimed warm-up; measured on the QEMU "
+            "guest, not on real hardware. Reported as measured: the loop's metric was chosen "
+            "offline and this does not change it. Percentiles by nearest rank:", ""]
+    body += md_table(["Metric", "frames", "median (ms)", "p95 (ms)", "max (ms)"], rows)
+    out = ["<details>", f"<summary><b>Focus metric cost on QNX</b>: {sentence}</summary>", ""]
+    out += body + [""]
+    return out + [f"Source: `results/m6-qnx/` (commit {commits_of(t for _, t in texts)}; "
+                  "`make m6-qnx-summary`).", "", "</details>", ""]
+
+
 # The whole block, from the committed results under root.
 def build_block(root="."):
     root = Path(root)
@@ -392,6 +424,7 @@ def build_block(root="."):
     manifest = read_manifest(read(root / "results/matrix/MANIFEST.txt"))
     bench = checked_csvs(root / "results/bench", bench_summary.FORMAT)
     ftime = checked_csvs(root / "results/focusd-time", focusd_time_summary.FORMAT)
+    m6q = checked_csvs(root / "results/m6-qnx", m6_qnx_summary.FORMAT)
     for k in ("git_commit", "batches"):
         if k not in manifest:
             raise ReadmeError(f"results/matrix/MANIFEST.txt has no '{k}:' line")
@@ -410,6 +443,7 @@ def build_block(root="."):
     out += section_m5(pooled, tables, claims)
     out += section_tiles(pooled, tables)
     out += section_focusd(ftime)
+    out += section_m6_qnx(m6q)
     return "\n".join(out).rstrip("\n") + "\n"
 
 

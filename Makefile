@@ -415,6 +415,25 @@ focusd-time-rerun:
 	python3 tools/check_results.py $(BUILD)/focusd-time
 	python3 tools/focusd_time_summary.py $(BUILD)/focusd-time
 
+# ---- Measurement 6, QNX half: each C metric's ms per frame (guest running, after make qnx and
+# make run-info from a clean commit; nothing else may use the guest meanwhile)
+.PHONY: m6-qnx m6-qnx-summary m6-qnx-rerun
+M6_QNX_RESULTS ?= results/m6-qnx
+
+# Four metrics on 1,000 frames of the store -> results/m6-qnx/ (nothing written on a failure).
+m6-qnx:
+	tools/m6_qnx_time.sh results/m6-qnx $(FRAMES)
+
+# Each metric's median, p95 and max ms per frame from M6_QNX_RESULTS.
+m6-qnx-summary:
+	python3 tools/m6_qnx_summary.py $(M6_QNX_RESULTS)
+
+# Timing, so a rerun is checked, not compared with the committed file.
+m6-qnx-rerun:
+	tools/m6_qnx_time.sh $(BUILD)/m6-qnx $(FRAMES)
+	$(MAKE) --no-print-directory check-results RESULTS=$(BUILD)/m6-qnx
+	python3 tools/m6_qnx_summary.py $(BUILD)/m6-qnx
+
 # ---- Scan, supervisor and faults (guest running, after make qnx and make run-info)
 
 # 8 scans of 20 tiles (3 faults, a resume, 4 drift) into build/scan-test/ only, then both
