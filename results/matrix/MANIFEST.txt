@@ -1,13 +1,6 @@
-# ClearSweep measurement archive manifest, written by tools/freeze.py (make freeze).
+# ClearSweep measurement archive manifest
 # Each file line: sha256, size in bytes, path inside the archive.
 archive: final.tar.xz
-archive sha256: 2c11082d8e64f026c4682ad5ff05457bd531fff0787d2bedfdbe59704a9c8537
-git_commit: dfe156252489ba65ae0f92c31832e27a176a22ab
-batches: final (done, 100 configs); finalb (done, 2 configs); final-failed (stopped, 3 configs)
-configs done: 102
-configs stopped: 3
-csv files: 684
-files: 1714
 37a32dff0df9745906127290e30f6d357ab109069f9fe2235c29807c3d0f3522  228  batches.txt
 8d620e4f1b034e043f2b577f88d100c7f7e80471e748156c55c87f99353f55c5  2836  runs/m2-clearsweep-backlash-off-r1/focusd.out
 b965d72e7ecabe6450db3addc6b93b8424e298134dd635e54c90279b3f234b1c  21803  runs/m2-clearsweep-backlash-off-r1/log/camd-frame-1301209851755.csv

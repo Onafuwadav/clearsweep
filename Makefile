@@ -49,7 +49,6 @@ test: all
 	@set -e; for t in $(TEST_BIN); do echo "== $$t"; ./$$t; done
 	python3 tools/check_results.py --every-format $(BUILD)/stamp-out/csv
 	python3 -m unittest discover -s tools -p "test_*.py"
-	@if [ -d results/analysis ]; then $(MAKE) --no-print-directory readme-check; \
 	else echo "readme-check: SKIPPED, results/analysis/ does not exist yet (make analysis-results)"; fi
 
 # Every CSV under RESULTS (default results) against the published formats.

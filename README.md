@@ -6,36 +6,35 @@
     
 
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" />
-  </a>
-  <a href="https://github.com/Onafuwadav/clearsweep/actions/workflows/host-tests.yml">
-    <img src="https://github.com/Onafuwadav/clearsweep/actions/workflows/host-tests.yml/badge.svg" alt="Build" />
+    <img src="https://img.shields.io/badge/License-MIT-yellow.svg" height="30" alt="License: MIT" />
   </a>
   <a href="Vid Link">
-    <img src="https://img.shields.io/badge/Demo_Video-%23FF0000.svg?logo=YouTube&logoColor=white" alt="Video Link" />
+    <img src="https://img.shields.io/badge/Demo_Video-%23FF0000.svg?logo=YouTube&logoColor=white" height="30" alt="Demo_Video" />
   </a>
-  <a href="https://www.linkedin.com/in/david-onafuwa/" >
-    <img src="https://custom-icon-badges.demolab.com/badge/LinkedIn-0A66C2?logo=linkedin-white&logoColor=fff" alt="LinkedIn" loading="lazy" />
+  <a href="https://onafuwadav.github.io/codelabs/clearsweep" >
+    <img src="https://img.shields.io/badge/Codelab-6C3BAA?style=flat" height="30" alt="Codelab" loading="lazy" />
   </a>
+
+  
   <!-- Tech Stack -->
 
   <a href="https://en.cppreference.com/w/c">
-    <img src="https://img.shields.io/badge/C-00599C?logo=c&logoColor=white" height="30">
+    <img src="https://img.shields.io/badge/C-00599C?logo=c&logoColor=white" height="20">
   </a>
   <a href="https://www.python.org/">
-    <img src="https://img.shields.io/badge/Python-3776AB?style=flat&logo=python&logoColor=white" height="30">
+    <img src="https://img.shields.io/badge/Python-3776AB?style=flat&logo=python&logoColor=white" height="20">
   </a>
   <a href="https://developer.mozilla.org/docs/Web/HTML/">
-    <img src="https://img.shields.io/badge/HTML-%23E34F26.svg?logo=html5&logoColor=white" height="30">
+    <img src="https://img.shields.io/badge/HTML-%23E34F26.svg?logo=html5&logoColor=white" height="20">
   </a>
   <a href="https://developer.mozilla.org/docs/Web/JavaScript/">
-    <img src="https://img.shields.io/badge/JavaScript-F7DF1E?style=flat&logo=javascript&logoColor=black" height="30">
+    <img src="https://img.shields.io/badge/JavaScript-F7DF1E?style=flat&logo=javascript&logoColor=black" height="20">
   </a>
   <a href="https://www.qemu.org/">
-    <img src="https://img.shields.io/badge/QEMU-KVM-FF6600?style=flat&logo=qemu&logoColor=white" height="30">
+    <img src="https://img.shields.io/badge/QEMU-KVM-FF6600?style=flat&logo=qemu&logoColor=white" height="20">
   </a>
   <a href="https://www.qnx.com/">
-    <img src="https://img.shields.io/badge/QNX-8.0-2F4F4F?style=flat" height="30">
+    <img src="https://img.shields.io/badge/QNX-8.0-2F4F4F?style=flat" height="20">
   </a>
 </p>
 </div>
@@ -61,7 +60,7 @@
 # About the Project
 <details>
   <summary>Dashboard screenshot</summary>
-
+  This dashboard is a demo view served straight from QNX to show real-time tile progress and camera restarts
   <img src="docs/images/dashboard10.png" alt="Dashboard during a camera fault">
   <img src="docs/images/dashboard14.png" alt="Dashboard after camera restart">
  </details>
@@ -89,6 +88,45 @@
   <summary>Architecture Diagram</summary>
   <img src="docs/images/Clearsweep.png" alt="ClearSweep architecture diagram">
  </details>
+
+ <details>
+  <summary>Processes explained</summary>
+
+| Process | Job | Priority |
+|---|---|---|
+| staged | Controls stage movement, executes motion plans and provides stage position information | 10 |
+| camd | Manages camera operations, captures image frames and records capture timestamps | 10 |
+| focusd | Calculates image sharpness of each frame and determines focus positions | 50 |
+| scand | Coordinates scanning workflow and saves progress after each tile in case of camera fault  | 30 |
+| superd | Supervises processes, detects crashes or hangs and restarts camera and coordinates recovery | 60 |
+| inspectd | Synthetic AI load simulates inspection work like compute heavy img analysis to stress test scheduler | 20 |
+| csctl | Command line for configuring, starting, controlling, monitoring scans and starting scand | default |
+| httpd | A small web server that acts as an autofocus endpoint,  status page and live dashboard | 15 |
+
+- `staged` and `camd` are rasied by inheritance but `camd` is fixed at priority 10 for inheritance on vs off comparison tests
+- `staged` and `camd` are deliberately at 10 since they're servers that run at the priority of whoever is asking, so when `focusd` (50) asks `camd` for a frame, `camd` runs at 50, above the AI load at 20
+</details>
+
+
+<details>
+  <summary>Messages</summary>
+
+| From → to | How | Carries | Who waits |
+| --- | --- | --- | --- |
+| `scand`→`staged` | `devctl` on `/dev/focus`: MOVE\_XY | tile number | `scand`, briefly |
+| `scand`→`focusd` | `MsgSend` via `name_open()` | method, z range, speed | `scand` until autofocus finishes |
+| `httpd`→`focusd` | `MsgSend` | the same request, from `POST /autofocus` | `httpd` request if a sweep is running |
+| `focusd`→`staged` | `devctl` on `/dev/focus`: MOVE, SWEEP, GET\_POS | target, speed; reply: plan (start T, start z, speed, accel, end T) | `focusd`, briefly: `staged` replies at once |
+| `focusd`→`camd` | `devctl` on `/dev/cam0`: GET\_CLOCK, with a deadline | reply: t\_0, T | `focusd`, up to its deadline |
+| `focusd`→`camd` | `devctl` on `/dev/cam0`: CAPTURE\_LATEST, with a deadline of about two frame periods | reply: frame number, camera timestamp, age when handled, missed count for this client, slot. No z. | `focusd` up to its deadline |
+| `camd`→`staged` | `devctl` on `/dev/focus_sim`: POS\_AT(t) | reply: true z, tile | `camd`, briefly |
+| `inspectd`→`camd` | `open()` (bounded by `superd`), then GET\_CLOCK and CAPTURE\_LATEST with deadlines | as for `focusd` | `inspectd` |
+| `superd`→`camd` | PING, with a 2 s deadline | nothing | `superd` |
+| `scand`→`superd` | `MsgSend`: WAIT\_CAMERA\_OK | nothing; reply comes after a fresh ping succeeds | `scand` |
+| `superd`exit thread→`superd` | pulse, after `waitid()` returns | which child died | nobody |
+| `csctl`→`camd` | FAULT | crash, or hang for N s | `csctl` |
+| `focusd`→`httpd` | shared stats ring | per-frame records | nobody |
+</details>
 
 
 ## Project Structure
@@ -145,23 +183,7 @@ Not committed:
 - qnx-guest/ and qnx-guest-secpol/ - guest folders
 
 
-### The processes
-
-| Process | Job | Priority |
-|---|---|---|
-| staged | Controls stage movement, executes motion plans and provides stage position information | 10 |
-| camd | Manages camera operations, captures image frames and records capture timestamps | 10 |
-| focusd | Calculates image sharpness of each frame and determines focus positions | 50 |
-| scand | Coordinates scanning workflow and saves progress after each tile in case of camera fault  | 30 |
-| superd | Supervises processes, detects crashes or hangs and restarts camera and coordinates recovery | 60 |
-| inspectd | Synthetic AI load simulates inspection work like compute heavy img analysis to stress test scheduler | 20 |
-| csctl | Command line for configuring, starting, controlling, monitoring scans and starting scand | default |
-| httpd | A small web server that acts as an autofocus endpoint,  status page and live dashboard | 15 |
-
-- `staged` and `camd` are deliberately at 10 since they're servers that run at the priority of whoever is asking, so when `focusd` (50) asks `camd` for a frame, `camd` runs at 50, above the AI load at 20
-- `staged` and `camd` are rasied by inheritance but `camd` is fixed at 10 when inheritance is off for comparison tests
-
-### Main QNX features
+### Main QNX features used
 
 <details>
   <summary>IPC Message Passing</summary>
@@ -249,22 +271,21 @@ Not committed:
 
 
 ## Results
-OpenFlexure's published autofocus records taking 4.1 s per autofocus (sweep method) and 14.9 s on a 7 image stack, however, their results were on real hardware and using a different sample [(Knapper et al.)](https://arxiv.org/abs/2109.06842v2), so these are only for context and not a direct head to head
-
-All tables and plots below are generated by `make analysis`
+OpenFlexure's published autofocus records taking 4.1 s per autofocus (sweep method) and 14.9 s on a 7 image stack, however, their results were on real hardware and using a different sample [(Knapper et al.)](https://arxiv.org/abs/2109.06842v2), so are only mentioned for context
 
 <!-- results:start -->
 <details>
-<summary><b>Priority inheritance</b>: p95 wait per capture 0.080 ms with inheritance, 67.012 ms without, at 4 x T; without inheritance all 3 scans at 4 x T stopped at the camera-fault limit. In the benchmark, p95 wait 1.560 ms with inheritance, 20.581 ms without.</summary>
+<summary><b>Priority inheritance</b>: </summary>
 
-Priority benchmark (`results/bench/`; percentiles by nearest rank):
+Priority benchmark:
+How long focusd waits for each camera frame as synthetic AI load rises, with and without priority inheritance; the benchmark behind it; and the scans that stopped without it
 
 | Inheritance | requests | timeouts | median wait (ms) | p95 (ms) | p99 (ms) | max (ms) | server priority:requests |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | off | 1000 | 0 | 2.378 | 20.581 | 21.356 | 22.717 | 10:1000 |
 | on | 1000 | 0 | 1.020 | 1.560 | 2.471 | 2.704 | 50:1000 |
 
-Measurement 3, focusd's wait per capture under inspectd load, all repeats pooled (percentiles by numpy's linear method):
+focusd's wait per capture under inspectd load:
 
 | Condition | repeats | captures | median wait (ms) | p95 (ms) | p99 (ms) | max (ms) | mean missed / sweep | mean timeouts / sweep | stopped |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -278,7 +299,7 @@ Measurement 3, focusd's wait per capture under inspectd load, all repeats pooled
 | inspectd 2 x T, inheritance on | 3 | 4500 | 0.039 | 0.088 | 0.154 | 0.612 | 0.000 | 0.000 | – |
 | inspectd 4 x T, inheritance on | 3 | 4500 | 0.031 | 0.080 | 0.168 | 0.279 | 0.000 | 0.000 | – |
 
-Sweeps left out of peak error because a frame was out of stack (they stay in every timing statistic):
+Sweeps left out of peak error because a frame was out of stack:
 
 | Condition | sweeps | dropped | share |
 | --- | --- | --- | --- |
@@ -292,24 +313,17 @@ Sweeps left out of peak error because a frame was out of stack (they stay in eve
 | inspectd 2 x T, inheritance on | 300 | 47 | 15.7% |
 | inspectd 4 x T, inheritance on | 300 | 106 | 35.3% |
 
-Stopped scans, kept as data of their config:
-
-| Condition | repeat | seed | stopped at scan position | tiles completed | camera faults there | camera faults in the scan | superd missed pings | superd restarts | superd longest ping wait (ms) | note |
+Stopped scans example:
+| Condition | repeat | seed | position stopped | tiles completed | camera faults | camera faults in scan | missed pings | restarts | longest ping wait (ms) | note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| inspectd 4 x T, inheritance off | 1 | 3082 | 20 | 19 | 6 in 631.887 ms | 24 | 0 | 0 | 133.331 | the retries used up scand's fault limit before superd's hang detection acted: superd recorded no missed ping, no kill and no restart |
-| inspectd 4 x T, inheritance off | 2 | 3083 | 37 | 36 | 6 in 645.913 ms | 56 | 0 | 0 | 133.322 | the retries used up scand's fault limit before superd's hang detection acted: superd recorded no missed ping, no kill and no restart |
-| inspectd 4 x T, inheritance off | 3 | 3084 | 10 | 9 | 6 in 624.854 ms | 18 | 0 | 0 | 133.359 | the retries used up scand's fault limit before superd's hang detection acted: superd recorded no missed ping, no kill and no restart |
+| inspectd 4xT inherit off | 2 | 3083 | 37 | 36 | 6 in 645.913 ms | 56 | 0 | 0 | 133.322 | retries used up scand's fault limit before hang detection acted |
 
 Full tables: [measurement 3](results/analysis/tables.md#measurement-3-focusds-wait-per-capture-under-inspectd-load), [stopped scans](results/analysis/tables.md#measurement-3-stopped-scans). Plots: [wait at 2 x T](docs/images/results/m3-wait-histogram-2T.png), [missed frames against load](docs/images/results/m3-missed-vs-load.png).
-
-**Claim (m3): MET.** p95 wait per capture, inheritance off vs on: at 2 or more load levels, the 3 off p95s all sit above the 3 on p95s. Compared: 0.500 x T: off [15.875, 15.797, 15.833] vs on [0.010, 0.071, 0.093] ms (off all above); 1.000 x T: off [31.810, 31.735, 32.107] vs on [0.020, 0.021, 0.021] ms (off all above); 2.000 x T: off [63.304, 63.066, 62.747] vs on [0.054, 0.097, 0.097] ms (off all above); 4.000 x T: off [67.008, 67.014, 67.005] vs on [0.108, 0.043, 0.092] ms (off all above). Load levels with off all above on: 4 of 4. Stopped scans count with what they recorded: inspectd 4 x T, inheritance off, stopped 3/3.
-
 </details>
 
 <details>
-<summary><b>Time to focus and final focus error</b>: With backlash on, median time to focus 5205.771 ms for ClearSweep, 5203.299 ms for Flow B and 6370.213 ms for stop-and-go; median absolute final focus error 0.268 µm, 0.221 µm and 0.194 µm.</summary>
-
-All repeats pooled; percentiles by numpy's linear method:
+<summary><b>Time to focus and final focus error</b></summary>
+How long each method takes to focus a blood tile, and how close it lands to the reference focus, with and without backlash.
 
 | Condition | sweeps | not ok | median time (ms) | p95 time (ms) | median frames | median abs final error (µm) | p95 abs final error (µm) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -322,45 +336,37 @@ All repeats pooled; percentiles by numpy's linear method:
 
 Full tables: [measurement 2](results/analysis/tables.md#measurement-2-time-to-focus-and-final-focus-error-blood-tiles).
 
-**Claim (m2): MET.** Time to focus (every sweep, EDGE and fault sweeps included), ClearSweep vs stop-and-go, backlash on: the p95s of the 3 repeats do not overlap. Compared: ClearSweep p95s [5701.213, 5698.292, 5705.321] ms; stop-and-go p95s [6868.571, 6861.704, 6860.295] ms. Sweeps not ending ok, per repeat: ClearSweep [0, 0, 0], stop-and-go [0, 0, 0]. ClearSweep's are lower.
-
 </details>
 
 <details>
-<summary><b>z per frame</b>: At the moderate timing setting and 100 µm/s², p95 absolute z error per frame 0.206 µm for ClearSweep, 0.656 µm for Flow B and 0.573 µm for Flow B with ramps dropped; median usable frames per sweep 300.000, 300.000 and 294.000.</summary>
+<summary><b>z per frame</b></summary>
+How accurately each method knows where each frame was taken, under different timing errors and stage accelerations, and how many frames it can use:
 
-All repeats pooled; z in µm:
-
-| Condition | scored frames | median abs z error | p95 abs z error | median abs shift | median abs remainder | median usable frames / sweep |
+| Condition (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) | scored frames | median abs z error | p95 abs z error | median abs shift | median abs remainder | median usable frames / sweep |
 | --- | --- | --- | --- | --- | --- | --- |
-| clearsweep, 100 um/s2, timing none (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (0, 0, 0) | 9000 | 0.021 | 0.075 | 0.020 | 0.000 | 300.000 |
-| flowb, 100 um/s2, timing none (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (0, 0, 0) | 9000 | 0.250 | 0.529 | 0.064 | 0.251 | 300.000 |
-| flowb_ramps, 100 um/s2, timing none (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (0, 0, 0) | 8820 | 0.247 | 0.539 | 0.092 | 0.246 | 294.000 |
-| clearsweep, 0 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 8910 | 0.215 | 0.307 | 0.216 | 0.010 | 297.000 |
-| clearsweep, 25 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 9270 | 0.151 | 0.330 | 0.146 | 0.011 | 309.000 |
-| clearsweep, 100 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 9000 | 0.145 | 0.206 | 0.145 | 0.010 | 300.000 |
-| flowb, 0 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 8910 | 0.161 | 0.364 | 0.159 | 0.010 | 297.000 |
-| flowb, 25 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 9270 | 0.956 | 1.889 | 0.190 | 0.956 | 309.000 |
-| flowb, 100 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 9000 | 0.262 | 0.656 | 0.155 | 0.249 | 300.000 |
-| flowb_ramps, 0 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 8910 | 0.139 | 0.335 | 0.137 | 0.010 | 297.000 |
-| flowb_ramps, 25 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 8562 | 0.924 | 1.806 | 0.101 | 0.923 | 285.000 |
-| flowb_ramps, 100 um/s2, timing moderate (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (10, 10, 2) | 8826 | 0.250 | 0.573 | 0.120 | 0.249 | 294.000 |
-| clearsweep, 100 um/s2, timing large (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (30, 30, 5) | 9000 | 0.529 | 0.611 | 0.531 | 0.026 | 300.000 |
-| flowb, 100 um/s2, timing large (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (30, 30, 5) | 9000 | 0.560 | 1.028 | 0.570 | 0.251 | 300.000 |
-| flowb_ramps, 100 um/s2, timing large (cmd_delay_ms, ts_offset_ms, ts_jitter_ms) = (30, 30, 5) | 8848 | 0.490 | 0.950 | 0.503 | 0.249 | 295.000 |
+| clearsweep, 100 um/s2, timing none, (0, 0, 0) | 9000 | 0.021 | 0.075 | 0.020 | 0.000 | 300.000 |
+| flowb, 100 um/s2, timing none, (0, 0, 0) | 9000 | 0.250 | 0.529 | 0.064 | 0.251 | 300.000 |
+| flowb_ramps, 100 um/s2, timing none, (0, 0, 0) | 8820 | 0.247 | 0.539 | 0.092 | 0.246 | 294.000 |
+| clearsweep, 0 um/s2, timing moderate, (10, 10, 2) | 8910 | 0.215 | 0.307 | 0.216 | 0.010 | 297.000 |
+| clearsweep, 25 um/s2, timing moderate, (10, 10, 2) | 9270 | 0.151 | 0.330 | 0.146 | 0.011 | 309.000 |
+| clearsweep, 100 um/s2, timing moderate, (10, 10, 2) | 9000 | 0.145 | 0.206 | 0.145 | 0.010 | 300.000 |
+| flowb, 0 um/s2, timing moderate, (10, 10, 2) | 8910 | 0.161 | 0.364 | 0.159 | 0.010 | 297.000 |
+| flowb, 25 um/s2, timing moderate, (10, 10, 2) | 9270 | 0.956 | 1.889 | 0.190 | 0.956 | 309.000 |
+| flowb, 100 um/s2, timing moderate, (10, 10, 2) | 9000 | 0.262 | 0.656 | 0.155 | 0.249 | 300.000 |
+| flowb_ramps, 0 um/s2, timing moderate, (10, 10, 2) | 8910 | 0.139 | 0.335 | 0.137 | 0.010 | 297.000 |
+| flowb_ramps, 25 um/s2, timing moderate, (10, 10, 2) | 8562 | 0.924 | 1.806 | 0.101 | 0.923 | 285.000 |
+| flowb_ramps, 100 um/s2, timing moderate, (10, 10, 2) | 8826 | 0.250 | 0.573 | 0.120 | 0.249 | 294.000 |
+| clearsweep, 100 um/s2, timing large, (30, 30, 5) | 9000 | 0.529 | 0.611 | 0.531 | 0.026 | 300.000 |
+| flowb, 100 um/s2, timing large, (30, 30, 5) | 9000 | 0.560 | 1.028 | 0.570 | 0.251 | 300.000 |
+| flowb_ramps, 100 um/s2, timing large, (30, 30, 5) | 8848 | 0.490 | 0.950 | 0.503 | 0.249 | 295.000 |
 
 Full tables: [measurement 4](results/analysis/tables.md#measurement-4-z-error-and-usable-frames-zea). Plots: [z error by method](docs/images/results/m4-z-error.png).
 
-**Claim (m4): MET.** z error at the moderate timing setting and 100 um/s2, ClearSweep vs plain Flow B, on the p95 of the total absolute per-frame z error (shift plus remainder): ClearSweep's 3 p95s all sit below Flow B's. Compared: ClearSweep [0.181, 0.211, 0.167]; plain Flow B [0.595, 0.548, 0.754].
-
-**Claim (m4): MET.** Usable frames per sweep at the moderate timing setting and 100 um/s2, ClearSweep vs ramps-dropped: ClearSweep's 3 medians all sit above. Compared: ClearSweep [300.000, 300.000, 300.000]; ramps-dropped [294.000, 294.000, 294.000].
-
 </details>
 
 <details>
-<summary><b>Recovery from faults</b>: Median time from fault to resume 423.976 ms after a crash, 2182.373 ms after a hang before receive and 2276.106 ms after a hang while holding a request; 0 tiles lost over 15 runs.</summary>
-
-All runs pooled:
+<summary><b>Recovery from faults</b></summary>
+How long the scan takes to resume after the camera crashes or hangs, and whether any tiles were lost
 
 | Condition | runs | faults | resumes | median time to resume (ms) | max time to resume (ms) | tiles lost | fault repeats | EDGE retries |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -370,14 +376,11 @@ All runs pooled:
 
 Full tables: [measurement 5](results/analysis/tables.md#measurement-5-recovery-from-camera-faults). Plots: [time to resume](docs/images/results/m5-time-to-resume.png).
 
-**Claim (m5): MET.** Every run finishes with 0 lost tiles, one resume and exactly 1 fault repeat per fault, at the faulted scan position, for each of crash, hang before receive and hang while holding a request. Compared: crash: lost [0, 0, 0, 0, 0], faults [1, 1, 1, 1, 1], resumes [1, 1, 1, 1, 1], fault repeats [1, 1, 1, 1, 1], of them not at the faulted position [0, 0, 0, 0, 0] (0 runs fail); hang_before: lost [0, 0, 0, 0, 0], faults [1, 1, 1, 1, 1], resumes [1, 1, 1, 1, 1], fault repeats [1, 1, 1, 1, 1], of them not at the faulted position [0, 0, 0, 0, 0] (0 runs fail); hang_holding: lost [0, 0, 0, 0, 0], faults [1, 1, 1, 1, 1], resumes [1, 1, 1, 1, 1], fault repeats [1, 1, 1, 1, 1], of them not at the faulted position [0, 0, 0, 0, 0] (0 runs fail).
-
 </details>
 
 <details>
-<summary><b>Where the time per tile goes</b>: Median time per tile, including the move to the next tile, with backlash on: ClearSweep 6102.751 ms (take-up moves 38.3%, sweep 8.2%, final approach 38.5%, XY move 16.4%); Flow B 6099.179 ms (take-up moves 38.3%, sweep 8.2%, final approach 38.6%, XY move 16.4%); stop-and-go 7270.076 ms (take-up moves 32.0%, sweep 23.0%, final approach 32.6%, XY move 13.8%). Each share is the median of that step over the median tile, so the shares need not add up to 100%.</summary>
-
-Median ms per tile and its share of the median total, all repeats pooled; tiles = sweeps that ended ok. Each step's definition is in the full table's note.
+<summary><b>Where the time per tile goes</b></summary>
+How each tile's time splits between moving to it, backlash correction and the sweep itself, for each method.
 
 | Condition | tiles | XY move | take-up down | take-up up | sweep | final approach down | final approach up | the rest | total |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -388,14 +391,11 @@ Median ms per tile and its share of the median total, all repeats pooled; tiles 
 | clearsweep, backlash on (6.9 um) | 60 | 1000.836 (16.4%) | 1238.691 (20.3%) | 1100.000 (18.0%) | 500.000 (8.2%) | 1251.093 (20.5%) | 1100.000 (18.0%) | 4.511 (0.1%) | 6102.751 (100.0%) |
 | clearsweep, backlash off (0 um) | 60 | 1000.581 (16.4%) | 1236.216 (20.3%) | 1100.000 (18.0%) | 500.000 (8.2%) | 1248.262 (20.5%) | 1100.000 (18.0%) | 4.472 (0.1%) | 6102.441 (100.0%) |
 
-Full tables: [time per tile](results/analysis/tables.md#measurement-2-where-the-time-per-tile-goes). Plots: [time per tile](docs/images/results/m2-time-per-tile.png).
-
 </details>
 
 <details>
-<summary><b>focusd's time per tile per method</b>: focusd's median time per tile, from request to reply, without the move to the next tile: 5.267 s for ClearSweep, 5.282 s for Flow B, 5.293 s for Flow B with ramps dropped and 6.438 s for stop-and-go, 10 tiles each.</summary>
-
-One request per method per tile, from focusd's request to its reply (the XY move is not in it); percentiles by nearest rank:
+<summary><b>focusd's time per tile per method</b></summary>
+focusd's own time per tile for each method, from request to reply, without the move to the next tile
 
 | Method | tiles | ok | median (s) | p95 (s) | max (s) | median frames |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -404,7 +404,19 @@ One request per method per tile, from focusd's request to its reply (the XY move
 | Flow B with ramps dropped | 10 | 10 | 5.293 | 5.339 | 5.339 | 15 |
 | stop-and-go | 10 | 10 | 6.438 | 6.480 | 6.480 | 9 |
 
-Source: `results/focusd-time/` (`make focusd-time-summary`).
+</details>
+
+<details>
+<summary><b>Focus metric cost on QNX</b></summary>
+How long each focus metric takes per frame, measured in C on QNX
+
+| Metric | frames | median (ms) | p95 (ms) | max (ms) |
+| --- | --- | --- | --- | --- |
+| Brenner | 1000 | 0.380 | 0.384 | 0.488 |
+| Tenengrad | 1000 | 1.030 | 1.052 | 1.197 |
+| normalised variance | 1000 | 0.236 | 0.243 | 0.390 |
+| OpenFlexure's Laplacian | 1000 | 0.518 | 0.523 | 0.667 |
+
 
 </details>
 <!-- results:end -->
@@ -416,8 +428,8 @@ Source: `results/focusd-time/` (`make focusd-time-summary`).
 - QNX guest runs in QEMU and not on real hardware
 - Each frame's position estimate trusts the stage follows its plan since the simulation measures how far off it is when commands are delayed and timestamps jitter
   - On real hardware without encoders that estimate couldn't be checked independently
-- A few smaller helper functions are still copied across programs rather than being merged and shared
 -  `secpol` only runs on the separate security policy guest and the measurements are currently taken on the guets without it
+
 
 # Getting Started
 ## Prerequisites
@@ -450,6 +462,7 @@ make image          # Builds QEMU guest disk
 ```
 
 # Usage
+New to QNX? [Clearsweep codelab](https://onafuwadav.github.io/codelabs/clearsweep) is a half hour tutorial on message passing, priority inversion, inheritance and deadlines
 ```bash
 make guest-start         # Start the QNX guest
 make deploy-frames       # Copy the frames into the guest
@@ -458,7 +471,6 @@ make demo FAULT=crash    # Same demo, with a camera crash at tile 10
 make demo-stop           # End demo
 make guest-stop          # End QNX guest
 ```
-New to QNX? [codelab/README.md](codelab/README.md) is a half-hour tutorial on message passing, priority inversion, inheritance and deadlines, run in the guest with `make codelab-all` and no dataset.
 
 Measurements and analysis:
 ```bash
@@ -481,12 +493,13 @@ make test                # Host C tests, Python test & results format check
 make qnx-test            # QNX tests in the guest
 make scan-test           # Full scans with crash, hang, resume and drift
 make httpd-test          # Tests all httpd endpoints and refusals
-make m1-check            # Rebuilds committed result, compares with current results/
 ```
 
 # Future work
 The real OpenFlexure stage has no encoders so it was not implemented in this project but:
 - Most of ClearSweep's z error is a constant shift per sweep caused by command and timestamp delays. On a stage with encoders the stage's plan could be corrected with its measured position removing most if not all of this
+- A few smaller helper functions are still copied across programs rather than being merged and shared
+- Test on real hardware for better more accurate comparison to current real world solutions
 
 
 # Acknowledgements
