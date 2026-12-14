@@ -3,8 +3,8 @@
 
   <p>
     Real-time microscope autofocus system built on QNX 8.0 with fault tolerant slide scanning, priority scheduling and crash recovery
-    
-
+  </p>
+  <p>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-yellow.svg" height="30" alt="License: MIT" />
   </a>
@@ -14,10 +14,8 @@
   <a href="https://onafuwadav.github.io/codelabs/clearsweep" >
     <img src="https://img.shields.io/badge/Codelab-6C3BAA?style=flat" height="30" alt="Codelab" loading="lazy" />
   </a>
-
-  
-  <!-- Tech Stack -->
-
+  </p>
+  <p>
   <a href="https://en.cppreference.com/w/c">
     <img src="https://img.shields.io/badge/C-00599C?logo=c&logoColor=white" height="20">
   </a>
