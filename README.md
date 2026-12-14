@@ -60,8 +60,7 @@
   <summary>Dashboard screenshot</summary>
   This dashboard is a demo view served straight from QNX to show real-time tile progress and camera restarts
   <img src="docs/images/dashboard10.png" alt="Dashboard during a camera fault">
-  <img src="docs/images/dashboard14.png" alt="Dashboard after camera restart">
- </details>
+</details>
 
 ## The problem
 - Automated microscopes must refocus at every tile due to the stage moving over a curved path changing focus every tile or to account for any focal drift occurring
@@ -82,10 +81,7 @@
 - Makes a live dashboard served from QNX to draw the focus curve as each sweep happens alongside scan progress and camera restarts statistics
 
 ## How it works
-<details>
-  <summary>Architecture Diagram</summary>
-  <img src="docs/images/Clearsweep.png" alt="ClearSweep architecture diagram">
- </details>
+[Architecture Diagram](https://onafuwadav.github.io/clearsweep/)
 
  <details>
   <summary>Processes explained</summary>
