@@ -8,7 +8,7 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-yellow.svg" height="30" alt="License: MIT" />
   </a>
-  <a href="Vid Link">
+  <a href="https://youtu.be/nAdk6rDE_A8">
     <img src="https://img.shields.io/badge/Demo_Video-%23FF0000.svg?logo=YouTube&logoColor=white" height="30" alt="Demo_Video" />
   </a>
   <a href="https://onafuwadav.github.io/codelabs/clearsweep" >
